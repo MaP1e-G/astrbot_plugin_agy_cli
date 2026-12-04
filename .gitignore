@@ -1,0 +1,25 @@
+# Python & virtual environments
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.coverage
+dist/
+build/
+
+# Test & lint caches
+.pytest_cache/
+.ruff_cache/
+
+# Live test & runtime caches
+.tmp_live_test_*/
+.media_cache/
+
+# Secrets & local overrides
+.env
+*.local.json
+
+# Internal development notes & drafts
+SPEC.md
+docs/intent/
+tasks/

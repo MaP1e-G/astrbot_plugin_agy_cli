@@ -1,0 +1,368 @@
+"""AstrBot Chat Provider adapter bridging official agy CLI via AgyProcessPool."""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+import astrbot.core.message.components as Comp
+from astrbot.api import logger
+from astrbot.api.provider import LLMResponse, Provider
+from astrbot.core.message.message_event_result import MessageChain
+
+from .cli_exec import (
+    build_subprocess_env,
+    kill_process_tree,
+    resolve_agy_command,
+    windows_no_window_kwargs,
+)
+from .config import AgyProviderError, RuntimeConfigStore, prepare_provider_config
+from .runner import AgyProcessPool, ProcessFactoryFn
+from .security import McpDiscoveryRoots
+
+RUNTIME_CONFIG_STORE = RuntimeConfigStore()
+
+_MAX_PROGRESS_SENDS_PER_TURN = 2
+
+
+@dataclass(slots=True)
+class _ActiveLlmEventBinding:
+    """Task-scoped one-shot binding from an active chat LLM request to its AstrMessageEvent."""
+
+    event: Any
+    reply_with_quote: bool
+    session_keys: frozenset[str]
+    consumed: bool = False
+
+
+_ACTIVE_LLM_EVENT_VAR: contextvars.ContextVar[_ActiveLlmEventBinding | None] = (
+    contextvars.ContextVar("agy_cli_active_llm_event", default=None)
+)
+
+
+def bind_active_llm_event(
+    keys: Iterable[str | None],
+    event: Any,
+    *,
+    reply_with_quote: bool = False,
+) -> None:
+    """Bind the current asyncio task's chat event for optional pre-tool progress pushes."""
+    session_keys = frozenset(raw.strip() for raw in keys if isinstance(raw, str) and raw.strip())
+    _ACTIVE_LLM_EVENT_VAR.set(
+        _ActiveLlmEventBinding(
+            event=event,
+            reply_with_quote=bool(reply_with_quote),
+            session_keys=session_keys,
+        )
+    )
+
+
+def consume_active_llm_event(session_id: str | None) -> tuple[Any, bool] | None:
+    """Consume the task-local event binding once if it matches session_id."""
+    binding = _ACTIVE_LLM_EVENT_VAR.get()
+    if binding is None or binding.consumed:
+        return None
+    cleaned = (session_id or "").strip()
+    if binding.session_keys and cleaned and cleaned not in binding.session_keys:
+        return None
+    binding.consumed = True
+    _ACTIVE_LLM_EVENT_VAR.set(None)
+    return binding.event, binding.reply_with_quote
+
+
+def clear_active_llm_event() -> None:
+    """Clear the task-local event binding."""
+    _ACTIVE_LLM_EVENT_VAR.set(None)
+
+
+ModelsRunnerFn = Callable[[list[str], dict[str, str], float], Awaitable[tuple[int, str, str]]]
+
+
+def _default_data_dir() -> Path:
+    try:
+        from astrbot.api.star import StarTools
+
+        return Path(StarTools.get_data_dir("astrbot_plugin_agy_cli"))
+    except Exception:
+        return Path.cwd() / ".tmp_plugin_data" / "astrbot_plugin_agy_cli"
+
+
+async def _default_models_runner(
+    cmd: list[str], env: dict[str, str], timeout: float
+) -> tuple[int, str, str]:
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env=env,
+        **windows_no_window_kwargs(),
+    )
+    try:
+        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except BaseException:
+        await kill_process_tree(proc)
+        raise
+
+    return (
+        proc.returncode if proc.returncode is not None else 1,
+        stdout_b.decode("utf-8", errors="replace"),
+        stderr_b.decode("utf-8", errors="replace"),
+    )
+
+
+class AgyCliProvider(Provider):
+    """AstrBot 4.29.x Chat Completion Provider powered by agy CLI stream-json."""
+
+    def __init__(
+        self,
+        provider_config: dict[str, Any],
+        provider_settings: dict[str, Any],
+        *,
+        config_store: RuntimeConfigStore | None = None,
+        data_dir: Path | None = None,
+        pool: AgyProcessPool | None = None,
+        process_factory: ProcessFactoryFn | None = None,
+        models_runner: ModelsRunnerFn | None = None,
+        mcp_discovery_roots: McpDiscoveryRoots | None = None,
+        temp_dir: Path | None = None,
+        graceful_close_timeout: float = 2.0,
+    ) -> None:
+        safe_config = prepare_provider_config(provider_config)
+        super().__init__(safe_config, provider_settings)
+        self._key = ""
+        self.set_model(str(safe_config.get("model") or "").strip())
+
+        self._config_store = config_store or RUNTIME_CONFIG_STORE
+        self._data_dir = data_dir if data_dir is not None else _default_data_dir()
+        self._models_runner = models_runner or _default_models_runner
+        self._pool = pool or AgyProcessPool(
+            self._config_store,
+            data_dir=self._data_dir,
+            process_factory=process_factory,
+            mcp_discovery_roots=mcp_discovery_roots,
+            temp_dir=temp_dir,
+            graceful_close_timeout=graceful_close_timeout,
+        )
+
+    @property
+    def pool(self) -> AgyProcessPool:
+        return self._pool
+
+    def get_current_key(self) -> str:
+        return self._key
+
+    def set_key(self, key: str) -> None:
+        self._key = key
+
+    async def initialize(self) -> None:
+        """No-op initialize; never pre-spawns agy subprocesses."""
+        return None
+
+    async def terminate(self) -> None:
+        """Close all warm and in-flight agy subprocesses owned by this provider instance."""
+        await self._pool.close_all(shutdown=True)
+
+    def get_status(self) -> dict[str, Any]:
+        """Return sanitized provider & process pool status for /agy status."""
+        return {
+            "id": str(self.provider_config.get("id") or "agy_cli"),
+            "model": self.get_model(),
+            "modalities": list(self.provider_config.get("modalities") or []),
+            "pool": self._pool.get_status(),
+        }
+
+    async def reset(self, scope: str = "all") -> dict[str, int | bool]:
+        """Reset circuit breaker and/or warm sessions."""
+        return await self._pool.reset(scope)
+
+    def _fallback_models(self) -> list[str]:
+        current = self.get_model().strip()
+        return [current] if current else []
+
+    async def get_models(self) -> list[str]:
+        """Run `agy models`, verify exit code 0, and parse stdout TSV first column only."""
+        runtime_cfg = self._config_store.get()
+        try:
+            agy_cmd = resolve_agy_command(runtime_cfg.executable)
+        except AgyProviderError as exc:
+            logger.warning("agy executable unavailable during get_models(): %s", exc)
+            return self._fallback_models()
+
+        proxy = str(self.provider_config.get("proxy") or "").strip()
+        env = build_subprocess_env(proxy)
+
+        try:
+            returncode, stdout_text, stderr_text = await self._models_runner(
+                [*agy_cmd, "models"], env, 25.0
+            )
+        except Exception as exc:
+            logger.warning("Failed to run `agy models`: %s", exc)
+            return self._fallback_models()
+
+        if returncode != 0:
+            logger.warning(
+                "`agy models` exited with %s: %s",
+                returncode,
+                stderr_text.strip()[:300],
+            )
+            return self._fallback_models()
+
+        models: list[str] = []
+        seen: set[str] = set()
+        for raw_line in stdout_text.splitlines():
+            if "\t" not in raw_line:
+                continue
+            slug = raw_line.split("\t", 1)[0].strip()
+            if slug and slug not in seen:
+                seen.add(slug)
+                models.append(slug)
+
+        return models or self._fallback_models()
+
+    @staticmethod
+    def _extract_turn_kwargs(kwargs: Mapping[str, Any]) -> tuple[str | None, Any, bool]:
+        conversation_id = kwargs.get("conversation_id")
+        if not conversation_id:
+            conv = kwargs.get("conversation")
+            conversation_id = getattr(conv, "cid", None)
+        abort_signal = kwargs.get("abort_signal")
+        persist = kwargs.get("persist", True) is not False
+        return (str(conversation_id) if conversation_id else None), abort_signal, persist
+
+    def _build_progress_sender(
+        self,
+        session_id: str | None,
+        persist: bool,
+    ) -> Callable[[str], Awaitable[bool]] | None:
+        if not persist or not session_id:
+            return None
+        if not self._config_store.get().send_pre_tool_progress:
+            return None
+        consumed = consume_active_llm_event(session_id)
+        if consumed is None:
+            return None
+        event, reply_with_quote = consumed
+        if event is None or not callable(getattr(event, "send", None)):
+            return None
+
+        sent_count = 0
+
+        async def _send_progress(text: str) -> bool:
+            nonlocal sent_count
+            cleaned = (text or "").strip()
+            if len(cleaned) < 2 or sent_count >= _MAX_PROGRESS_SENDS_PER_TURN:
+                return False
+            try:
+                components: list[Any] = []
+                if reply_with_quote:
+                    msg_obj = getattr(event, "message_obj", None)
+                    msg_id = getattr(msg_obj, "message_id", None) if msg_obj is not None else None
+                    reply_cls = getattr(Comp, "Reply", None)
+                    if msg_id and reply_cls is not None:
+                        components.append(reply_cls(id=str(msg_id)))
+                components.append(Comp.Plain(cleaned))
+                await event.send(MessageChain(components))
+                sent_count += 1
+                return True
+            except Exception as exc:
+                logger.warning("Pre-tool progress send failed for session %s: %s", session_id, exc)
+                return False
+
+        return _send_progress
+
+    async def text_chat(
+        self,
+        prompt: str | None = None,
+        session_id: str | None = None,
+        image_urls: list[str] | None = None,
+        audio_urls: list[str] | None = None,
+        func_tool: Any = None,
+        contexts: Sequence[Any] | None = None,
+        system_prompt: str | None = None,
+        tool_calls_result: Any = None,
+        model: str | None = None,
+        extra_user_content_parts: Sequence[Any] | None = None,
+        tool_choice: Literal["auto", "required"] = "auto",
+        request_max_retries: int | None = None,
+        **kwargs: Any,
+    ) -> LLMResponse:
+        """Execute a non-streaming turn via AgyProcessPool."""
+        del audio_urls, func_tool, tool_calls_result, tool_choice
+        conversation_id, abort_signal, persist = self._extract_turn_kwargs(kwargs)
+        provider_id = str(self.provider_config.get("id") or "agy_cli")
+        effective_model = (model or "").strip() or self.get_model()
+
+        return await self._pool.run_turn(
+            provider_id=provider_id,
+            provider_config=self.provider_config,
+            prompt=prompt,
+            session_id=session_id,
+            conversation_id=conversation_id,
+            image_urls=image_urls,
+            contexts=contexts,
+            system_prompt=system_prompt,
+            model=effective_model,
+            extra_user_content_parts=extra_user_content_parts,
+            request_max_retries=request_max_retries,
+            abort_signal=abort_signal,
+            persist=persist,
+            on_progress_text=self._build_progress_sender(session_id, persist),
+        )
+
+    async def text_chat_stream(
+        self,
+        prompt: str | None = None,
+        session_id: str | None = None,
+        image_urls: list[str] | None = None,
+        audio_urls: list[str] | None = None,
+        func_tool: Any = None,
+        contexts: Sequence[Any] | None = None,
+        system_prompt: str | None = None,
+        tool_calls_result: Any = None,
+        model: str | None = None,
+        extra_user_content_parts: Sequence[Any] | None = None,
+        tool_choice: Literal["auto", "required"] = "auto",
+        request_max_retries: int | None = None,
+        **kwargs: Any,
+    ) -> AsyncGenerator[LLMResponse, None]:
+        """Execute a streaming turn via AgyProcessPool."""
+        del audio_urls, func_tool, tool_calls_result, tool_choice
+        conversation_id, abort_signal, persist = self._extract_turn_kwargs(kwargs)
+        provider_id = str(self.provider_config.get("id") or "agy_cli")
+        effective_model = (model or "").strip() or self.get_model()
+
+        async for chunk in self._pool.stream_turn(
+            provider_id=provider_id,
+            provider_config=self.provider_config,
+            prompt=prompt,
+            session_id=session_id,
+            conversation_id=conversation_id,
+            image_urls=image_urls,
+            contexts=contexts,
+            system_prompt=system_prompt,
+            model=effective_model,
+            extra_user_content_parts=extra_user_content_parts,
+            request_max_retries=request_max_retries,
+            abort_signal=abort_signal,
+            persist=persist,
+            on_progress_text=None,
+        ):
+            yield chunk
+
+    async def test(self, timeout: float = 45.0) -> None:
+        """Verify live connectivity; explicitly raise AgyProviderError on error or empty reply."""
+        resp = await asyncio.wait_for(
+            self.text_chat(
+                prompt="REPLY `PONG` ONLY",
+                session_id=None,
+                request_max_retries=1,
+                persist=False,
+            ),
+            timeout=timeout,
+        )
+        if resp.role == "err" or not (resp.completion_text or "").strip():
+            raise AgyProviderError(resp.completion_text or "agy provider returned empty response")

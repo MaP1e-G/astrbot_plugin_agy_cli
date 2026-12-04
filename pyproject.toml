@@ -1,0 +1,23 @@
+[project]
+name = "astrbot_plugin_agy_cli"
+version = "1.0.0"
+description = "AstrBot native Chat Provider plugin bridging Antigravity (agy) CLI headless stream-json mode."
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+markers = ["live_agy: live agy CLI security smoke tests"]
+addopts = "-m 'not live_agy'"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

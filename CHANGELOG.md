@@ -1,0 +1,53 @@
+<p align="center">
+  <strong>中文</strong> · <a href="CHANGELOG_en.md">English</a> · <a href="README.md">返回主页</a>
+</p>
+
+# 更新记录
+
+本文件记录 `astrbot_plugin_agy_cli` 的主要版本变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，并遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+
+---
+
+## [Unreleased]
+
+### 修复
+- Windows 下 `kill_process_tree()` 调用 `taskkill` 与 `agy` 子进程统一附加 `CREATE_NO_WINDOW` 及隐藏 `STARTUPINFO`，并在 `mcp_servers/README.md` 推荐使用 `pythonw.exe`，消除插件自身进程与本地 MCP 带来的命令行弹窗（注：上游 `agy.exe` 每 15 分钟一次的后台自动更新检查在冷启动时仍可能偶发闪窗，已在快速开始文档中注明）。
+- 净化插件内部 `media_sessions` / `.media_cache` 本机缓存路径（含出站回复与入站上下文同步），无状态图片转述提示词禁止复述本机文件路径或图片 Markdown 链接，不再输出 `[图片]` 占位符，精准收敛文件名边界并兼容含空格的 Windows 用户目录，避免误吞中文正文或触发主会话 `read_file` 权限拒绝。
+- 文档明确标注当前仅支援 QQBot 与 Windows 环境（未在 Linux 上测试），并补充推荐关闭 AstrBot 流式输出与上游 `agy` 15 分钟后台更新检查闪窗说明。
+
+### 后续规划（Roadmap）
+- 支持单模型级 `custom_extra_body.enabled_mcp_servers` 覆盖（便于群聊图说专用 `agy` 模型关闭 MCP 以加速冷启动）。
+- 优化高频无状态图说（`provider_ltm_settings.image_caption_provider_id`）的子进程启动开销（如单模型并发上限覆盖、可选轻量无状态复用池或小表情包节流）。
+- 为 QQ 合并转发中的动图增加 3×3 关键帧拼贴或短 MP4 封装，改善多帧动态画面理解。
+- 面向管理员的 CLI 调用日志 / 统计视图与更多运维可观测性能力。
+
+---
+
+## [1.0.0] - 2026-12-04
+
+V1 首个完整里程碑版本，涵盖 V1-A 核心 Provider 桥接与纵深安全体系、V1-B 本地 `stdio` MCP 扩展、AstrBot `4.24.0 ~ 4.30+` 全面兼容以及多轮真机与代码审阅加固。
+
+### 新增功能
+
+- **AstrBot 原生 Chat Provider 接入**：注册 `agy_cli_chat_completion` 适配器，支持 `text_chat()`、`text_chat_stream()`、`get_models()`、`test()`、`terminate()` 与配置热重载。
+- **暖进程池与双视图增量续聊**：按 `(provider_id, session_id)` 维护常驻 `agy` 子进程，支持 LRU 淘汰、空闲 TTL 回收、单会话最大轮次平滑重建、并发信号量与每会话互斥锁，并在 LivingMemory / RAG / 动态时间戳注入场景下保持暖命中。
+- **思考强度（`--effort`）智能适配**：支持全局默认、模型名后缀识别、单模型 `custom_extra_body` 覆盖，以及遇到不支持 `--effort` 模型时的自动回退重试。
+- **多模态图片管线与超长图无损还原**：
+  - 魔数校验、PNG 块白名单与 JPEG 元数据剥离、手机竖拍 JPEG EXIF Orientation 自动旋正。
+  - 每会话独立图片缓存目录隔离（`media_sessions/s_<hash>/`）与按文件数/字节数淘汰。
+  - 自动提取 QQ 合并转发记录中的图片与动图（单轮上限 8 张、HTML 实体反转义、`fileid` 去重、单图异常隔离、纯文本 Provider 自动跳过）。
+  - 在 AstrBot 4.30+ 下从宿主 `temp` 目录安全还原未压缩静态原图（解决超长截图被 1280 预压缩糊成色块的问题），同时保留动图 3×3 拼贴并剥离不可达宿主机路径。
+- **工具前即时过渡句推送**：非流式模式下在模型调用内部工具前即时推送过渡句（单轮最多 2 次、跟随宿主 `reply_with_quote` 引用原消息、自动去重、独立短超时保护不吞最终答复），并在开启流式输出或 AstrBot 回复内容审核时自动避让。
+- **本地 `stdio` MCP 扩展（V1-B）**：内置零额外依赖的 `google_lens_server.py`（SerpAPI 识图，多 Key 轮换、自动压缩至 `<= 500 KB`、锁定每会话目录）与 `memewiki_server.py`（只读短连接 SQLite + `cnmeme.wiki` 公开 API 降级）。
+- **管理员运维命令**：提供 `/agy status` 与 `/agy reset [all|cb]`（限 AstrBot 管理员）。
+
+### 安全与稳定性加固
+
+- **隔离工作区与最小权限 `--settings`**：脏目录与软链/Junction 拒启、显式拒绝命令执行与文件写入、三来源 MCP 自动发现与默认全拒白名单、全局宽松配置告警、无状态临时配置文件与媒体目录在成功/异常/中途取消路径全量回收。
+- **下载路径 SSRF 防护**：直连通过 `_SafeResolver` 强制校验目标 IP 阻断私网与环回地址；显式代理支持国内 DNS 失败/污染回退，云元数据地址始终硬拦截。
+- **生命周期与并发安全**：不可逆卸载状态与重置串行化、同群并发事件 `ContextVar` 任务级隔离、`stdin.drain()` 与过渡句发送限时保护、防多图历史缺号错位、防 `parts[0]` 伪造跨会话读 `temp` 与 Windows UNC 路径预拦截。
+- **AstrBot 4.30.3 全面兼容**：无 `is_checkpoint_message` 时的 Checkpoint 兼容识别、宿主 `dump_messages` 与嵌套包路径加载兼容。
+
+### 验证
+
+- 离线自动化测试 `116 passed`（`pytest`）+ AstrBot 4.30.3 真实宿主兼容测试 `8 passed` + `ruff check` / `ruff format --check` / Python 3.12 `compileall` 全部通过。

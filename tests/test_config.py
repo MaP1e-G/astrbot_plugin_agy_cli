@@ -1,0 +1,339 @@
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+
+import pytest
+from astrbot.core.exceptions import EmptyModelOutputError
+
+from agy_provider.config import (
+    DEFAULT_CONFIG_TMPL,
+    EFFORT_LEVELS,
+    PROVIDER_TYPE_NAME,
+    SUPPORTED_MODALITIES,
+    AgyProviderError,
+    PluginRuntimeConfig,
+    RuntimeConfigStore,
+    clamp_modalities,
+    compute_config_sig,
+    prepare_provider_config,
+    resolve_cli_model_and_effort,
+    resolve_effective_provider_options,
+    strip_model_effort_suffix,
+)
+
+
+def test_constants_and_error_hierarchy() -> None:
+    assert PROVIDER_TYPE_NAME == "agy_cli_chat_completion"
+    assert SUPPORTED_MODALITIES == ("text", "image")
+    assert EFFORT_LEVELS == ("low", "medium", "high", "xhigh", "max")
+
+    assert DEFAULT_CONFIG_TMPL["type"] == "agy_cli_chat_completion"
+    assert DEFAULT_CONFIG_TMPL["provider_type"] == "chat_completion"
+    assert DEFAULT_CONFIG_TMPL["model"] == ""
+    assert DEFAULT_CONFIG_TMPL["modalities"] == ["text", "image"]
+    assert DEFAULT_CONFIG_TMPL["enable"] is True
+    assert DEFAULT_CONFIG_TMPL["timeout"] == 180
+    assert DEFAULT_CONFIG_TMPL["proxy"] == ""
+    assert DEFAULT_CONFIG_TMPL["custom_extra_body"] == {}
+
+    err = AgyProviderError("boom")
+    assert isinstance(err, RuntimeError)
+    assert not isinstance(err, EmptyModelOutputError)
+
+
+def test_plugin_runtime_config_matches_schema_defaults() -> None:
+    schema_path = Path(__file__).resolve().parent.parent / "_conf_schema.json"
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+
+    cfg = PluginRuntimeConfig.from_mapping(None)
+    assert len(schema) == 18
+    for key, spec in schema.items():
+        actual = getattr(cfg, key)
+        if isinstance(spec["default"], list):
+            assert list(actual) == spec["default"]
+        else:
+            assert actual == spec["default"]
+
+
+def test_plugin_runtime_config_coercion_and_validation(tmp_path: Path) -> None:
+    cfg = PluginRuntimeConfig.from_mapping(
+        {
+            "executable": "  /usr/local/bin/agy  ",
+            "workspace_dir": f"  {tmp_path}  ",
+            "default_effort": "HIGH",
+            "agent": "  helper  ",
+            "max_warm_processes": "10",
+            "max_turns_per_session": 0,  # invalid (<1) -> default
+            "idle_ttl_seconds": -5,  # invalid (<0) -> default
+            "max_concurrent_requests": True,  # bool must not coerce as int 1
+            "enable_url_read": "false",
+            "sandbox": "true",
+            "disable_slash_commands": "0",
+            "enabled_mcp_servers": [" google_lens ", "", "memewiki", "google_lens"],
+            "rate_limit_cooldown_seconds": "45",
+            "fatal_error_pause_seconds": "900",
+            "media_cache_max_files": "200",
+            "media_cache_max_bytes_mb": "150",
+            "empty_reply_retry": "no",
+        }
+    )
+
+    assert cfg.executable == "/usr/local/bin/agy"
+    assert cfg.workspace_dir == str(tmp_path)
+    assert cfg.default_effort == "high"
+    assert cfg.agent == "helper"
+    assert cfg.max_warm_processes == 10
+    assert cfg.max_turns_per_session == 80
+    assert cfg.idle_ttl_seconds == 1800
+    assert cfg.max_concurrent_requests == 3
+    assert cfg.enable_url_read is False
+    assert cfg.sandbox is True
+    assert cfg.disable_slash_commands is False
+    assert cfg.enabled_mcp_servers == ("google_lens", "memewiki")
+    assert cfg.rate_limit_cooldown_seconds == 45
+    assert cfg.fatal_error_pause_seconds == 900
+    assert cfg.media_cache_max_files == 200
+    assert cfg.media_cache_max_bytes_mb == 150
+    assert cfg.empty_reply_retry is False
+
+    bad_effort = PluginRuntimeConfig.from_mapping({"default_effort": "ultra", "executable": "  "})
+    assert bad_effort.default_effort == ""
+    assert bad_effort.executable == "auto"
+
+
+def test_runtime_config_store_atomic_updates() -> None:
+    store = RuntimeConfigStore()
+    initial, gen0 = store.snapshot()
+    assert gen0 == 0
+    assert initial == PluginRuntimeConfig()
+
+    updated = store.update({"sandbox": True, "max_warm_processes": 4})
+    assert updated.sandbox is True
+    assert updated.max_warm_processes == 4
+
+    current, gen1 = store.snapshot()
+    assert gen1 == 1
+    assert current == updated
+    assert store.get() == updated
+    assert store.generation == 1
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, ["text", "image"]),
+        ([], ["text", "image"]),
+        ("text", ["text", "image"]),
+        (["text", "image", "audio", "tool_use"], ["text", "image"]),
+        (["image", "audio", "tool_use"], ["text", "image"]),
+        (["text"], ["text"]),
+        (["text", "text", "image"], ["text", "image"]),
+        (["audio", "tool_use"], ["text"]),
+    ],
+)
+def test_clamp_modalities(raw: object, expected: list[str]) -> None:
+    assert clamp_modalities(raw) == expected
+
+
+def test_prepare_provider_config_does_not_mutate_caller_dict() -> None:
+    live_source = {
+        "id": "agy_cli",
+        "type": "agy_cli_chat_completion",
+        "model": "unknown-slug",
+        "modalities": ["text", "image", "audio", "tool_use"],
+        "custom_extra_body": {"effort": "low"},
+    }
+    snapshot = copy.deepcopy(live_source)
+
+    prepared = prepare_provider_config(live_source)
+    assert prepared["modalities"] == ["text", "image"]
+    assert live_source == snapshot
+
+    prepared["custom_extra_body"]["effort"] = "max"
+    assert live_source["custom_extra_body"]["effort"] == "low"
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("", ("", "")),
+        ("   ", ("", "")),
+        ("gemini-pro-orchestrator", ("gemini-pro-orchestrator", "")),
+        ("gemini-4-neon-high", ("gemini-4-neon", "high")),
+        ("gemini-4-neon-xhigh", ("gemini-4-neon", "xhigh")),
+        ("gemini-3.8-flash-medium", ("gemini-3.8-flash", "medium")),
+        ("claude-sonnet-low", ("claude-sonnet", "low")),
+        ("model-max", ("model", "max")),
+        ("-high", ("-high", "")),
+    ],
+)
+def test_strip_model_effort_suffix(model: str, expected: tuple[str, str]) -> None:
+    assert strip_model_effort_suffix(model) == expected
+
+
+def test_resolve_cli_model_and_effort_explicit_override_and_empty_model() -> None:
+    # Explicit custom_extra_body.effort strips suffix from model
+    res1 = resolve_cli_model_and_effort(
+        "gemini-4-neon-high",
+        default_effort="medium",
+        custom_extra_body={"effort": "low"},
+    )
+    assert res1.cli_model == "gemini-4-neon"
+    assert res1.cli_effort == "low"
+    assert res1.from_global_default is False
+
+    # Supports reasoning_effort alias
+    res2 = resolve_cli_model_and_effort(
+        "gemini-4-neon-xhigh",
+        default_effort="",
+        custom_extra_body={"reasoning_effort": "MEDIUM"},
+    )
+    assert res2.cli_model == "gemini-4-neon"
+    assert res2.cli_effort == "medium"
+    assert res2.from_global_default is False
+
+    # Empty model with explicit effort must keep cli_model="" (never pass --model "")
+    res3 = resolve_cli_model_and_effort(
+        "",
+        default_effort="",
+        custom_extra_body={"effort": "low"},
+    )
+    assert res3.cli_model == ""
+    assert res3.cli_effort == "low"
+    assert res3.from_global_default is False
+
+
+def test_resolve_cli_model_and_effort_global_default_and_fallback_cache() -> None:
+    # Suffixed slug + global default_effort -> omit --effort to avoid CLI conflict
+    res1 = resolve_cli_model_and_effort("gemini-4-neon-high", default_effort="medium")
+    assert res1.cli_model == "gemini-4-neon-high"
+    assert res1.cli_effort == ""
+    assert res1.from_global_default is False
+
+    # Plain model + global default_effort -> attach --effort and mark from_global_default=True
+    res2 = resolve_cli_model_and_effort("gemini-pro-orchestrator", default_effort="high")
+    assert res2.cli_model == "gemini-pro-orchestrator"
+    assert res2.cli_effort == "high"
+    assert res2.from_global_default is True
+
+    # Cached unsupported model -> omit --effort
+    res3 = resolve_cli_model_and_effort(
+        "gemini-pro-orchestrator",
+        default_effort="high",
+        models_without_effort=frozenset({"gemini-pro-orchestrator"}),
+    )
+    assert res3.cli_model == "gemini-pro-orchestrator"
+    assert res3.cli_effort == ""
+    assert res3.from_global_default is False
+
+    # Empty default model cached via sentinel -> omit --effort on subsequent turns
+    from agy_provider.config import DEFAULT_MODEL_EFFORT_SENTINEL
+
+    res4 = resolve_cli_model_and_effort(
+        "",
+        default_effort="medium",
+        models_without_effort=frozenset({DEFAULT_MODEL_EFFORT_SENTINEL}),
+    )
+    assert res4.cli_model == ""
+    assert res4.cli_effort == ""
+    assert res4.from_global_default is False
+
+
+def test_enabled_mcp_servers_unwraps_brackets_and_rejects_rule_metacharacters() -> None:
+    cfg = PluginRuntimeConfig.from_mapping(
+        {
+            "enabled_mcp_servers": [
+                '["memewiki"]',
+                "[google_lens, custom_tool]",
+                "bad/*",
+                "wild*",
+                "has(paren)",
+                "has space",
+            ]
+        }
+    )
+    assert cfg.enabled_mcp_servers == ("memewiki", "google_lens", "custom_tool")
+
+
+def test_resolve_effective_provider_options_and_config_sig() -> None:
+    runtime = PluginRuntimeConfig.from_mapping(
+        {
+            "default_effort": "medium",
+            "agent": "default-agent",
+            "enable_url_read": True,
+        }
+    )
+    provider_cfg = {
+        "proxy": " http://127.0.0.1:7890 ",
+        "timeout": 90,
+        "custom_extra_body": {
+            "reasoning_effort": "high",
+            "agent": "custom-agent",
+            "enable_url_read": False,
+        },
+    }
+
+    opts = resolve_effective_provider_options(provider_cfg, runtime)
+    assert opts.effort == "high"
+    assert opts.agent == "custom-agent"
+    assert opts.enable_url_read is False
+    assert opts.proxy == "http://127.0.0.1:7890"
+    assert opts.timeout == 90.0
+
+    sig_a = compute_config_sig(
+        effective_model="gemini-4-neon-high",
+        cli_model="gemini-4-neon",
+        cli_effort="high",
+        proxy=opts.proxy,
+        agent=opts.agent,
+        sandbox=False,
+        disable_slash_commands=True,
+        settings_hash="set1",
+        mcp_sources_hash="mcp1",
+    )
+    sig_same = compute_config_sig(
+        effective_model="gemini-4-neon-high",
+        cli_model="gemini-4-neon",
+        cli_effort="high",
+        proxy=opts.proxy,
+        agent=opts.agent,
+        sandbox=False,
+        disable_slash_commands=True,
+        settings_hash="set1",
+        mcp_sources_hash="mcp1",
+    )
+    assert sig_a == sig_same
+    assert len(sig_a) == 64
+
+    # Non-finite timeout ("inf" / "nan") must fall back to default 180.0
+    for bad_timeout in ("inf", "-inf", "nan", float("inf"), float("nan")):
+        bad_opts = resolve_effective_provider_options({"timeout": bad_timeout}, runtime)
+        assert bad_opts.timeout == 180.0
+
+    # Changing any key alters signature
+    for field_name, new_val in [
+        ("effective_model", "other-model"),
+        ("cli_model", "other-model"),
+        ("cli_effort", "low"),
+        ("proxy", "http://127.0.0.1:7891"),
+        ("agent", "other-agent"),
+        ("sandbox", True),
+        ("disable_slash_commands", False),
+        ("settings_hash", "set2"),
+        ("mcp_sources_hash", "mcp2"),
+    ]:
+        kwargs = {
+            "effective_model": "gemini-4-neon-high",
+            "cli_model": "gemini-4-neon",
+            "cli_effort": "high",
+            "proxy": opts.proxy,
+            "agent": opts.agent,
+            "sandbox": False,
+            "disable_slash_commands": True,
+            "settings_hash": "set1",
+            "mcp_sources_hash": "mcp1",
+        }
+        kwargs[field_name] = new_val
+        assert compute_config_sig(**kwargs) != sig_a

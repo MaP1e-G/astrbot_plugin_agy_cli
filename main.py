@@ -1,0 +1,282 @@
+"""AstrBot Star plugin entrypoint for astrbot_plugin_agy_cli."""
+
+from __future__ import annotations
+
+import contextlib
+import copy
+from collections.abc import Mapping
+from typing import Any
+
+from astrbot.api import logger
+from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.provider import ProviderMetaData, ProviderType
+from astrbot.api.star import Context, Star
+from astrbot.core.provider.register import provider_cls_map, provider_registry
+
+if __package__:
+    from .agy_provider.config import DEFAULT_CONFIG_TMPL, PROVIDER_TYPE_NAME
+    from .agy_provider.provider import (
+        RUNTIME_CONFIG_STORE,
+        AgyCliProvider,
+        bind_active_llm_event,
+        clear_active_llm_event,
+    )
+else:
+    from agy_provider.config import DEFAULT_CONFIG_TMPL, PROVIDER_TYPE_NAME
+    from agy_provider.provider import (
+        RUNTIME_CONFIG_STORE,
+        AgyCliProvider,
+        bind_active_llm_event,
+        clear_active_llm_event,
+    )
+
+_HANDOFF_ATTR = "_agy_cli_reload_handoff"
+
+
+def _is_managed_inst(inst: object) -> bool:
+    if isinstance(inst, AgyCliProvider):
+        return True
+    cfg = getattr(inst, "provider_config", None)
+    return isinstance(cfg, Mapping) and cfg.get("type") == PROVIDER_TYPE_NAME
+
+
+def _is_managed_enabled_config(pm: Any, raw_cfg: Mapping[str, Any]) -> bool:
+    merged = (
+        pm.get_merged_provider_config(dict(raw_cfg))
+        if hasattr(pm, "get_merged_provider_config")
+        else dict(raw_cfg)
+    )
+    return merged.get("type") == PROVIDER_TYPE_NAME and bool(merged.get("enable", False))
+
+
+def _unregister_provider_adapter() -> None:
+    provider_cls_map.pop(PROVIDER_TYPE_NAME, None)
+    provider_registry[:] = [pm for pm in provider_registry if pm.type != PROVIDER_TYPE_NAME]
+
+
+def _register_provider_adapter() -> None:
+    _unregister_provider_adapter()
+    tmpl = copy.deepcopy(DEFAULT_CONFIG_TMPL)
+    meta = ProviderMetaData(
+        id="default",
+        model=None,
+        type=PROVIDER_TYPE_NAME,
+        desc="Official Antigravity (agy) CLI headless stream-json Chat Provider.",
+        provider_type=ProviderType.CHAT_COMPLETION,
+        cls_type=AgyCliProvider,
+        default_config_tmpl=tmpl,
+        provider_display_name="Antigravity CLI (agy)",
+    )
+    provider_registry.append(meta)
+    provider_cls_map[PROVIDER_TYPE_NAME] = meta
+
+
+class Main(Star):
+    """AstrBot plugin managing AgyCliProvider lifecycle, hot reload, and /agy commands."""
+
+    def __init__(self, context: Context, config: dict[str, Any] | None = None) -> None:
+        super().__init__(context, config)
+        if not hasattr(self, "config") or self.config is None:
+            self.config = config if config is not None else {}
+
+    async def initialize(self) -> None:
+        """Publish plugin runtime config, register adapter, and rebind instances on hot reload."""
+        RUNTIME_CONFIG_STORE.update(getattr(self, "config", None))
+        _register_provider_adapter()
+
+        pm = getattr(self.context, "provider_manager", None)
+        if pm is None:
+            return
+
+        handoff = getattr(pm, _HANDOFF_ATTR, None)
+        is_hot_reload = (getattr(pm, "_mcp_init_task", None) is not None) or (handoff is not None)
+        if not is_hot_reload:
+            return
+
+        with contextlib.suppress(AttributeError):
+            delattr(pm, _HANDOFF_ATTR)
+
+        curr = getattr(pm, "curr_provider_inst", None)
+        should_restore_curr = (curr is None) or _is_managed_inst(curr)
+        preserved_non_managed_curr = None if should_restore_curr else curr
+        preserved_non_managed_id = (
+            preserved_non_managed_curr.provider_config.get("id")
+            if preserved_non_managed_curr is not None
+            and isinstance(getattr(preserved_non_managed_curr, "provider_config", None), Mapping)
+            else None
+        )
+
+        for raw_cfg in list(getattr(pm, "providers_config", []) or []):
+            if isinstance(raw_cfg, Mapping) and _is_managed_enabled_config(pm, raw_cfg):
+                await pm.reload(dict(raw_cfg))
+
+        inst_map = getattr(pm, "inst_map", {})
+        if should_restore_curr:
+            candidates = [
+                handoff.get("prev_curr_provider_id") if isinstance(handoff, Mapping) else None,
+                getattr(pm, "default_chat_provider_id", None),
+            ]
+            for cand_id in candidates:
+                if not isinstance(cand_id, str) or not cand_id:
+                    continue
+                target = inst_map.get(cand_id)
+                if target is not None and _is_managed_inst(target):
+                    pm.curr_provider_inst = target
+                    break
+        elif preserved_non_managed_curr is not None:
+            # Real AstrBot ProviderManager.load_provider() overwrites curr_provider_inst
+            # whenever a reloaded managed provider matches default_chat_provider_id.
+            # Restore the user's still-valid non-managed provider selection.
+            still_valid = preserved_non_managed_curr in getattr(pm, "provider_insts", []) or (
+                isinstance(preserved_non_managed_id, str)
+                and inst_map.get(preserved_non_managed_id) is preserved_non_managed_curr
+            )
+            if still_valid:
+                pm.curr_provider_inst = preserved_non_managed_curr
+
+        logger.info("astrbot_plugin_agy_cli hot-reload synchronization completed.")
+
+    async def terminate(self) -> None:
+        """Persist reload handoff on host ProviderManager and terminate managed providers."""
+        try:
+            pm = getattr(self.context, "provider_manager", None)
+            if pm is not None:
+                curr = getattr(pm, "curr_provider_inst", None)
+                prev_curr_id = (
+                    curr.provider_config.get("id")
+                    if (curr is not None and _is_managed_inst(curr))
+                    else None
+                )
+                setattr(
+                    pm,
+                    _HANDOFF_ATTR,
+                    {"reloaded": True, "prev_curr_provider_id": prev_curr_id},
+                )
+                for pid, inst in list(getattr(pm, "inst_map", {}).items()):
+                    if _is_managed_inst(inst):
+                        try:
+                            await pm.terminate_provider(pid)
+                        except Exception as exc:
+                            logger.warning(
+                                "Failed to terminate managed agy provider %s during unload: %s",
+                                pid,
+                                exc,
+                            )
+        finally:
+            clear_active_llm_event()
+            _unregister_provider_adapter()
+
+    @filter.on_llm_request()
+    async def on_agy_llm_request(self, event: AstrMessageEvent, req: Any) -> None:
+        """Bind active chat event so AgyCliProvider can push pre-tool progress messages."""
+        if not RUNTIME_CONFIG_STORE.get().send_pre_tool_progress:
+            clear_active_llm_event()
+            return
+        get_platform = getattr(event, "get_platform_name", None)
+        if callable(get_platform) and get_platform() == "webchat":
+            clear_active_llm_event()
+            return
+        reply_with_quote = False
+        get_cfg = getattr(self.context, "get_config", None)
+        if callable(get_cfg):
+            try:
+                host_cfg = get_cfg(umo=getattr(event, "unified_msg_origin", None))
+                if isinstance(host_cfg, Mapping):
+                    cs = host_cfg.get("content_safety")
+                    if isinstance(cs, Mapping) and bool(cs.get("also_use_in_response", False)):
+                        clear_active_llm_event()
+                        return
+                    ps = host_cfg.get("platform_settings")
+                    if isinstance(ps, Mapping) and "reply_with_quote" in ps:
+                        reply_with_quote = bool(ps["reply_with_quote"])
+            except Exception as exc:
+                logger.debug("Failed to read host config in on_agy_llm_request: %s", exc)
+        bind_active_llm_event(
+            (
+                getattr(req, "session_id", None),
+                getattr(event, "unified_msg_origin", None),
+                getattr(event, "session_id", None),
+            ),
+            event,
+            reply_with_quote=reply_with_quote,
+        )
+
+    @filter.on_llm_response()
+    async def on_agy_llm_response(self, event: AstrMessageEvent, resp: Any) -> None:
+        """Clean up any unconsumed task-local event binding after the LLM call completes."""
+        del event, resp
+        clear_active_llm_event()
+
+    def _iter_managed_providers(self) -> list[AgyCliProvider]:
+        pm = getattr(self.context, "provider_manager", None)
+        if pm is None:
+            return []
+        inst_map = getattr(pm, "inst_map", {})
+        return [inst for inst in inst_map.values() if _is_managed_inst(inst)]
+
+    @filter.command_group("agy")
+    def agy(self) -> None:
+        """Antigravity CLI Provider 运维指令组"""
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @agy.command("status")
+    async def agy_status(self, event: AstrMessageEvent):
+        """查看受管 agy Provider 暖进程、熔断器与 MCP 白名单状态"""
+        runtime_cfg = RUNTIME_CONFIG_STORE.get()
+        managed = self._iter_managed_providers()
+        mcp_list = ", ".join(runtime_cfg.enabled_mcp_servers) or "(none)"
+
+        lines = [
+            f"Agy CLI Provider 状态 (受管实例: {len(managed)})",
+            f"enabled_mcp_servers: {mcp_list}",
+        ]
+        if not managed:
+            lines.append("当前无已启用的 agy_cli_chat_completion 实例。")
+            yield event.plain_result("\n".join(lines))
+            return
+
+        for inst in managed:
+            st = inst.get_status()
+            pool_st = st["pool"]
+            cb = pool_st["circuit_breaker"]
+            cb_text = (
+                f"OPEN ({cb['remaining_seconds']}s, {cb['reason']})" if cb["open"] else "CLOSED"
+            )
+            lines.append(
+                f"- [{st['id']}] model={st['model'] or '(default)'} "
+                f"modalities={st['modalities']} warm={pool_st['warm_count']} cb={cb_text}"
+            )
+            for sess in pool_st["warm_sessions"]:
+                lines.append(
+                    f"  • {sess['session_tail']} pid={sess['pid']} "
+                    f"cid={sess['agy_cid_prefix'] or '-'} "
+                    f"turns={sess['num_turns']} idle={sess['idle_seconds']}s"
+                )
+
+        yield event.plain_result("\n".join(lines))
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @agy.command("reset")
+    async def agy_reset(self, event: AstrMessageEvent, scope: str = "all"):
+        """复位 agy 暖进程池或熔断器（参数: all 或 cb）"""
+        norm = (scope or "all").strip().lower()
+        if norm not in ("all", "cb"):
+            yield event.plain_result("用法: /agy reset [all|cb]")
+            return
+
+        managed = self._iter_managed_providers()
+        if not managed:
+            yield event.plain_result("当前无已启用的 agy_cli_chat_completion 实例。")
+            return
+
+        closed_total = 0
+        for inst in managed:
+            res = await inst.reset(norm)
+            closed_total += int(res.get("closed_sessions", 0))
+
+        if norm == "cb":
+            yield event.plain_result(f"已清空 {len(managed)} 个受管实例的熔断器状态。")
+        else:
+            yield event.plain_result(
+                f"已复位 {len(managed)} 个受管实例：关闭 {closed_total} 个暖进程并清空熔断器。"
+            )
