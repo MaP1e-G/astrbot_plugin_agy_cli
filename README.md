@@ -61,6 +61,11 @@
 
 [快速开始](docs/getting-started.md) · [配置参考](docs/configuration.md) · [命令说明](docs/commands.md) · [架构说明](docs/architecture.md) · [MCP 扩展指南](mcp_servers/README.md) · [更新记录](CHANGELOG.md)
 
+## 致谢
+
+- **[tencent-connect/dsh-qqbot](https://github.com/tencent-connect/dsh-qqbot)**：感谢该项目在 QQBot 接入思路与工程架构上提供的启发与参考。
+- **GPT & Gemini**：感谢 OpenAI GPT 与 Google Gemini 两位大仙在本项目的方案设计、编码实现、联调排错与代码审阅过程中提供的全程协助。
+
 ---
 
 开源许可证：[MIT License](LICENSE)
