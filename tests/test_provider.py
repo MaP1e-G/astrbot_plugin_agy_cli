@@ -770,3 +770,69 @@ async def test_agy_status_reports_per_provider_mcp_override(tmp_path: Path) -> N
 
     await p_default.terminate()
     await p_caption.terminate()
+
+
+async def test_text_chat_preserves_slash_command_before_internal_media_path(
+    tmp_path: Path,
+) -> None:
+    """Public text_chat() sanitizes internal cache paths without swallowing earlier /commands."""
+    from tests.test_runner import FakeAgyProcess
+
+    reply_with_path = (
+        "请用 /agy status 检查附件 "
+        "C:/Users/Alice Smith/.astrbot/data/plugin_data/astrbot_plugin_agy_cli/"
+        "media_sessions/e_22b3ffd011554bc4/img_e52c9cc740e54b33.png，然后重试。"
+    )
+
+    async def factory(*_cmd: str, **_kwargs: Any) -> FakeAgyProcess:
+        return FakeAgyProcess(
+            scripted_turns=[
+                [
+                    {"event": "init", "conversation_id": "cid-san"},
+                    {
+                        "event": "step_update",
+                        "step_update": {
+                            "step_index": 1,
+                            "step_type": "agent_response",
+                            "state": "DONE",
+                            "text_delta": reply_with_path,
+                        },
+                    },
+                    {
+                        "event": "result",
+                        "result": {
+                            "conversation_id": "cid-san",
+                            "status": "SUCCESS",
+                            "response": reply_with_path,
+                        },
+                    },
+                ]
+            ]
+        )
+
+    roots = McpDiscoveryRoots(
+        workspace_dir=tmp_path / "ws",
+        global_config_dir=tmp_path / "global_cfg",
+        builtin_plugins_dir=tmp_path / "builtin_plugins",
+        global_settings_path=tmp_path / "global_settings.json",
+    )
+    store = RuntimeConfigStore(
+        PluginRuntimeConfig.from_mapping(
+            {"executable": "agy", "workspace_dir": str(tmp_path / "ws")}
+        )
+    )
+    provider = AgyCliProvider(
+        {"id": "agy_san", "model": "gemini-4-hydrogen-high"},
+        {},
+        config_store=store,
+        data_dir=tmp_path / "data",
+        process_factory=factory,
+        mcp_discovery_roots=roots,
+    )
+    try:
+        resp = await provider.text_chat(prompt="check", session_id="s-san")
+        assert resp.completion_text == "请用 /agy status 检查附件，然后重试。"
+        assert "/agy status 检查附件" in resp.completion_text
+        assert "media_sessions" not in resp.completion_text
+    finally:
+        await provider.terminate()

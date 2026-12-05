@@ -35,7 +35,7 @@
 | `enable_url_read` | `bool` | `true` | Allows `read_url(*)` in `--settings` when `true`; explicitly denies `read_url(*)` when `false`. Overridable per model via `custom_extra_body.enable_url_read`. |
 | `sandbox` | `bool` | `false` | Passes `--sandbox` to `agy` CLI. Confirm your host supports `agy` native sandboxing before enabling. |
 | `disable_slash_commands` | `bool` | `true` | Passes `--disable-slash-commands` to prevent user input or the model from triggering built-in CLI slash commands. |
-| `enabled_mcp_servers` | `list[string]` | `[]` | Least-privilege MCP allowlist. Empty denies all MCP servers via `mcp(*)`; non-empty entries must be bare server IDs (e.g. `memewiki`, `google_lens`, or `<plugin-name>_<server-name>` for builtin plugin MCPs) with **no brackets or quotes**. See [MCP Servers Guide](../../mcp_servers/README.md). |
+| `enabled_mcp_servers` | `list[string]` | `[]` | Global default least-privilege MCP allowlist. Empty denies all MCP servers via `mcp(*)` for models without a per-model override; non-empty entries must be bare server IDs (e.g. `memewiki`, `google_lens`, or `<plugin-name>_<server-name>` for builtin plugin MCPs) with **no brackets or quotes**. Overridable per model via `custom_extra_body.enabled_mcp_servers`; to disable all MCP servers globally, also clear any non-empty per-model overrides. See [MCP Servers Guide](../../mcp_servers/README.md). |
 
 ### Circuit Breaker & Reliability
 

@@ -87,7 +87,7 @@
     "items": {
       "type": "string"
     },
-    "hint": "最小权限白名单：留空时禁止全部来源的 MCP；非空时每项填写一个纯服务器名（如 memewiki，插件来源填写 <plugin-name>_<server-name>），无需中括号或引号。",
+    "hint": "全局默认最小权限白名单：留空时对未设置单模型覆盖的模型禁止全部来源的 MCP（若需全局彻底停用，须同时清除各单模型 custom_extra_body.enabled_mcp_servers 中的非空覆盖）；非空时每项填写一个纯服务器名（如 memewiki，插件来源填写 <plugin-name>_<server-name>），无需中括号或引号。",
     "default": []
   },
   "rate_limit_cooldown_seconds": {

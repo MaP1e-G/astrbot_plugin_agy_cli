@@ -35,7 +35,7 @@
 | `enable_url_read` | `bool` | `true` | 开启时在 `--settings` 中放行 `read_url(*)`；关闭时显式拒绝 `read_url(*)`。单模型可通过 `custom_extra_body.enable_url_read` 覆盖。 |
 | `sandbox` | `bool` | `false` | 开启后向 `agy` CLI 传递 `--sandbox`。启用前请确认宿主机环境支持 `agy` 原生沙箱。 |
 | `disable_slash_commands` | `bool` | `true` | 开启时向 `agy` 传递 `--disable-slash-commands`，防止用户输入或模型触发 CLI 内置斜杠指令。 |
-| `enabled_mcp_servers` | `list[string]` | `[]` | 最小权限 MCP 白名单。留空时通过 `mcp(*)` 拒绝全部来源的 MCP；非空时逐项填写纯服务器名（如 `memewiki`、`google_lens`，内置插件来源格式为 `<plugin-name>_<server-name>`），**无需中括号或引号**。详情见 [MCP 扩展指南](../mcp_servers/README.md)。 |
+| `enabled_mcp_servers` | `list[string]` | `[]` | 全局默认最小权限 MCP 白名单。留空时对未设置单模型覆盖的模型通过 `mcp(*)` 拒绝全部来源的 MCP；非空时逐项填写纯服务器名（如 `memewiki`、`google_lens`，内置插件来源格式为 `<plugin-name>_<server-name>`），**无需中括号或引号**。单模型可通过 `custom_extra_body.enabled_mcp_servers` 覆盖；若需全局彻底停用全部 MCP，须同时清除各单模型的非空覆盖。详情见 [MCP 扩展指南](../mcp_servers/README.md)。 |
 
 ### 熔断与可靠性
 
