@@ -20,7 +20,12 @@ from .cli_exec import (
     resolve_agy_command,
     windows_no_window_kwargs,
 )
-from .config import AgyProviderError, RuntimeConfigStore, prepare_provider_config
+from .config import (
+    AgyProviderError,
+    RuntimeConfigStore,
+    prepare_provider_config,
+    resolve_effective_provider_options,
+)
 from .runner import AgyProcessPool, ProcessFactoryFn
 from .security import McpDiscoveryRoots
 
@@ -168,10 +173,13 @@ class AgyCliProvider(Provider):
 
     def get_status(self) -> dict[str, Any]:
         """Return sanitized provider & process pool status for /agy status."""
+        opts = resolve_effective_provider_options(self.provider_config, self._config_store.get())
         return {
             "id": str(self.provider_config.get("id") or "agy_cli"),
             "model": self.get_model(),
             "modalities": list(self.provider_config.get("modalities") or []),
+            "enabled_mcp_servers": list(opts.enabled_mcp_servers),
+            "mcp_servers_overridden": opts.mcp_servers_overridden,
             "pool": self._pool.get_status(),
         }
 

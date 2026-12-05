@@ -66,13 +66,15 @@
 | `custom_extra_body.effort` (or `reasoning_effort`) | Per-model | Overrides global `default_effort`. If the model slug also carries an effort suffix, the suffix is stripped cleanly before passing `--effort`. |
 | `custom_extra_body.agent` | Per-model | Overrides global `agent`. |
 | `custom_extra_body.enable_url_read` | Per-model | Boolean override for global `enable_url_read`. |
+| `custom_extra_body.enabled_mcp_servers` | Per-model | String array (or comma-separated string) overriding global `enabled_mcp_servers`. Setting `[]` both denies `mcp(*)` in `--settings` and switches `agy` to a clean no-MCP workspace (`workspace_nomcp`) so workspace MCP subprocesses are never spawned on cold start — ideal for a dedicated group image-captioning model (`provider_ltm_settings.image_caption_provider_id`). |
 
-Example `custom_extra_body` JSON on a model card:
+Example `custom_extra_body` JSON on a model card (e.g. a dedicated image-captioning model disabling MCP for faster cold starts):
 
 ```json
 {
-  "effort": "high",
-  "enable_url_read": true
+  "effort": "low",
+  "enable_url_read": false,
+  "enabled_mcp_servers": []
 }
 ```
 

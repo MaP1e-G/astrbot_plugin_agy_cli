@@ -12,14 +12,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ## [Unreleased]
 
+### Added
+- Per-model `custom_extra_body.enabled_mcp_servers` override (e.g. `[]` for a dedicated group image-captioning `agy` model). When the effective allowlist is empty and the primary workspace configures MCP servers, the pool still validates the primary workspace and denies `mcp(*)` while launching `agy` in a clean no-MCP workspace (`workspace_nomcp`) so workspace MCP subprocesses are skipped on cold start; `/agy status` displays per-model overrides.
+
 ### Fixed
+- Remove Python stdlib `logging` from standalone `stdio` MCP servers (`google_lens_server.py`, `memewiki_server.py`) to comply with AstrBot marketplace logging rules while keeping `stdout` strictly clean for JSON-RPC.
 - Apply `CREATE_NO_WINDOW` and hidden `STARTUPINFO` consistently across `kill_process_tree()` (`taskkill`) and `agy` subprocess launches on Windows, and recommend `pythonw.exe` in `mcp_servers/README.md` to suppress console windows from plugin and MCP subprocesses (note: upstream `agy.exe`'s 15-minute background `auto_updater` check can still flash briefly on cold start, documented in Quick Start).
 - Sanitize internal `media_sessions` / `.media_cache` local paths on both outbound replies and inbound context sync, instruct stateless image captioning never to echo local paths or Markdown image links, omit `[图片]` placeholders, tighten filename boundary matching (supporting spaces in Windows usernames without swallowing CJK prose), and prevent main-chat `read_file` permission denials.
 - Clarify in bilingual docs that this release currently supports QQBot and Windows only (untested on Linux), recommend turning off AstrBot streaming, and document the upstream `agy` 15-minute auto-updater console flash caveat.
 
 ### Roadmap
 - **In-process AstrBot Tool → MCP Bridge (V2)**: Run a loopback-only (`127.0.0.1`) MCP Bridge with per-session token authentication inside the plugin process to expose allowlisted AstrBot `@filter.llm_tool()` tools dynamically to `agy`, with turn-scoped `AstrMessageEvent` isolation, bounded timeouts, and live tool-list updates.
-- Per-model `custom_extra_body.enabled_mcp_servers` override so dedicated group image-captioning models can disable MCP servers (`[]`) for faster cold starts.
 - Optimize subprocess overhead for high-frequency stateless image captioning (`provider_ltm_settings.image_caption_provider_id`), such as per-model concurrency limits, optional lightweight stateless reuse, or small-sticker throttling.
 - Convert QQ forwarded animated GIFs into 3×3 keyframe montages or short MP4 clips for multi-frame comprehension.
 - Admin-facing CLI call log viewer and extended observability diagnostics.

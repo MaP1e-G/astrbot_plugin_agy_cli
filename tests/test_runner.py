@@ -1593,11 +1593,20 @@ async def test_stateless_calls_cleanup_ephemeral_settings_and_media_on_success_e
     orig_prepare = pool._prepare_security_setup
 
     def blocking_prepare(
-        runtime_cfg: PluginRuntimeConfig, *, enable_url_read: bool, media_scope: str
+        runtime_cfg: PluginRuntimeConfig,
+        *,
+        enable_url_read: bool,
+        media_scope: str,
+        **extra_kwargs: Any,
     ):
         setup_entered.set()
         release_setup.wait(timeout=2.0)
-        return orig_prepare(runtime_cfg, enable_url_read=enable_url_read, media_scope=media_scope)
+        return orig_prepare(
+            runtime_cfg,
+            enable_url_read=enable_url_read,
+            media_scope=media_scope,
+            **extra_kwargs,
+        )
 
     pool._prepare_security_setup = blocking_prepare  # type: ignore[method-assign]
     try:
@@ -2061,3 +2070,122 @@ async def test_kill_process_tree_passes_no_window_flags_on_windows(
     assert si is not None
     assert si.dwFlags & subprocess.STARTF_USESHOWWINDOW
     assert si.wShowWindow == subprocess.SW_HIDE
+
+
+async def test_per_model_enabled_mcp_servers_override_and_nomcp_fast_workspace(
+    tmp_path: Path,
+) -> None:
+    """Per-model enabled_mcp_servers overrides global MCP rules and skips workspace MCPs for []."""
+    ws = tmp_path / "ws"
+    from agy_provider.security import init_workspace
+
+    init_workspace(ws)
+    (ws / ".agents" / "mcp_config.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "memewiki": {"command": "pythonw", "args": ["memewiki_server.py"]},
+                    "google_lens": {"command": "pythonw", "args": ["google_lens_server.py"]},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    spawned: list[tuple[tuple[str, ...], dict[str, Any], dict[str, Any]]] = []
+
+    async def factory(*cmd: str, **kwargs: Any) -> FakeAgyProcess:
+        settings_idx = cmd.index("--settings") + 1
+        settings_data = json.loads(Path(cmd[settings_idx]).read_text(encoding="utf-8"))
+        spawned.append((cmd, kwargs, settings_data))
+        return FakeAgyProcess(scripted_turns=[_success_events("ok")])
+
+    roots = McpDiscoveryRoots(
+        workspace_dir=ws,
+        global_config_dir=tmp_path / "global_cfg",
+        builtin_plugins_dir=tmp_path / "builtin_plugins",
+        global_settings_path=tmp_path / "global_settings.json",
+    )
+    store = RuntimeConfigStore(
+        PluginRuntimeConfig.from_mapping(
+            {
+                "executable": "agy",
+                "workspace_dir": str(ws),
+                "enabled_mcp_servers": ["memewiki"],
+            }
+        )
+    )
+    pool = AgyProcessPool(
+        store,
+        data_dir=tmp_path / "data",
+        process_factory=factory,
+        mcp_discovery_roots=roots,
+        temp_dir=tmp_path / "temp",
+    )
+
+    # 1. Default provider inherits global ["memewiki"] and runs in primary workspace
+    await pool.run_turn(
+        provider_id="chat_main",
+        provider_config={"id": "chat_main", "model": "gemini-4-hydrogen-high"},
+        session_id="s-mcp",
+        prompt="hello",
+    )
+    _, kwargs_main, settings_main = spawned[-1]
+    assert Path(kwargs_main["cwd"]).resolve() == ws.resolve()
+    assert "mcp(memewiki/*)" in settings_main["permissions"]["allow"]
+    assert "mcp(google_lens/*)" in settings_main["permissions"]["deny"]
+
+    # 2. Stateless caption provider sets enabled_mcp_servers=[] -> denies mcp(*) + workspace_nomcp
+    await pool.run_turn(
+        provider_id="caption_fast",
+        provider_config={
+            "id": "caption_fast",
+            "model": "gemini-3.8-flash",
+            "custom_extra_body": {"enabled_mcp_servers": []},
+        },
+        session_id=None,
+        persist=False,
+        prompt="describe image",
+    )
+    _, kwargs_cap, settings_cap = spawned[-1]
+    nomcp_cwd = Path(kwargs_cap["cwd"]).resolve()
+    assert nomcp_cwd == (tmp_path / "data" / "workspace_nomcp").resolve()
+    assert json.loads((nomcp_cwd / ".agents" / "mcp_config.json").read_text(encoding="utf-8")) == {
+        "mcpServers": {}
+    }
+    assert "mcp(*)" in settings_cap["permissions"]["deny"]
+    assert not any(r.startswith("mcp(") for r in settings_cap["permissions"]["allow"])
+
+    # 3. Overriding to ["google_lens"] switches allowlist & invalidates warm session on same key
+    await pool.run_turn(
+        provider_id="chat_main",
+        provider_config={
+            "id": "chat_main",
+            "model": "gemini-4-hydrogen-high",
+            "custom_extra_body": {"enabled_mcp_servers": ["google_lens"]},
+        },
+        session_id="s-mcp",
+        prompt="check lens",
+    )
+    assert len(spawned) == 3
+    _, kwargs_lens, settings_lens = spawned[-1]
+    assert Path(kwargs_lens["cwd"]).resolve() == ws.resolve()
+    assert "mcp(google_lens/*)" in settings_lens["permissions"]["allow"]
+    assert "mcp(memewiki/*)" in settings_lens["permissions"]["deny"]
+
+    # 4. Dirty primary workspace must STILL be rejected even when model sets enabled_mcp_servers=[]
+    (ws / "stray.txt").write_text("dirty", encoding="utf-8")
+    with pytest.raises(AgyProviderError, match=r"stray\.txt"):
+        await pool.run_turn(
+            provider_id="caption_fast",
+            provider_config={
+                "id": "caption_fast",
+                "model": "gemini-3.8-flash",
+                "custom_extra_body": {"enabled_mcp_servers": []},
+            },
+            session_id=None,
+            persist=False,
+            prompt="describe image again",
+        )
+
+    await pool.close_all(shutdown=True)

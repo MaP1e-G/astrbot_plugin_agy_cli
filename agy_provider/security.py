@@ -81,6 +81,7 @@ class McpDiscoveryResult:
 
     server_ids: frozenset[str]
     sources_hash: str
+    workspace_server_ids: frozenset[str] = frozenset()
 
 
 def atomic_write_bytes(target_path: Path, payload: bytes) -> None:
@@ -171,6 +172,15 @@ def init_workspace(workspace_dir: Path) -> WorkspacePaths:
     )
 
 
+def ensure_nomcp_workspace(workspace_dir: Path) -> WorkspacePaths:
+    """Ensure a clean no-MCP workspace with an empty .agents/mcp_config.json."""
+    paths = init_workspace(workspace_dir)
+    empty_payload = (json.dumps({"mcpServers": {}}, indent=2) + "\n").encode("utf-8")
+    if not _file_matches_bytes(paths.mcp_config_path, empty_payload):
+        atomic_write_bytes(paths.mcp_config_path, empty_payload)
+    return paths
+
+
 def _read_json_for_hash(
     path: Path,
     hasher: hashlib._Hash,  # type: ignore[name-defined]
@@ -242,24 +252,29 @@ def discover_mcp_servers(roots: McpDiscoveryRoots) -> McpDiscoveryResult:
     """Scan workspace, global, and CLI plugin MCP configs into runtime server IDs."""
     hasher = hashlib.sha256()
     server_ids: set[str] = set()
+    workspace_server_ids: set[str] = set()
 
     # Source 1: workspace .agents/mcp_config.json
     ws_mcp = roots.workspace_dir / ".agents" / "mcp_config.json"
-    server_ids.update(_extract_mcp_server_names(ws_mcp, hasher))
+    ws_direct = _extract_mcp_server_names(ws_mcp, hasher)
+    server_ids.update(ws_direct)
+    workspace_server_ids.update(ws_direct)
 
     # Source 2: global ~/.gemini/config/mcp_config.json
     global_mcp = roots.global_config_dir / "mcp_config.json"
     server_ids.update(_extract_mcp_server_names(global_mcp, hasher))
 
     # Source 3: CLI plugins under global, workspace, and builtin plugin directories
+    ws_plugins_root = roots.workspace_dir / ".agents" / "plugins"
     plugin_roots = (
         roots.global_config_dir / "plugins",
-        roots.workspace_dir / ".agents" / "plugins",
+        ws_plugins_root,
         roots.builtin_plugins_dir,
     )
     for plugin_root in plugin_roots:
         if not plugin_root.is_dir():
             continue
+        is_ws_root = plugin_root == ws_plugins_root
         for plugin_dir in sorted(plugin_root.iterdir(), key=lambda p: p.name):
             if not plugin_dir.is_dir():
                 continue
@@ -268,11 +283,15 @@ def discover_mcp_servers(roots: McpDiscoveryRoots) -> McpDiscoveryResult:
                 continue
             plugin_name = _resolve_plugin_name(plugin_dir, hasher)
             for server_name in _extract_mcp_server_names(mcp_path, hasher):
-                server_ids.add(f"{plugin_name}_{server_name}")
+                full_id = f"{plugin_name}_{server_name}"
+                server_ids.add(full_id)
+                if is_ws_root:
+                    workspace_server_ids.add(full_id)
 
     return McpDiscoveryResult(
         server_ids=frozenset(server_ids),
         sources_hash=hasher.hexdigest(),
+        workspace_server_ids=frozenset(workspace_server_ids),
     )
 
 

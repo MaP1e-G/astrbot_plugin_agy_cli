@@ -316,6 +316,8 @@ class EffectiveProviderOptions:
     enable_url_read: bool
     proxy: str
     timeout: float
+    enabled_mcp_servers: tuple[str, ...] = ()
+    mcp_servers_overridden: bool = False
 
 
 def resolve_effective_provider_options(
@@ -333,6 +335,13 @@ def resolve_effective_provider_options(
         if isinstance(extra.get("enable_url_read"), bool)
         else runtime_config.enable_url_read
     )
+    raw_mcp = extra.get("enabled_mcp_servers")
+    if "enabled_mcp_servers" in extra and isinstance(raw_mcp, (str, list, tuple, set, frozenset)):
+        enabled_mcp_servers = _coerce_str_tuple(raw_mcp)
+        mcp_servers_overridden = True
+    else:
+        enabled_mcp_servers = runtime_config.enabled_mcp_servers
+        mcp_servers_overridden = False
     proxy = _coerce_str(provider_config.get("proxy"), "")
 
     raw_timeout = provider_config.get("timeout")
@@ -351,6 +360,8 @@ def resolve_effective_provider_options(
         enable_url_read=enable_url_read,
         proxy=proxy,
         timeout=timeout,
+        enabled_mcp_servers=enabled_mcp_servers,
+        mcp_servers_overridden=mcp_servers_overridden,
     )
 
 

@@ -68,13 +68,15 @@
 | `custom_extra_body.effort`（或 `reasoning_effort`） | 单模型 | 覆盖全局 `default_effort`。当显式设置了覆盖项且模型名带后缀时，插件会自动剥离后缀再传 `--effort`，避免冲突。 |
 | `custom_extra_body.agent` | 单模型 | 覆盖全局 `agent`。 |
 | `custom_extra_body.enable_url_read` | 单模型 | 布尔值，覆盖全局 `enable_url_read`。 |
+| `custom_extra_body.enabled_mcp_servers` | 单模型 | 字符串数组（或逗号分隔字符串），覆盖全局 `enabled_mcp_servers`。设为 `[]` 时不仅在 `--settings` 中写入 `mcp(*)` 拒绝规则，还会自动切到洁净的空 MCP 工作区（`workspace_nomcp`），彻底跳过工作区 MCP 子进程冷启动与握手开销——非常适合专门给群聊上下文图说（`provider_ltm_settings.image_caption_provider_id`）配置的轻量 `agy` 模型。 |
 
-示例（AstrBot 单模型「自定义额外请求体 `custom_extra_body`」）：
+示例（AstrBot 单模型「自定义额外请求体 `custom_extra_body`」，例如群聊图说专用模型关闭 MCP 加速冷启动）：
 
 ```json
 {
-  "effort": "high",
-  "enable_url_read": true
+  "effort": "low",
+  "enable_url_read": false,
+  "enabled_mcp_servers": []
 }
 ```
 

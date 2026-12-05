@@ -710,3 +710,63 @@ async def test_text_only_provider_skips_qq_forward_image_downloads(
     assert len(ingest_calls) == 1
     assert "[附图 1:" in captured_prompts[-1]
     await mm_provider.terminate()
+
+
+async def test_agy_status_reports_per_provider_mcp_override(tmp_path: Path) -> None:
+    import types
+
+    from astrbot.api.event import AstrMessageEvent
+
+    import main as main_mod
+
+    store = RuntimeConfigStore(
+        PluginRuntimeConfig.from_mapping(
+            {
+                "workspace_dir": str(tmp_path / "ws"),
+                "enabled_mcp_servers": ["memewiki"],
+            }
+        )
+    )
+    p_default = AgyCliProvider(
+        {"id": "agy_chat", "type": "agy_cli_chat_completion", "model": "gemini-4-hydrogen-high"},
+        {},
+        config_store=store,
+        data_dir=tmp_path / "d1",
+    )
+    p_caption = AgyCliProvider(
+        {
+            "id": "agy_caption",
+            "type": "agy_cli_chat_completion",
+            "model": "gemini-3.8-flash",
+            "custom_extra_body": {"enabled_mcp_servers": []},
+        },
+        {},
+        config_store=store,
+        data_dir=tmp_path / "d2",
+    )
+
+    st_default = p_default.get_status()
+    assert st_default["enabled_mcp_servers"] == ["memewiki"]
+    assert st_default["mcp_servers_overridden"] is False
+
+    st_caption = p_caption.get_status()
+    assert st_caption["enabled_mcp_servers"] == []
+    assert st_caption["mcp_servers_overridden"] is True
+
+    pm = _FakeProviderManager([])
+    pm.inst_map["agy_chat"] = p_default
+    pm.inst_map["agy_caption"] = p_caption
+    ctx = types.SimpleNamespace(provider_manager=pm)
+    star = main_mod.Main(
+        ctx,
+        {"workspace_dir": str(tmp_path / "ws"), "enabled_mcp_servers": ["memewiki"]},
+    )  # type: ignore[arg-type]
+
+    ev = AstrMessageEvent(is_admin_flag=True)
+    status_msgs = [m async for m in star.agy_status(ev)]
+    status_text = status_msgs[0].get_plain_text()
+    assert "agy_caption" in status_text
+    assert "mcp=(none)" in status_text
+
+    await p_default.terminate()
+    await p_caption.terminate()

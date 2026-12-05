@@ -242,9 +242,14 @@ class Main(Star):
             cb_text = (
                 f"OPEN ({cb['remaining_seconds']}s, {cb['reason']})" if cb["open"] else "CLOSED"
             )
+            mcp_override_suffix = ""
+            if st.get("mcp_servers_overridden"):
+                prov_mcp = ", ".join(st.get("enabled_mcp_servers") or ()) or "(none)"
+                mcp_override_suffix = f" mcp={prov_mcp}"
             lines.append(
                 f"- [{st['id']}] model={st['model'] or '(default)'} "
-                f"modalities={st['modalities']} warm={pool_st['warm_count']} cb={cb_text}"
+                f"modalities={st['modalities']} warm={pool_st['warm_count']} "
+                f"cb={cb_text}{mcp_override_suffix}"
             )
             for sess in pool_st["warm_sessions"]:
                 lines.append(
