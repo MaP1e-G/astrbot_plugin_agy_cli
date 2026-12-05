@@ -12,20 +12,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ## [Unreleased]
 
-### Added
-- Per-model `custom_extra_body.enabled_mcp_servers` override (e.g. `[]` for a dedicated group image-captioning `agy` model). When the effective allowlist is empty and the primary workspace configures MCP servers, the pool still validates the primary workspace and denies `mcp(*)` while launching `agy` in a clean no-MCP workspace (`workspace_nomcp`) so workspace MCP subprocesses are skipped on cold start; `/agy status` displays per-model overrides.
-
-### Fixed
-- Remove Python stdlib `logging` from standalone `stdio` MCP servers (`google_lens_server.py`, `memewiki_server.py`) to comply with AstrBot marketplace logging rules while keeping `stdout` strictly clean for JSON-RPC.
-- Apply `CREATE_NO_WINDOW` and hidden `STARTUPINFO` consistently across `kill_process_tree()` (`taskkill`) and `agy` subprocess launches on Windows, and recommend `pythonw.exe` in `mcp_servers/README.md` to suppress console windows from plugin and MCP subprocesses (note: upstream `agy.exe`'s 15-minute background `auto_updater` check can still flash briefly on cold start, documented in Quick Start).
-- Sanitize internal `media_sessions` / `.media_cache` local paths on both outbound replies and inbound context sync, instruct stateless image captioning never to echo local paths or Markdown image links, omit `[图片]` placeholders, tighten filename boundary matching (supporting spaces in Windows usernames without swallowing CJK prose), and prevent main-chat `read_file` permission denials.
-- Clarify in bilingual docs that this release currently supports QQBot and Windows only (untested on Linux), recommend turning off AstrBot streaming, and document the upstream `agy` 15-minute auto-updater console flash caveat.
-
 ### Roadmap
 - **In-process AstrBot Tool → MCP Bridge (V2)**: Run a loopback-only (`127.0.0.1`) MCP Bridge with per-session token authentication inside the plugin process to expose allowlisted AstrBot `@filter.llm_tool()` tools dynamically to `agy`, with turn-scoped `AstrMessageEvent` isolation, bounded timeouts, and live tool-list updates.
 - Optimize subprocess overhead for high-frequency stateless image captioning (`provider_ltm_settings.image_caption_provider_id`), such as per-model concurrency limits, optional lightweight stateless reuse, or small-sticker throttling.
 - Convert QQ forwarded animated GIFs into 3×3 keyframe montages or short MP4 clips for multi-frame comprehension.
 - Admin-facing CLI call log viewer and extended observability diagnostics.
+
+---
+
+## [1.0.1] - 2026-12-05
+
+### Added
+- **Per-model MCP allowlist override & no-MCP fast workspace**: Support `custom_extra_body.enabled_mcp_servers` overrides per model (e.g. `[]` for a dedicated group image-captioning `agy` model). When the effective allowlist is empty and the primary workspace configures MCP servers, the pool still validates the primary workspace and denies `mcp(*)` while launching `agy` in a clean no-MCP workspace (`workspace_nomcp`) so workspace MCP subprocesses are skipped on cold start; `/agy status` surfaces per-model overrides.
+- **Marketplace metadata**: Added `category: provider_adapter` and `support_platforms` (`qq_official`, `qq_official_webhook`) to `metadata.yaml`.
+
+### Fixed
+- **Hardened internal media path sanitization**:
+  - Anchored bare-path sanitization backward from `media_sessions/(e_|s_)...` so preceding slash commands and prose (e.g. `/agy status ...`) are never swallowed, while handling Windows/POSIX paths with spaces and backtick wrappers.
+  - Restricted Markdown link label matching to same-level brackets `!?\[([^\[\]\r\n]*)\]` so nested `[Image: ... [img_...](file:///...) ...]` captions keep their outer brackets intact.
+  - Preserved CJK-adjacent bare HTTP(S) URLs (e.g. `原图见https://...`) containing `media_sessions` without truncation.
+- **Marketplace logging compliance**: Removed Python stdlib `logging` from standalone `stdio` MCP servers (`google_lens_server.py`, `memewiki_server.py`) to comply with AstrBot marketplace rules while keeping `stdout` strictly clean for JSON-RPC.
+- **Documentation & rollback guidance**: Clarified across `_conf_schema.json`, `mcp_servers/README.md`, and bilingual configuration docs that globally disabling all MCP servers also requires clearing non-empty per-model overrides (and that `/agy reset` only recycles warm processes); added acknowledgements and Windows/QQBot scope & upstream 15-minute `agy` auto-updater notes to `README`.
+
+### Verification
+- Offline automated suite: `123 passed` (`pytest`) + real AstrBot 4.30.3 host-compat suite: `8 passed` + `ruff check` / `ruff format --check` / Python 3.12 `compileall` all green.
 
 ---
 
