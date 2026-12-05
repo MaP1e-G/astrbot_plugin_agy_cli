@@ -35,7 +35,7 @@
 | `enable_url_read` | `bool` | `true` | Allows `read_url(*)` in `--settings` when `true`; explicitly denies `read_url(*)` when `false`. Overridable per model via `custom_extra_body.enable_url_read`. |
 | `sandbox` | `bool` | `false` | Passes `--sandbox` to `agy` CLI. Confirm your host supports `agy` native sandboxing before enabling. |
 | `disable_slash_commands` | `bool` | `true` | Passes `--disable-slash-commands` to prevent user input or the model from triggering built-in CLI slash commands. |
-| `enabled_mcp_servers` | `list[string]` | `[]` | Least-privilege MCP allowlist. Empty denies all MCP servers via `mcp(*)`; non-empty entries must be bare server IDs (e.g. `memewiki`, `google_lens`, or `<plugin-name>_<server-name>` for builtin plugin MCPs) with **no brackets or quotes**. See [MCP Servers Guide](../../mcp_servers/README.md). |
+| `enabled_mcp_servers` | `list[string]` | `[]` | Global default least-privilege MCP allowlist. Empty denies all MCP servers via `mcp(*)` for models without a per-model override; non-empty entries must be bare server IDs (e.g. `memewiki`, `google_lens`, or `<plugin-name>_<server-name>` for builtin plugin MCPs) with **no brackets or quotes**. Overridable per model via `custom_extra_body.enabled_mcp_servers`; to disable all MCP servers globally, also clear any non-empty per-model overrides. See [MCP Servers Guide](../../mcp_servers/README.md). |
 
 ### Circuit Breaker & Reliability
 
@@ -66,13 +66,15 @@
 | `custom_extra_body.effort` (or `reasoning_effort`) | Per-model | Overrides global `default_effort`. If the model slug also carries an effort suffix, the suffix is stripped cleanly before passing `--effort`. |
 | `custom_extra_body.agent` | Per-model | Overrides global `agent`. |
 | `custom_extra_body.enable_url_read` | Per-model | Boolean override for global `enable_url_read`. |
+| `custom_extra_body.enabled_mcp_servers` | Per-model | String array (or comma-separated string) overriding global `enabled_mcp_servers`. Setting `[]` both denies `mcp(*)` in `--settings` and switches `agy` to a clean no-MCP workspace (`workspace_nomcp`) so workspace MCP subprocesses are never spawned on cold start — ideal for a dedicated group image-captioning model (`provider_ltm_settings.image_caption_provider_id`). |
 
-Example `custom_extra_body` JSON on a model card:
+Example `custom_extra_body` JSON on a model card (e.g. a dedicated image-captioning model disabling MCP for faster cold starts):
 
 ```json
 {
-  "effort": "high",
-  "enable_url_read": true
+  "effort": "low",
+  "enable_url_read": false,
+  "enabled_mcp_servers": []
 }
 ```
 

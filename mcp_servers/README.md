@@ -77,9 +77,9 @@
 
 ## 2. AstrBot 插件配置白名单切换（`enabled_mcp_servers`）
 
-在 AstrBot WebUI 插件配置中调整 `enabled_mcp_servers` 列表即可控制权限放行（在列表框中逐项输入纯服务器名，**无需中括号或引号**；保存配置触发热重载后立即生效，未入白名单的服务器会被 `--settings` 写入 `mcp(<id>/*)` 拒绝或 `mcp(*)` 全体拦截）：
+在 AstrBot WebUI 插件配置中调整 `enabled_mcp_servers` 列表即可控制**全局默认**权限放行（在列表框中逐项输入纯服务器名，**无需中括号或引号**；保存配置触发热重载后立即生效，未入白名单的服务器会被 `--settings` 写入 `mcp(<id>/*)` 拒绝或 `mcp(*)` 全体拦截）。单个模型也可通过自身 `custom_extra_body.enabled_mcp_servers` 覆盖该全局默认值：
 
-- **全部禁用（默认安全态）**：留空
+- **默认安全态（未配置单模型覆盖时全部禁用）**：留空
 - **仅启用热梗词典**：添加 `memewiki`
 - **同时启用识图与热梗**：分别添加 `google_lens`、`memewiki`
 
@@ -103,7 +103,7 @@
 
 ## 4. 回滚与排错步骤
 
-- **快速禁用 MCP（无需改 `.agents/mcp_config.json`）**：在 AstrBot 插件配置中将 `enabled_mcp_servers` 改回 `[]` 并保存；若需立即断开旧会话可由管理员发送 `/agy reset`。
+- **快速禁用全部 MCP（无需改 `.agents/mcp_config.json`）**：在 AstrBot 插件配置中将全局 `enabled_mcp_servers` 改回 `[]` 并保存，同时检查并清除各单模型 `custom_extra_body.enabled_mcp_servers` 中的非空覆盖（可发送 `/agy status` 核对各受管实例是否仍带有 `mcp=...` 覆盖）；`/agy reset` 仅用于立即关闭现有暖进程并触发按新配置重建，不会清除单模型配置里的非空覆盖。
 - **卸载插件热挂载**：在 AstrBot Desktop 禁用插件后执行 `rmdir "%USERPROFILE%\.astrbot\data\plugins\astrbot_plugin_agy_cli"`（仅移除 Junction 链接，不删除源仓库代码）。
 - **常见排错**：
   - `path_denied` / `file_not_found`：确认传给 `google_lens` 的文件名（如 `img_xxx.png`）来自当前会话附图提示且位于本会话的 `AGY_MEDIA_SESSION_DIR`（或独立调试时的 `AGY_MEDIA_CACHE_DIR`）内，不得包含 `..`、跨会话路径或共享 `.media_cache` 路径。

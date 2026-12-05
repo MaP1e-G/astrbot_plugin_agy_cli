@@ -337,3 +337,56 @@ def test_resolve_effective_provider_options_and_config_sig() -> None:
         }
         kwargs[field_name] = new_val
         assert compute_config_sig(**kwargs) != sig_a
+
+
+def test_resolve_effective_provider_options_per_model_enabled_mcp_servers_override() -> None:
+    runtime = PluginRuntimeConfig.from_mapping(
+        {
+            "enabled_mcp_servers": ["memewiki", "google_lens"],
+        }
+    )
+
+    # 1. Absent or None -> inherits global enabled_mcp_servers
+    inherited = resolve_effective_provider_options({}, runtime)
+    assert inherited.enabled_mcp_servers == ("memewiki", "google_lens")
+    assert inherited.mcp_servers_overridden is False
+
+    inherited_none = resolve_effective_provider_options(
+        {"custom_extra_body": {"enabled_mcp_servers": None}},
+        runtime,
+    )
+    assert inherited_none.enabled_mcp_servers == ("memewiki", "google_lens")
+    assert inherited_none.mcp_servers_overridden is False
+
+    # 2. Explicit empty list or empty/bracketed string -> disables all MCP for this model
+    for empty_val in ([], "", "[]"):
+        disabled = resolve_effective_provider_options(
+            {"custom_extra_body": {"enabled_mcp_servers": empty_val}},
+            runtime,
+        )
+        assert disabled.enabled_mcp_servers == ()
+        assert disabled.mcp_servers_overridden is True
+
+    # 3. Subset / custom list / comma string -> overrides global and filters unsafe IDs
+    subset = resolve_effective_provider_options(
+        {"custom_extra_body": {"enabled_mcp_servers": ["memewiki", "bad/*", "has space"]}},
+        runtime,
+    )
+    assert subset.enabled_mcp_servers == ("memewiki",)
+    assert subset.mcp_servers_overridden is True
+
+    csv_override = resolve_effective_provider_options(
+        {"custom_extra_body": {"enabled_mcp_servers": "google_lens, custom_tool"}},
+        runtime,
+    )
+    assert csv_override.enabled_mcp_servers == ("google_lens", "custom_tool")
+    assert csv_override.mcp_servers_overridden is True
+
+    # 4. Malformed non-collection types -> safely fall back to global config
+    for bad_val in (True, False, 123, {"memewiki": True}):
+        fallback = resolve_effective_provider_options(
+            {"custom_extra_body": {"enabled_mcp_servers": bad_val}},
+            runtime,
+        )
+        assert fallback.enabled_mcp_servers == ("memewiki", "google_lens")
+        assert fallback.mcp_servers_overridden is False

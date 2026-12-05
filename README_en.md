@@ -61,6 +61,11 @@ See [Quick Start](docs/en/getting-started.md) for full setup, effort-tier overri
 
 [Quick Start](docs/en/getting-started.md) · [Configuration](docs/en/configuration.md) · [Commands](docs/en/commands.md) · [Architecture](docs/en/architecture.md) · [MCP Servers Guide](mcp_servers/README.md) · [Changelog](CHANGELOG_en.md)
 
+## Acknowledgements
+
+- **[tencent-connect/dsh-qqbot](https://github.com/tencent-connect/dsh-qqbot)** — Thanks for the architectural inspiration and reference around QQBot integration.
+- **GPT & Gemini** — Thanks to OpenAI GPT and Google Gemini for their assistance throughout architecture design, implementation, debugging, and code review.
+
 ---
 
 License: [MIT License](LICENSE)

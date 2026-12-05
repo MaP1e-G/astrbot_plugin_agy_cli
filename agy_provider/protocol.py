@@ -484,20 +484,24 @@ def detect_headless_ask_denial(
 
 _INTERNAL_IMG_FILE_PATTERN = r"img_[0-9a-f]{8,}\.[a-z0-9]{2,5}"
 _INTERNAL_MEDIA_MD_LINK_RE = re.compile(
-    r"([ \t]*)\[([^\]]*)\]\((?!https?://)(?:file:///)?[^\r\n)]*?"
+    r"([ \t]*)!?\[([^\[\]\r\n]*)\]\((?!https?://)(?:file:///)?[^\r\n)]*?"
     r"(?:media_sessions[/\\](?:e_|s_)[A-Za-z0-9_-]+|\.media_cache)"
     r"(?:[/\\][^\r\n)]+)?\)([ \t]*)",
     re.IGNORECASE,
 )
-_INTERNAL_MEDIA_BARE_PATH_RE = re.compile(
-    r"([ \t]*)(?P<q>`?)(?:file:///)?"
-    r"(?:(?<![A-Za-z0-9_])[A-Za-z]:[/\\]|(?<![A-Za-z0-9_.:/\\])/)"
-    r"[^\r\n\"'<>()\[\]`，。！？；：、]*?"
+_INTERNAL_MEDIA_ANCHOR_RE = re.compile(
     r"media_sessions[/\\](?:e_|s_)[A-Za-z0-9_-]+"
-    rf"(?:[/\\]{_INTERNAL_IMG_FILE_PATTERN})?"
-    r"(?P=q)([ \t]*)",
+    rf"(?:[/\\]{_INTERNAL_IMG_FILE_PATTERN})?",
     re.IGNORECASE,
 )
+_WIN_DRIVE_ROOT_RE = re.compile(
+    r"(?:file:///)?(?<![A-Za-z0-9_])[A-Za-z]:[/\\]",
+    re.IGNORECASE,
+)
+_FILE_URI_POSIX_RE = re.compile(r"file:///", re.IGNORECASE)
+_HTTP_SCHEME_RE = re.compile(r"(?<![A-Za-z0-9_])https?://", re.IGNORECASE)
+_POSIX_SPACED_ROOT_RE = re.compile(r"(?:^|(?<=[ \t]))(?:\.[/\\]|/)")
+_BARE_PATH_STOP_CHARS: frozenset[str] = frozenset("\r\n\"'<>()[]`，。！？；：、")
 _INTERNAL_IMG_BASENAME_RE = re.compile(rf"^{_INTERNAL_IMG_FILE_PATTERN}$", re.IGNORECASE)
 
 
@@ -505,12 +509,92 @@ def _join_removed_span(before: str, after: str) -> str:
     return " " if (before and after) else ""
 
 
+def _find_bare_media_path_start(text: str, anchor_start: int) -> int | None:
+    """Locate the start index of a local path immediately preceding an internal media anchor."""
+    if anchor_start <= 0 or text[anchor_start - 1] not in ("/", "\\"):
+        return None
+
+    # Ignore external HTTP(S) URLs containing media_sessions segments.
+    url_scan = anchor_start
+    while (
+        url_scan > 0
+        and not text[url_scan - 1].isspace()
+        and text[url_scan - 1] not in _BARE_PATH_STOP_CHARS
+    ):
+        url_scan -= 1
+    token_head = text[url_scan:anchor_start]
+    if _HTTP_SCHEME_RE.search(token_head):
+        return None
+
+    window_start = anchor_start
+    while window_start > 0 and text[window_start - 1] not in _BARE_PATH_STOP_CHARS:
+        window_start -= 1
+    prefix = text[window_start:anchor_start]
+
+    win_matches = list(_WIN_DRIVE_ROOT_RE.finditer(prefix))
+    if win_matches:
+        return window_start + win_matches[-1].start()
+
+    uri_matches = list(_FILE_URI_POSIX_RE.finditer(prefix))
+    if uri_matches:
+        return window_start + uri_matches[-1].start()
+
+    posix_matches = list(_POSIX_SPACED_ROOT_RE.finditer(prefix))
+    if posix_matches:
+        return window_start + posix_matches[-1].start()
+
+    slash_idx = prefix.find("/")
+    if slash_idx != -1:
+        return window_start + slash_idx
+    return None
+
+
+def _strip_bare_internal_media_paths(text: str) -> str:
+    """Strip bare local media_sessions paths anchored backward from the cache directory."""
+    out: list[str] = []
+    cursor = 0
+
+    for match in _INTERNAL_MEDIA_ANCHOR_RE.finditer(text):
+        anchor_start, path_end = match.span()
+        path_start = _find_bare_media_path_start(text, anchor_start)
+        if path_start is None or path_start < cursor:
+            continue
+
+        if (
+            path_start > cursor
+            and text[path_start - 1] == "`"
+            and path_end < len(text)
+            and text[path_end] == "`"
+        ):
+            path_start -= 1
+            path_end += 1
+
+        before_start = path_start
+        while before_start > cursor and text[before_start - 1] in (" ", "\t"):
+            before_start -= 1
+        after_end = path_end
+        while after_end < len(text) and text[after_end] in (" ", "\t"):
+            after_end += 1
+
+        before = text[before_start:path_start]
+        after = text[path_end:after_end]
+        out.append(text[cursor:before_start])
+        out.append(_join_removed_span(before, after))
+        cursor = after_end
+
+    if cursor == 0:
+        return text
+    out.append(text[cursor:])
+    return "".join(out)
+
+
 def sanitize_internal_media_paths(text: str) -> str:
     """Strip internal media_sessions/.media_cache file links and paths from text.
 
     Removes local paths/links without inserting placeholders like `[图片]`, preserves
-    trailing prose (including CJK text without spaces), handles Windows paths containing
-    spaces, ignores external HTTP(S) URLs, and never alters unrelated whitespace.
+    preceding slash commands and outer brackets, preserves trailing prose (including CJK
+    text without spaces), handles Windows/POSIX paths containing spaces, ignores external
+    HTTP(S) URLs, and never alters unrelated whitespace.
     """
     if not text or ("media_sessions" not in text and ".media_cache" not in text):
         return text
@@ -528,13 +612,8 @@ def sanitize_internal_media_paths(text: str) -> str:
             return _join_removed_span(before, after)
         return f"{before}{label}{after}"
 
-    def _replace_bare_path(match: re.Match[str]) -> str:
-        before = match.group(1) or ""
-        after = match.group(3) or ""
-        return _join_removed_span(before, after)
-
     cleaned = _INTERNAL_MEDIA_MD_LINK_RE.sub(_replace_md_link, text)
-    cleaned = _INTERNAL_MEDIA_BARE_PATH_RE.sub(_replace_bare_path, cleaned)
+    cleaned = _strip_bare_internal_media_paths(cleaned)
     return cleaned
 
 

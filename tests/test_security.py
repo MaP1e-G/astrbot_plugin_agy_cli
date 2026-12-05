@@ -464,3 +464,36 @@ def test_prune_settings_files_evicts_stale_and_excess_while_preserving_protected
     assert not f_mid.exists()
     assert f_newest.is_file()
     assert f_other.is_file()
+
+
+def test_discover_mcp_servers_tracks_workspace_server_ids_separately(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    init_workspace(ws)
+    global_cfg = tmp_path / "global_cfg"
+    global_cfg.mkdir()
+
+    (ws / ".agents" / "mcp_config.json").write_text(
+        json.dumps({"mcpServers": {"memewiki": {}}}),
+        encoding="utf-8",
+    )
+    ws_plugin = ws / ".agents" / "plugins" / "local_plug"
+    ws_plugin.mkdir(parents=True)
+    (ws_plugin / "mcp_config.json").write_text(
+        json.dumps({"mcpServers": {"helper": {}}}),
+        encoding="utf-8",
+    )
+    (global_cfg / "mcp_config.json").write_text(
+        json.dumps({"mcpServers": {"global_only": {}}}),
+        encoding="utf-8",
+    )
+
+    roots = McpDiscoveryRoots(
+        workspace_dir=ws,
+        global_config_dir=global_cfg,
+        builtin_plugins_dir=tmp_path / "builtin_plugins",
+        global_settings_path=tmp_path / "settings.json",
+    )
+    result = discover_mcp_servers(roots)
+
+    assert result.server_ids == frozenset({"memewiki", "local_plug_helper", "global_only"})
+    assert result.workspace_server_ids == frozenset({"memewiki", "local_plug_helper"})

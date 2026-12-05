@@ -55,6 +55,7 @@ from .security import (
     build_settings_dict,
     compute_media_scope,
     discover_mcp_servers,
+    ensure_nomcp_workspace,
     init_workspace,
     is_valid_media_scope,
     prune_settings_files,
@@ -513,6 +514,7 @@ class AgyProcessPool:
         runtime_cfg: PluginRuntimeConfig,
         *,
         enable_url_read: bool,
+        enabled_mcp_servers: tuple[str, ...] | None = None,
         media_scope: str,
     ) -> _TurnSecuritySetup:
         ws_dir = self._resolve_workspace_dir(runtime_cfg)
@@ -535,21 +537,30 @@ class AgyProcessPool:
             self._audited_global_settings = True
 
         discovery = discover_mcp_servers(roots)
+        effective_mcp = (
+            runtime_cfg.enabled_mcp_servers if enabled_mcp_servers is None else enabled_mcp_servers
+        )
+        exec_workspace_dir = ws_paths.workspace_dir
+        if not effective_mcp and discovery.workspace_server_ids:
+            nomcp_dir = (self._data_dir / "workspace_nomcp").resolve()
+            if nomcp_dir != ws_paths.workspace_dir:
+                exec_workspace_dir = ensure_nomcp_workspace(nomcp_dir).workspace_dir
+
         settings_dict = build_settings_dict(
-            workspace_dir=ws_paths.workspace_dir,
+            workspace_dir=exec_workspace_dir,
             enable_url_read=enable_url_read,
             disable_slash_commands=runtime_cfg.disable_slash_commands,
-            enabled_mcp_servers=runtime_cfg.enabled_mcp_servers,
+            enabled_mcp_servers=effective_mcp,
             discovered_mcp_ids=discovery.server_ids,
             temp_dir=self._temp_dir,
             media_cache_dir=session_media_dir,
         )
         settings_dir = self._data_dir / "settings"
         settings_path, settings_hash = write_settings_file(
-            settings_dir, ws_paths.workspace_dir, settings_dict
+            settings_dir, exec_workspace_dir, settings_dict
         )
         return _TurnSecuritySetup(
-            workspace_dir=ws_paths.workspace_dir,
+            workspace_dir=exec_workspace_dir,
             media_cache_dir=session_media_dir,
             media_sessions_root=media_sessions_root,
             media_scope=media_scope,
@@ -801,6 +812,7 @@ class AgyProcessPool:
                             self._prepare_security_setup,
                             runtime_cfg,
                             enable_url_read=opts.enable_url_read,
+                            enabled_mcp_servers=opts.enabled_mcp_servers,
                             media_scope=media_scope,
                         )
                     )

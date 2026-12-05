@@ -35,7 +35,7 @@
 | `enable_url_read` | `bool` | `true` | 开启时在 `--settings` 中放行 `read_url(*)`；关闭时显式拒绝 `read_url(*)`。单模型可通过 `custom_extra_body.enable_url_read` 覆盖。 |
 | `sandbox` | `bool` | `false` | 开启后向 `agy` CLI 传递 `--sandbox`。启用前请确认宿主机环境支持 `agy` 原生沙箱。 |
 | `disable_slash_commands` | `bool` | `true` | 开启时向 `agy` 传递 `--disable-slash-commands`，防止用户输入或模型触发 CLI 内置斜杠指令。 |
-| `enabled_mcp_servers` | `list[string]` | `[]` | 最小权限 MCP 白名单。留空时通过 `mcp(*)` 拒绝全部来源的 MCP；非空时逐项填写纯服务器名（如 `memewiki`、`google_lens`，内置插件来源格式为 `<plugin-name>_<server-name>`），**无需中括号或引号**。详情见 [MCP 扩展指南](../mcp_servers/README.md)。 |
+| `enabled_mcp_servers` | `list[string]` | `[]` | 全局默认最小权限 MCP 白名单。留空时对未设置单模型覆盖的模型通过 `mcp(*)` 拒绝全部来源的 MCP；非空时逐项填写纯服务器名（如 `memewiki`、`google_lens`，内置插件来源格式为 `<plugin-name>_<server-name>`），**无需中括号或引号**。单模型可通过 `custom_extra_body.enabled_mcp_servers` 覆盖；若需全局彻底停用全部 MCP，须同时清除各单模型的非空覆盖。详情见 [MCP 扩展指南](../mcp_servers/README.md)。 |
 
 ### 熔断与可靠性
 
@@ -68,13 +68,15 @@
 | `custom_extra_body.effort`（或 `reasoning_effort`） | 单模型 | 覆盖全局 `default_effort`。当显式设置了覆盖项且模型名带后缀时，插件会自动剥离后缀再传 `--effort`，避免冲突。 |
 | `custom_extra_body.agent` | 单模型 | 覆盖全局 `agent`。 |
 | `custom_extra_body.enable_url_read` | 单模型 | 布尔值，覆盖全局 `enable_url_read`。 |
+| `custom_extra_body.enabled_mcp_servers` | 单模型 | 字符串数组（或逗号分隔字符串），覆盖全局 `enabled_mcp_servers`。设为 `[]` 时不仅在 `--settings` 中写入 `mcp(*)` 拒绝规则，还会自动切到洁净的空 MCP 工作区（`workspace_nomcp`），彻底跳过工作区 MCP 子进程冷启动与握手开销——非常适合专门给群聊上下文图说（`provider_ltm_settings.image_caption_provider_id`）配置的轻量 `agy` 模型。 |
 
-示例（AstrBot 单模型「自定义额外请求体 `custom_extra_body`」）：
+示例（AstrBot 单模型「自定义额外请求体 `custom_extra_body`」，例如群聊图说专用模型关闭 MCP 加速冷启动）：
 
 ```json
 {
-  "effort": "high",
-  "enable_url_read": true
+  "effort": "low",
+  "enable_url_read": false,
+  "enabled_mcp_servers": []
 }
 ```
 

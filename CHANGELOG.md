@@ -10,14 +10,17 @@
 
 ## [Unreleased]
 
+### 新增功能
+- 支持单模型级 `custom_extra_body.enabled_mcp_servers` 覆盖（如将群聊图说专用模型设为 `[]`）；当有效 MCP 白名单为空且主工作区配置了 MCP Server 时，在保持主工作区洁净度校验与 `mcp(*)` 权限拒绝的前提下，自动切换至洁净空 MCP 工作区（`workspace_nomcp`）真正跳过 MCP 子进程冷启动，并在 `/agy status` 中展示单模型覆盖状态。
+
 ### 修复
+- 移除独立 `stdio` MCP 脚本（`google_lens_server.py`、`memewiki_server.py`）中的内置 `logging` 模块，满足 AstrBot 插件市场日志规范且确保零 `stdout` 协议污染。
 - Windows 下 `kill_process_tree()` 调用 `taskkill` 与 `agy` 子进程统一附加 `CREATE_NO_WINDOW` 及隐藏 `STARTUPINFO`，并在 `mcp_servers/README.md` 推荐使用 `pythonw.exe`，消除插件自身进程与本地 MCP 带来的命令行弹窗（注：上游 `agy.exe` 每 15 分钟一次的后台自动更新检查在冷启动时仍可能偶发闪窗，已在快速开始文档中注明）。
 - 净化插件内部 `media_sessions` / `.media_cache` 本机缓存路径（含出站回复与入站上下文同步），无状态图片转述提示词禁止复述本机文件路径或图片 Markdown 链接，不再输出 `[图片]` 占位符，精准收敛文件名边界并兼容含空格的 Windows 用户目录，避免误吞中文正文或触发主会话 `read_file` 权限拒绝。
 - 文档明确标注当前仅支援 QQBot 与 Windows 环境（未在 Linux 上测试），并补充推荐关闭 AstrBot 流式输出与上游 `agy` 15 分钟后台更新检查闪窗说明。
 
 ### 后续规划（Roadmap）
 - **AstrBot 插件工具通用 MCP Bridge（V2）**：在插件进程内提供仅监听 `127.0.0.1` + 一次性 Token 鉴权的本地 MCP Bridge，将 AstrBot 生态中的 `@filter.llm_tool()` 函数工具按白名单动态桥接给 `agy` 调用，支持 turn 级 `AstrMessageEvent` 隔离绑定、超时隔离与工具列表热同步。
-- 支持单模型级 `custom_extra_body.enabled_mcp_servers` 覆盖（便于群聊图说专用 `agy` 模型关闭 MCP 以加速冷启动）。
 - 优化高频无状态图说（`provider_ltm_settings.image_caption_provider_id`）的子进程启动开销（如单模型并发上限覆盖、可选轻量无状态复用池或小表情包节流）。
 - 为 QQ 合并转发中的动图增加 3×3 关键帧拼贴或短 MP4 封装，改善多帧动态画面理解。
 - 面向管理员的 CLI 调用日志 / 统计视图与更多运维可观测性能力。
