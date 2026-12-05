@@ -499,6 +499,7 @@ _WIN_DRIVE_ROOT_RE = re.compile(
     re.IGNORECASE,
 )
 _FILE_URI_POSIX_RE = re.compile(r"file:///", re.IGNORECASE)
+_HTTP_SCHEME_RE = re.compile(r"(?<![A-Za-z0-9_])https?://", re.IGNORECASE)
 _POSIX_SPACED_ROOT_RE = re.compile(r"(?:^|(?<=[ \t]))(?:\.[/\\]|/)")
 _BARE_PATH_STOP_CHARS: frozenset[str] = frozenset("\r\n\"'<>()[]`，。！？；：、")
 _INTERNAL_IMG_BASENAME_RE = re.compile(rf"^{_INTERNAL_IMG_FILE_PATTERN}$", re.IGNORECASE)
@@ -521,8 +522,8 @@ def _find_bare_media_path_start(text: str, anchor_start: int) -> int | None:
         and text[url_scan - 1] not in _BARE_PATH_STOP_CHARS
     ):
         url_scan -= 1
-    token_head = text[url_scan:anchor_start].lower()
-    if token_head.startswith(("http://", "https://")):
+    token_head = text[url_scan:anchor_start]
+    if _HTTP_SCHEME_RE.search(token_head):
         return None
 
     window_start = anchor_start

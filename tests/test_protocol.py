@@ -255,9 +255,15 @@ def test_sanitize_internal_media_paths_preserves_preceding_slash_commands_and_ou
     )
     assert sanitize_internal_media_paths(cmd_backtick) == "请用 `/agy status` 检查附件，然后重试。"
 
-    # Bare HTTP(S) URL containing media_sessions must stay intact
+    # Bare HTTP(S) URL containing media_sessions must stay intact (including CJK-adjacent)
     bare_https = "参考 https://cdn.example.org/media_sessions/s_public/img_12345678.png 即可"
     assert sanitize_internal_media_paths(bare_https) == bare_https
+    cjk_adjacent_https = "原图见https://cdn.example.org/media_sessions/s_public/img_12345678.png"
+    assert sanitize_internal_media_paths(cjk_adjacent_https) == cjk_adjacent_https
+    cjk_adjacent_http = (
+        "原图见http://cdn.example.org/media_sessions/s_public/img_12345678.png，供参考"
+    )
+    assert sanitize_internal_media_paths(cjk_adjacent_http) == cjk_adjacent_http
 
     # P3 regression: nested [Image: ... [img_...](file:///...) ...] preserves outer brackets
     nested_link = (
