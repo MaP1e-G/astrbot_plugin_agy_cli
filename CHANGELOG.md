@@ -16,6 +16,7 @@
 - 文档明确标注当前仅支援 QQBot 与 Windows 环境（未在 Linux 上测试），并补充推荐关闭 AstrBot 流式输出与上游 `agy` 15 分钟后台更新检查闪窗说明。
 
 ### 后续规划（Roadmap）
+- **AstrBot 插件工具通用 MCP Bridge（V2）**：在插件进程内提供仅监听 `127.0.0.1` + 一次性 Token 鉴权的本地 MCP Bridge，将 AstrBot 生态中的 `@filter.llm_tool()` 函数工具按白名单动态桥接给 `agy` 调用，支持 turn 级 `AstrMessageEvent` 隔离绑定、超时隔离与工具列表热同步。
 - 支持单模型级 `custom_extra_body.enabled_mcp_servers` 覆盖（便于群聊图说专用 `agy` 模型关闭 MCP 以加速冷启动）。
 - 优化高频无状态图说（`provider_ltm_settings.image_caption_provider_id`）的子进程启动开销（如单模型并发上限覆盖、可选轻量无状态复用池或小表情包节流）。
 - 为 QQ 合并转发中的动图增加 3×3 关键帧拼贴或短 MP4 封装，改善多帧动态画面理解。

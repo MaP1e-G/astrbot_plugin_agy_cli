@@ -18,6 +18,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 - Clarify in bilingual docs that this release currently supports QQBot and Windows only (untested on Linux), recommend turning off AstrBot streaming, and document the upstream `agy` 15-minute auto-updater console flash caveat.
 
 ### Roadmap
+- **In-process AstrBot Tool → MCP Bridge (V2)**: Run a loopback-only (`127.0.0.1`) MCP Bridge with per-session token authentication inside the plugin process to expose allowlisted AstrBot `@filter.llm_tool()` tools dynamically to `agy`, with turn-scoped `AstrMessageEvent` isolation, bounded timeouts, and live tool-list updates.
 - Per-model `custom_extra_body.enabled_mcp_servers` override so dedicated group image-captioning models can disable MCP servers (`[]`) for faster cold starts.
 - Optimize subprocess overhead for high-frequency stateless image captioning (`provider_ltm_settings.image_caption_provider_id`), such as per-model concurrency limits, optional lightweight stateless reuse, or small-sticker throttling.
 - Convert QQ forwarded animated GIFs into 3×3 keyframe montages or short MP4 clips for multi-frame comprehension.

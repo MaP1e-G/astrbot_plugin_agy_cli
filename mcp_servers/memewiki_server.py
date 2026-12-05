@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 import os
 import sqlite3
-import sys
 import urllib.parse
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -26,13 +24,6 @@ SQLITE_TIMEOUT_SECONDS = 2.0
 MEMEWIKI_USER_AGENT = "astrbot-plugin-agy-cli-memewiki/1.0"
 
 MemeApiFetcher = Callable[[str, int, float], Awaitable[tuple[int, dict[str, Any]]]]
-
-logger = logging.getLogger("astrbot_plugin_agy_cli.mcp.memewiki")
-if not logger.handlers:
-    _handler = logging.StreamHandler(sys.stderr)
-    _handler.setFormatter(logging.Formatter("[%(levelname)s] %(name)s: %(message)s"))
-    logger.addHandler(_handler)
-    logger.setLevel(logging.INFO)
 
 
 def _escape_like(term: str) -> str:
@@ -175,8 +166,7 @@ def _query_local_sqlite_sync(
             _append_rows(meta_rows)
 
         return results or None
-    except sqlite3.Error as exc:
-        logger.warning("Short-lived read-only SQLite query failed: %s", exc)
+    except sqlite3.Error:
         return None
     finally:
         if conn is not None:

@@ -5,12 +5,10 @@ from __future__ import annotations
 import asyncio
 import io
 import json
-import logging
 import ntpath
 import os
 import posixpath
 import re
-import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Protocol
@@ -32,13 +30,6 @@ HTTP_TIMEOUT_SECONDS = 30.0
 VALID_SEARCH_TYPES = frozenset({"all", "exact_matches", "products", "visual_matches"})
 _API_KEY_PARAM_RE = re.compile(r"(api_key=)[^&\s\"']+", re.IGNORECASE)
 _MEDIA_CACHE_PREFIXES = (".media_cache/", ".media_cache\\")
-
-logger = logging.getLogger("astrbot_plugin_agy_cli.mcp.google_lens")
-if not logger.handlers:
-    _handler = logging.StreamHandler(sys.stderr)
-    _handler.setFormatter(logging.Formatter("[%(levelname)s] %(name)s: %(message)s"))
-    logger.addHandler(_handler)
-    logger.setLevel(logging.INFO)
 
 
 class SerpApiTransport(Protocol):
@@ -399,7 +390,6 @@ async def run_google_lens_search(
             if upload_bytes is not None:
                 up_status, up_payload = await active_transport.upload_image(key, upload_bytes)
                 if _is_quota_error(up_status, up_payload):
-                    logger.warning("SerpAPI upload key exhausted/rejected (...%s)", key[-4:])
                     continue
                 image_id = up_payload.get("image_id") if up_status == 200 else None
                 if not isinstance(image_id, str) or not image_id:
@@ -424,11 +414,9 @@ async def run_google_lens_search(
             search_status, search_payload = await active_transport.search_lens(params)
         except Exception as exc:
             safe_err = _redact_secrets(f"{type(exc).__name__}: {exc}", keys)
-            logger.error("SerpAPI request failed: %s", safe_err)
             return _error_payload("upstream_error", f"SerpAPI request failed: {safe_err}")
 
         if _is_quota_error(search_status, search_payload):
-            logger.warning("SerpAPI search key exhausted/rejected (...%s)", key[-4:])
             continue
 
         err_msg = str(search_payload.get("error") or "")
