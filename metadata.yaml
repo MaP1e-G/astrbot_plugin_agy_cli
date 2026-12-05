@@ -4,6 +4,7 @@ desc: 通过官方 agy CLI headless stream-json 协议接入 AstrBot 原生 Chat
 version: "1.0.0"
 author: MaP1e-G
 repo: https://github.com/MaP1e-G/astrbot_plugin_agy_cli
+category: provider_adapter
 astrbot_version: ">=4.24.0"
 support_platforms:
   - qq_official
