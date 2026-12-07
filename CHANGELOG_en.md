@@ -12,11 +12,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Local Call Logs Viewer & Lightweight Admin Observability**:
+  - **Master switch & fine-grained sub-toggles**: Added 9 `call_log_*` plugin configuration keys (`call_log_enabled` defaults to `false`, creating no database, binding no port, and adding zero hot-path overhead when disabled; sub-toggles independently control recording of `stdin` prompts, final responses/progress segments, tool/MCP traces & `stderr`, `thinking` text, and raw `contexts` snapshots). Changing any `call_log_*` setting never invalidates warm processes (`compute_config_sig()` excludes them).
+  - **SQLite WAL persistence & automatic retention pruning**: Records every CLI turn (success, timeout, aborted, error, `cold_reason`, TTFT, and token usage) via a non-blocking bounded async queue into `<plugin_data_dir>/logs/call_logs.db`, automatically pruning old records by `call_log_max_records` (default `2000`) and `call_log_retention_days` (default `14`), and releasing DB handles and TCP ports cleanly on hot reload or unload.
+  - **`127.0.0.1` read-only OpenRouter-style Web UI**: Zero-dependency single-page viewer (default `http://127.0.0.1:18765/`) hardcoded to loopback `127.0.0.1` with `GET`/`HEAD`-only APIs, anti-DNS-rebinding `Host` checks, and security headers; includes a summary strip, configurable auto-refresh (`3s`/`5s`/`10s`/pause), read-only runtime pool & circuit-breaker status, filtering/search, and a detail drawer.
+  - **`/agy status` URL output**: Displays the new `call_log:` status line (`disabled` or `http://127.0.0.1:<port>/ (enabled)`).
+
 ### Roadmap
 - **In-process AstrBot Tool → MCP Bridge (V2)**: Run a loopback-only (`127.0.0.1`) MCP Bridge with per-session token authentication inside the plugin process to expose allowlisted AstrBot `@filter.llm_tool()` tools dynamically to `agy`, with turn-scoped `AstrMessageEvent` isolation, bounded timeouts, and live tool-list updates.
 - Optimize subprocess overhead for high-frequency stateless image captioning (`provider_ltm_settings.image_caption_provider_id`), such as per-model concurrency limits, optional lightweight stateless reuse, or small-sticker throttling.
 - Convert QQ forwarded animated GIFs into 3×3 keyframe montages or short MP4 clips for multi-frame comprehension.
-- Admin-facing CLI call log viewer and extended observability diagnostics.
 
 ---
 
