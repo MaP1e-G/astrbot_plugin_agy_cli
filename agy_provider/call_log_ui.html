@@ -1,0 +1,2328 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AGY Call Logs — Local Activity Viewer</title>
+<script>
+(function () {
+  try {
+    var saved = localStorage.getItem("agy_call_log_theme");
+    if (saved === "light" || saved === "dark") {
+      document.documentElement.setAttribute("data-theme", saved);
+    } else {
+      document.documentElement.setAttribute("data-theme", "dark");
+    }
+  } catch (_err) {
+    document.documentElement.setAttribute("data-theme", "dark");
+  }
+})();
+</script>
+<style>
+  :root,
+  [data-theme="dark"] {
+    color-scheme: dark;
+    --bg-canvas: #0b0f17;
+    --bg-surface: #111827;
+    --bg-elevated: #161f30;
+    --bg-hover: #1b263b;
+    --bg-active: #1e2d47;
+    --bg-code: #090d14;
+    --border: #233044;
+    --border-strong: #32445e;
+    --text-primary: #e6edf7;
+    --text-secondary: #94a3b8;
+    --text-muted: #64748b;
+    --accent: #6366f1;
+    --accent-soft: rgba(99, 102, 241, 0.14);
+    --accent-border: rgba(99, 102, 241, 0.36);
+    --cyan: #38bdf8;
+    --cyan-soft: rgba(56, 189, 248, 0.12);
+    --green: #22c55e;
+    --green-soft: rgba(34, 197, 94, 0.13);
+    --green-border: rgba(34, 197, 94, 0.32);
+    --red: #ef4444;
+    --red-soft: rgba(239, 68, 68, 0.13);
+    --red-border: rgba(239, 68, 68, 0.34);
+    --amber: #f59e0b;
+    --amber-soft: rgba(245, 158, 11, 0.13);
+    --amber-border: rgba(245, 158, 11, 0.34);
+    --purple: #a855f7;
+    --purple-soft: rgba(168, 85, 247, 0.14);
+    --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.55);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  }
+
+  [data-theme="light"] {
+    color-scheme: light;
+    --bg-canvas: #f6f8fb;
+    --bg-surface: #ffffff;
+    --bg-elevated: #f1f5f9;
+    --bg-hover: #f8fafc;
+    --bg-active: #eef2ff;
+    --bg-code: #f8fafc;
+    --border: #e2e8f0;
+    --border-strong: #cbd5e1;
+    --text-primary: #0f172a;
+    --text-secondary: #475569;
+    --text-muted: #64748b;
+    --accent: #4f46e5;
+    --accent-soft: rgba(79, 70, 229, 0.1);
+    --accent-border: rgba(79, 70, 229, 0.28);
+    --cyan: #0284c7;
+    --cyan-soft: rgba(2, 132, 199, 0.1);
+    --green: #16a34a;
+    --green-soft: rgba(22, 163, 74, 0.1);
+    --green-border: rgba(22, 163, 74, 0.28);
+    --red: #dc2626;
+    --red-soft: rgba(220, 38, 38, 0.09);
+    --red-border: rgba(220, 38, 38, 0.28);
+    --amber: #d97706;
+    --amber-soft: rgba(217, 119, 6, 0.1);
+    --amber-border: rgba(217, 119, 6, 0.28);
+    --purple: #9333ea;
+    --purple-soft: rgba(147, 51, 234, 0.1);
+    --shadow-lg: 0 24px 60px rgba(15, 23, 42, 0.18);
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+      "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .mono, code, pre {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+      "Liberation Mono", "Courier New", monospace;
+  }
+
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Layout */
+  .app-shell {
+    max-width: 1480px;
+    margin: 0 auto;
+    padding: 16px 20px 36px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  /* Header */
+  .topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    box-shadow: var(--shadow-sm);
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .brand-mark {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    color: var(--accent);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .brand-title {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .brand-sub {
+    font-size: 11px;
+    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .readonly-pill {
+    font-size: 11px;
+    font-weight: 500;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+  }
+
+  .topbar-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .live-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .live-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--green);
+    box-shadow: 0 0 0 3px var(--green-soft);
+  }
+
+  .live-dot.paused {
+    background: var(--amber);
+    box-shadow: 0 0 0 3px var(--amber-soft);
+  }
+
+  .live-dot.error {
+    background: var(--red);
+    box-shadow: 0 0 0 3px var(--red-soft);
+  }
+
+  .seg-group {
+    display: inline-flex;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 2px;
+    gap: 2px;
+  }
+
+  .seg-btn {
+    border: 0;
+    background: transparent;
+    color: var(--text-secondary);
+    padding: 4px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease;
+  }
+
+  .seg-btn:hover {
+    color: var(--text-primary);
+  }
+
+  .seg-btn.active {
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-sm);
+  }
+
+  .ctrl-select,
+  .ctrl-input,
+  .btn {
+    height: 30px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    font-size: 12px;
+    padding: 0 10px;
+    outline: none;
+    transition: border-color 0.12s ease, background 0.12s ease;
+  }
+
+  .ctrl-select:focus,
+  .ctrl-input:focus {
+    border-color: var(--accent);
+  }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    cursor: pointer;
+    font-weight: 500;
+    user-select: none;
+  }
+
+  .btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+  }
+
+  .btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .btn-icon {
+    width: 30px;
+    padding: 0;
+  }
+
+  @keyframes spin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
+
+  .spinning svg {
+    animation: spin 0.7s linear infinite;
+  }
+
+  /* Summary Metrics Strip */
+  .metrics-grid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .metric-card {
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    box-shadow: var(--shadow-sm);
+    min-width: 0;
+  }
+
+  .metric-label {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-bottom: 4px;
+  }
+
+  .metric-value {
+    font-size: 20px;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    color: var(--text-primary);
+    line-height: 1.25;
+  }
+
+  .metric-sub {
+    margin-top: 4px;
+    font-size: 11px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Runtime Pool Strip */
+  .pool-section {
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 14px;
+    box-shadow: var(--shadow-sm);
+  }
+
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 8px;
+  }
+
+  .section-title {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-muted);
+  }
+
+  .pool-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .provider-card {
+    flex: 1 1 320px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 9px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .provider-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .provider-id-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .provider-name {
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .provider-badges {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .sessions-toggle {
+    border: 0;
+    background: transparent;
+    color: var(--cyan);
+    font-size: 11px;
+    font-weight: 500;
+    padding: 2px 0;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    align-self: flex-start;
+  }
+
+  .sessions-toggle:hover {
+    text-decoration: underline;
+  }
+
+  .sessions-list {
+    border-top: 1px solid var(--border);
+    padding-top: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .session-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    color: var(--text-secondary);
+    padding: 3px 6px;
+    border-radius: 5px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+  }
+
+  /* Badges */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 550;
+    line-height: 1.5;
+    border: 1px solid transparent;
+    white-space: nowrap;
+  }
+
+  .badge-neutral {
+    background: var(--bg-surface);
+    border-color: var(--border);
+    color: var(--text-secondary);
+  }
+
+  .badge-green {
+    background: var(--green-soft);
+    border-color: var(--green-border);
+    color: var(--green);
+  }
+
+  .badge-red {
+    background: var(--red-soft);
+    border-color: var(--red-border);
+    color: var(--red);
+  }
+
+  .badge-amber {
+    background: var(--amber-soft);
+    border-color: var(--amber-border);
+    color: var(--amber);
+  }
+
+  .badge-cyan {
+    background: var(--cyan-soft);
+    border-color: rgba(56, 189, 248, 0.3);
+    color: var(--cyan);
+  }
+
+  .badge-purple {
+    background: var(--purple-soft);
+    border-color: rgba(168, 85, 247, 0.3);
+    color: var(--purple);
+  }
+
+  .badge-accent {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
+  }
+
+  /* Filter Bar */
+  .filter-bar {
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    box-shadow: var(--shadow-sm);
+  }
+
+  .search-wrap {
+    position: relative;
+    flex: 1 1 240px;
+    min-width: 180px;
+  }
+
+  .search-icon {
+    position: absolute;
+    left: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--text-muted);
+    pointer-events: none;
+  }
+
+  .search-input {
+    width: 100%;
+    padding-left: 30px;
+    padding-right: 26px;
+  }
+
+  .search-clear {
+    position: absolute;
+    right: 6px;
+    top: 50%;
+    transform: translateY(-50%);
+    border: 0;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    font-size: 14px;
+    line-height: 1;
+    padding: 2px 4px;
+    display: none;
+  }
+
+  .search-clear.visible {
+    display: block;
+  }
+
+  /* Table Card */
+  .table-card {
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: var(--shadow-sm);
+  }
+
+  .table-scroll {
+    width: 100%;
+    overflow-x: auto;
+  }
+
+  table.activity-table {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+    min-width: 1040px;
+  }
+
+  .activity-table th {
+    text-align: left;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+    background: var(--bg-elevated);
+    border-bottom: 1px solid var(--border);
+    padding: 9px 12px;
+    white-space: nowrap;
+  }
+
+  .activity-table td {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: middle;
+    color: var(--text-primary);
+  }
+
+  .activity-table tbody tr {
+    cursor: pointer;
+    transition: background 0.1s ease;
+  }
+
+  .activity-table tbody tr:hover {
+    background: var(--bg-hover);
+  }
+
+  .activity-table tbody tr.selected {
+    background: var(--bg-active);
+  }
+
+  .activity-table tbody tr:last-child td {
+    border-bottom: 0;
+  }
+
+  .col-time { width: 96px; }
+  .col-model { width: 195px; }
+  .col-status { width: 92px; }
+  .col-mode { width: 175px; }
+  .col-tokens { width: 145px; }
+  .col-latency { width: 112px; }
+  .col-tools { width: 82px; }
+  .col-preview { width: auto; }
+
+  .cell-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .cell-inline {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .sub-text {
+    font-size: 11px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .preview-text {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--text-secondary);
+    font-size: 12px;
+  }
+
+  .preview-text.is-error {
+    color: var(--red);
+  }
+
+  .empty-state {
+    padding: 48px 20px;
+    text-align: center;
+    color: var(--text-muted);
+  }
+
+  .table-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 14px;
+    border-top: 1px solid var(--border);
+    background: var(--bg-elevated);
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .pager {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  /* Drawer */
+  .drawer-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(2, 6, 23, 0.55);
+    backdrop-filter: blur(2px);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.18s ease;
+    z-index: 40;
+  }
+
+  .drawer-backdrop.open {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .drawer {
+    position: fixed;
+    top: 0;
+    right: 0;
+    height: 100vh;
+    width: min(720px, 94vw);
+    background: var(--bg-surface);
+    border-left: 1px solid var(--border);
+    box-shadow: var(--shadow-lg);
+    transform: translateX(100%);
+    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+    z-index: 50;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .drawer.open {
+    transform: translateX(0);
+  }
+
+  .drawer-head {
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background: var(--bg-elevated);
+    flex-shrink: 0;
+  }
+
+  .drawer-title-group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .drawer-title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .drawer-model {
+    font-size: 15px;
+    font-weight: 650;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .drawer-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .drawer-body {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    padding: 16px 18px 28px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .detail-block {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+
+  .detail-block.error-highlight {
+    border-color: var(--red-border);
+    background: var(--red-soft);
+  }
+
+  .detail-block-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .detail-block.error-highlight .detail-block-head {
+    border-bottom-color: var(--red-border);
+    color: var(--red);
+  }
+
+  .detail-block-body {
+    padding: 10px 12px;
+  }
+
+  .meta-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 14px;
+  }
+
+  .meta-item {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .meta-label {
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  .meta-value {
+    font-size: 12px;
+    color: var(--text-primary);
+    word-break: break-all;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .code-block {
+    margin: 0;
+    padding: 10px 12px;
+    background: var(--bg-code);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--text-primary);
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 360px;
+    overflow: auto;
+  }
+
+  .muted-notice {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    background: var(--bg-surface);
+    border: 1px dashed var(--border-strong);
+    color: var(--text-muted);
+    font-size: 12px;
+  }
+
+  .copy-btn {
+    height: 24px;
+    padding: 0 8px;
+    font-size: 11px;
+    border-radius: 6px;
+  }
+
+  .progress-seg {
+    margin-bottom: 8px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+  }
+
+  .progress-seg-label {
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-bottom: 4px;
+  }
+
+  /* Tools Timeline */
+  .timeline {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .tool-item {
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--cyan);
+    border-radius: 8px;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .tool-item.is-error {
+    border-left-color: var(--red);
+  }
+
+  .tool-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .tool-title {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-weight: 600;
+  }
+
+  details.collapsible > summary {
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+  }
+
+  details.collapsible > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .summary-chevron::before {
+    content: "▸";
+    display: inline-block;
+    margin-right: 6px;
+    transition: transform 0.14s ease;
+  }
+
+  details.collapsible[open] .summary-chevron::before {
+    transform: rotate(90deg);
+  }
+
+  @media (max-width: 1100px) {
+    .metrics-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  @media (max-width: 640px) {
+    .app-shell { padding: 10px 12px 24px; }
+    .metrics-grid { grid-template-columns: 1fr; }
+    .meta-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <!-- Header -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+        </svg>
+      </div>
+      <div>
+        <h1 class="brand-title">
+          <span>AGY Call Logs</span>
+          <span class="readonly-pill mono">127.0.0.1 · Read-Only</span>
+        </h1>
+        <div class="brand-sub">
+          <span id="server-info">Connecting...</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="topbar-controls">
+      <div class="live-pill" id="live-pill" title="Connection status">
+        <span class="live-dot" id="live-dot"></span>
+        <span id="live-label">Live</span>
+      </div>
+
+      <div class="seg-group" role="group" aria-label="Time window">
+        <button type="button" class="seg-btn active" data-window="24h">24h</button>
+        <button type="button" class="seg-btn" data-window="7d">7d</button>
+        <button type="button" class="seg-btn" data-window="all">All</button>
+      </div>
+
+      <select id="refresh-select" class="ctrl-select" aria-label="Auto refresh interval">
+        <option value="3000" selected>Auto: 3s</option>
+        <option value="5000">Auto: 5s</option>
+        <option value="10000">Auto: 10s</option>
+        <option value="0">Auto: Off</option>
+      </select>
+
+      <button type="button" id="refresh-btn" class="btn" title="Refresh now">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="23 4 23 10 17 10"></polyline>
+          <polyline points="1 20 1 14 7 14"></polyline>
+          <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+        </svg>
+        <span>Refresh</span>
+      </button>
+
+      <button type="button" id="theme-btn" class="btn btn-icon" title="Toggle theme" aria-label="Toggle theme">
+        <svg id="theme-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="5"></circle>
+          <line x1="12" y1="1" x2="12" y2="3"></line>
+          <line x1="12" y1="21" x2="12" y2="23"></line>
+          <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+          <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+          <line x1="1" y1="12" x2="3" y2="12"></line>
+          <line x1="21" y1="12" x2="23" y2="12"></line>
+          <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+          <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- Summary Metrics Strip -->
+  <section class="metrics-grid" aria-label="Summary metrics">
+    <div class="metric-card">
+      <div class="metric-label">Total Calls</div>
+      <div class="metric-value num" id="m-total-calls">—</div>
+      <div class="metric-sub num" id="m-total-sub">—</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-label">Success Rate</div>
+      <div class="metric-value num" id="m-success-rate">—</div>
+      <div class="metric-sub num" id="m-success-sub">—</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-label">Warm Hit Rate</div>
+      <div class="metric-value num" id="m-warm-rate">—</div>
+      <div class="metric-sub num" id="m-warm-sub">—</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-label">Total Tokens</div>
+      <div class="metric-value num" id="m-tokens">—</div>
+      <div class="metric-sub num" id="m-tokens-sub">—</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-label">Avg Latency / TTFT</div>
+      <div class="metric-value num" id="m-latency">—</div>
+      <div class="metric-sub num" id="m-latency-sub">—</div>
+    </div>
+  </section>
+
+  <!-- Runtime Pool & Circuit Breaker Strip -->
+  <section class="pool-section" aria-label="Runtime process pool and circuit breakers">
+    <div class="section-head">
+      <span class="section-title">Runtime Pool &amp; Circuit Breakers (Read-Only)</span>
+      <span class="sub-text" id="pool-summary-note"></span>
+    </div>
+    <div class="pool-grid" id="pool-grid"></div>
+  </section>
+
+  <!-- Filter Bar -->
+  <section class="filter-bar" aria-label="Activity filters">
+    <div class="search-wrap">
+      <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="11" cy="11" r="8"></circle>
+        <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+      </svg>
+      <input id="filter-q" type="text" class="ctrl-input search-input" placeholder="Search prompt, response, error, session, call ID..." aria-label="Search logs">
+      <button id="filter-q-clear" type="button" class="search-clear" title="Clear search" aria-label="Clear search">&times;</button>
+    </div>
+
+    <select id="filter-status" class="ctrl-select" aria-label="Filter by status">
+      <option value="">All Status</option>
+      <option value="success">success</option>
+      <option value="error">error</option>
+      <option value="timeout">timeout</option>
+      <option value="aborted">aborted</option>
+    </select>
+
+    <select id="filter-model" class="ctrl-select" aria-label="Filter by model">
+      <option value="">All Models</option>
+    </select>
+
+    <select id="filter-provider" class="ctrl-select" aria-label="Filter by provider">
+      <option value="">All Providers</option>
+    </select>
+
+    <select id="filter-warm" class="ctrl-select" aria-label="Filter by warm or cold">
+      <option value="">Warm &amp; Cold</option>
+      <option value="warm">Warm Hit</option>
+      <option value="cold">Cold Start</option>
+    </select>
+
+    <button id="filter-reset" type="button" class="btn">Reset</button>
+  </section>
+
+  <!-- Activity Table -->
+  <section class="table-card" aria-label="Call activity log">
+    <div class="table-scroll">
+      <table class="activity-table">
+        <thead>
+          <tr>
+            <th class="col-time">Time</th>
+            <th class="col-model">Model / Provider</th>
+            <th class="col-status">Status</th>
+            <th class="col-mode">Session / Mode</th>
+            <th class="col-tokens">Tokens (In+Cache / Out)</th>
+            <th class="col-latency">Latency / TTFT</th>
+            <th class="col-tools">Tools</th>
+            <th class="col-preview">Prompt / Error Preview</th>
+          </tr>
+        </thead>
+        <tbody id="calls-tbody"></tbody>
+      </table>
+    </div>
+    <div id="table-empty" class="empty-state" hidden>No call logs match the current filters.</div>
+    <div class="table-footer">
+      <span class="num" id="pagination-info">0 records</span>
+      <div class="pager">
+        <button type="button" id="prev-page" class="btn" disabled>Prev</button>
+        <span class="num" id="page-indicator">Page 1</span>
+        <button type="button" id="next-page" class="btn" disabled>Next</button>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- Detail Drawer -->
+<div id="drawer-backdrop" class="drawer-backdrop" aria-hidden="true"></div>
+<aside id="detail-drawer" class="drawer" role="dialog" aria-modal="true" aria-label="Call log details">
+  <div class="drawer-head">
+    <div class="drawer-title-group">
+      <div class="drawer-title-row" id="drawer-title-row"></div>
+      <div class="sub-text mono num" id="drawer-subtitle"></div>
+    </div>
+    <div class="drawer-actions">
+      <button type="button" id="drawer-prev" class="btn btn-icon" title="Previous row (Up Arrow)" aria-label="Previous call">&uarr;</button>
+      <button type="button" id="drawer-next" class="btn btn-icon" title="Next row (Down Arrow)" aria-label="Next call">&darr;</button>
+      <button type="button" id="drawer-close" class="btn btn-icon" title="Close (Esc)" aria-label="Close drawer">&times;</button>
+    </div>
+  </div>
+  <div class="drawer-body" id="drawer-body"></div>
+</aside>
+
+<script>
+(() => {
+  "use strict";
+
+  const PAGE_LIMIT = 50;
+
+  const state = {
+    window: "24h",
+    refreshMs: 3000,
+    offset: 0,
+    total: 0,
+    items: [],
+    filters: {
+      q: "",
+      status: "",
+      model: "",
+      provider_id: "",
+      warm_hit: "",
+    },
+    selectedCallId: null,
+    selectedDetail: null,
+    expandedProviders: new Set(),
+    timerId: null,
+    loading: false,
+    statusAbort: null,
+    callsAbort: null,
+    detailAbort: null,
+    searchDebounceId: null,
+    lastUpdatedAt: null,
+  };
+
+  // Strict DOM helpers (never use innerHTML for untrusted data)
+  function escapeHtml(value) {
+    return String(value ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;")
+      .replace(/`/g, "&#96;");
+  }
+
+  function h(tag, attrs, ...children) {
+    const node = document.createElement(tag);
+    if (attrs) {
+      for (const [key, val] of Object.entries(attrs)) {
+        if (val === undefined || val === null || val === false) continue;
+        if (key === "className") {
+          node.className = val;
+        } else if (key === "text") {
+          node.textContent = String(val);
+        } else if (key === "dataset" && typeof val === "object") {
+          for (const [dk, dv] of Object.entries(val)) {
+            node.dataset[dk] = String(dv);
+          }
+        } else if (key.startsWith("on") && typeof val === "function") {
+          node.addEventListener(key.slice(2).toLowerCase(), val);
+        } else if (val === true) {
+          node.setAttribute(key, "");
+        } else {
+          node.setAttribute(key, String(val));
+        }
+      }
+    }
+    for (const child of children) {
+      if (child === undefined || child === null || child === false) continue;
+      if (Array.isArray(child)) {
+        for (const nested of child) {
+          if (nested === undefined || nested === null || nested === false) continue;
+          node.appendChild(
+            nested instanceof Node ? nested : document.createTextNode(String(nested))
+          );
+        }
+      } else {
+        node.appendChild(
+          child instanceof Node ? child : document.createTextNode(String(child))
+        );
+      }
+    }
+    return node;
+  }
+
+  function clearNode(node) {
+    while (node.firstChild) {
+      node.removeChild(node.firstChild);
+    }
+  }
+
+  // Formatting utilities
+  function formatInt(n) {
+    if (n === null || n === undefined || Number.isNaN(Number(n))) return "—";
+    return Math.round(Number(n)).toLocaleString("en-US");
+  }
+
+  function formatCompact(n) {
+    if (n === null || n === undefined || Number.isNaN(Number(n))) return "—";
+    const num = Number(n);
+    if (Math.abs(num) >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M`;
+    if (Math.abs(num) >= 10_000) return `${(num / 1_000).toFixed(1)}k`;
+    return Math.round(num).toLocaleString("en-US");
+  }
+
+  function formatMs(ms) {
+    if (ms === null || ms === undefined || Number.isNaN(Number(ms))) return "—";
+    const num = Number(ms);
+    if (num >= 1000) return `${(num / 1000).toFixed(2)}s`;
+    return `${Math.round(num)}ms`;
+  }
+
+  function formatRelativeTime(epochSec, isoStr) {
+    let tsMs = Number(epochSec) ? Number(epochSec) * 1000 : NaN;
+    if (Number.isNaN(tsMs) && isoStr) {
+      const parsed = Date.parse(isoStr);
+      if (!Number.isNaN(parsed)) tsMs = parsed;
+    }
+    if (Number.isNaN(tsMs)) return isoStr || "—";
+    const diffSec = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
+    if (diffSec < 5) return "just now";
+    if (diffSec < 60) return `${diffSec}s ago`;
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `${diffMin}m ago`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return `${diffHr}h ago`;
+    const diffDay = Math.floor(diffHr / 24);
+    return `${diffDay}d ago`;
+  }
+
+  function statusBadgeClass(status) {
+    switch ((status || "").toLowerCase()) {
+      case "success": return "badge badge-green";
+      case "error": return "badge badge-red";
+      case "timeout": return "badge badge-amber";
+      case "aborted": return "badge badge-neutral";
+      default: return "badge badge-neutral";
+    }
+  }
+
+  function makeCopyButton(textValue, label = "Copy") {
+    const btn = h("button", { type: "button", className: "btn copy-btn", text: label });
+    btn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const text = textValue ?? "";
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+        } else {
+          const ta = document.createElement("textarea");
+          ta.value = text;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          document.body.removeChild(ta);
+        }
+        btn.textContent = "Copied";
+        setTimeout(() => { btn.textContent = label; }, 1400);
+      } catch (_err) {
+        btn.textContent = "Failed";
+        setTimeout(() => { btn.textContent = label; }, 1400);
+      }
+    });
+    return btn;
+  }
+
+  // DOM references
+  const dom = {
+    serverInfo: document.getElementById("server-info"),
+    liveDot: document.getElementById("live-dot"),
+    liveLabel: document.getElementById("live-label"),
+    refreshSelect: document.getElementById("refresh-select"),
+    refreshBtn: document.getElementById("refresh-btn"),
+    themeBtn: document.getElementById("theme-btn"),
+    windowBtns: Array.from(document.querySelectorAll("[data-window]")),
+    mTotalCalls: document.getElementById("m-total-calls"),
+    mTotalSub: document.getElementById("m-total-sub"),
+    mSuccessRate: document.getElementById("m-success-rate"),
+    mSuccessSub: document.getElementById("m-success-sub"),
+    mWarmRate: document.getElementById("m-warm-rate"),
+    mWarmSub: document.getElementById("m-warm-sub"),
+    mTokens: document.getElementById("m-tokens"),
+    mTokensSub: document.getElementById("m-tokens-sub"),
+    mLatency: document.getElementById("m-latency"),
+    mLatencySub: document.getElementById("m-latency-sub"),
+    poolGrid: document.getElementById("pool-grid"),
+    poolSummaryNote: document.getElementById("pool-summary-note"),
+    filterQ: document.getElementById("filter-q"),
+    filterQClear: document.getElementById("filter-q-clear"),
+    filterStatus: document.getElementById("filter-status"),
+    filterModel: document.getElementById("filter-model"),
+    filterProvider: document.getElementById("filter-provider"),
+    filterWarm: document.getElementById("filter-warm"),
+    filterReset: document.getElementById("filter-reset"),
+    callsTbody: document.getElementById("calls-tbody"),
+    tableEmpty: document.getElementById("table-empty"),
+    paginationInfo: document.getElementById("pagination-info"),
+    pageIndicator: document.getElementById("page-indicator"),
+    prevPage: document.getElementById("prev-page"),
+    nextPage: document.getElementById("next-page"),
+    drawerBackdrop: document.getElementById("drawer-backdrop"),
+    drawer: document.getElementById("detail-drawer"),
+    drawerTitleRow: document.getElementById("drawer-title-row"),
+    drawerSubtitle: document.getElementById("drawer-subtitle"),
+    drawerBody: document.getElementById("drawer-body"),
+    drawerPrev: document.getElementById("drawer-prev"),
+    drawerNext: document.getElementById("drawer-next"),
+    drawerClose: document.getElementById("drawer-close"),
+  };
+
+  // Theme handling
+  function applyTheme(theme) {
+    document.documentElement.setAttribute("data-theme", theme);
+    try {
+      localStorage.setItem("agy_call_log_theme", theme);
+    } catch (_err) {}
+    const icon = document.getElementById("theme-icon");
+    if (!icon) return;
+    clearNode(icon);
+    const ns = "http://www.w3.org/2000/svg";
+    if (theme === "dark") {
+      // Sun icon to switch to light
+      const c = document.createElementNS(ns, "circle");
+      c.setAttribute("cx", "12"); c.setAttribute("cy", "12"); c.setAttribute("r", "5");
+      icon.appendChild(c);
+      for (const [x1, y1, x2, y2] of [
+        [12, 1, 12, 3], [12, 21, 12, 23], [4.22, 4.22, 5.64, 5.64],
+        [18.36, 18.36, 19.78, 19.78], [1, 12, 3, 12], [21, 12, 23, 12],
+        [4.22, 19.78, 5.64, 18.36], [18.36, 5.64, 19.78, 4.22],
+      ]) {
+        const l = document.createElementNS(ns, "line");
+        l.setAttribute("x1", String(x1)); l.setAttribute("y1", String(y1));
+        l.setAttribute("x2", String(x2)); l.setAttribute("y2", String(y2));
+        icon.appendChild(l);
+      }
+    } else {
+      // Moon icon to switch to dark
+      const p = document.createElementNS(ns, "path");
+      p.setAttribute("d", "M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z");
+      icon.appendChild(p);
+    }
+  }
+
+  applyTheme(document.documentElement.getAttribute("data-theme") || "dark");
+
+  dom.themeBtn.addEventListener("click", () => {
+    const cur = document.documentElement.getAttribute("data-theme") || "dark";
+    applyTheme(cur === "dark" ? "light" : "dark");
+  });
+
+  // Connection badge
+  function setLiveState(mode, text) {
+    dom.liveDot.className = "live-dot" + (mode === "live" ? "" : ` ${mode}`);
+    dom.liveLabel.textContent = text;
+  }
+
+  // Rendering: Summary
+  function renderSummary(summary) {
+    const s = summary || {};
+    const total = Number(s.total_calls || 0);
+    const allTime = Number(s.all_time_calls ?? total);
+    const success = Number(s.success_count || 0);
+    const errors = Number(s.error_count || 0);
+    const timeouts = Number(s.timeout_count || 0);
+    const aborted = Number(s.aborted_count || 0);
+    const warmHits = Number(s.warm_hit_count || 0);
+    const coldStarts = Number(s.cold_start_count || 0);
+
+    dom.mTotalCalls.textContent = formatInt(total);
+    dom.mTotalSub.textContent = `All-time: ${formatInt(allTime)} · Seq #${formatInt(s.latest_seq || 0)}`;
+
+    if (total > 0) {
+      const succPct = ((success / total) * 100).toFixed(1);
+      dom.mSuccessRate.textContent = `${succPct}%`;
+    } else {
+      dom.mSuccessRate.textContent = "—";
+    }
+    dom.mSuccessSub.textContent = `${formatInt(errors)} err · ${formatInt(timeouts)} timeout · ${formatInt(aborted)} aborted`;
+
+    if (total > 0) {
+      const warmPct = ((warmHits / total) * 100).toFixed(1);
+      dom.mWarmRate.textContent = `${warmPct}%`;
+    } else if (s.warm_hit_rate !== undefined && s.warm_hit_rate !== null) {
+      const rawRate = Number(s.warm_hit_rate);
+      const pct = rawRate <= 1 ? rawRate * 100 : rawRate;
+      dom.mWarmRate.textContent = `${pct.toFixed(1)}%`;
+    } else {
+      dom.mWarmRate.textContent = "—";
+    }
+    dom.mWarmSub.textContent = `${formatInt(warmHits)} warm · ${formatInt(coldStarts)} cold`;
+
+    dom.mTokens.textContent = formatCompact(s.total_tokens || 0);
+    dom.mTokensSub.textContent = `In ${formatCompact(s.total_input_tokens || 0)} · Cache ${formatCompact(s.total_cached_tokens || 0)} · Out ${formatCompact(s.total_output_tokens || 0)}`;
+
+    dom.mLatency.textContent = formatMs(s.avg_latency_ms);
+    dom.mLatencySub.textContent = `Avg TTFT: ${formatMs(s.avg_ttft_ms)}`;
+  }
+
+  // Rendering: Runtime Pool & Circuit Breakers (strictly read-only)
+  function renderProviders(providers) {
+    clearNode(dom.poolGrid);
+    const list = Array.isArray(providers) ? providers : [];
+    if (list.length === 0) {
+      dom.poolSummaryNote.textContent = "0 active providers";
+      dom.poolGrid.appendChild(
+        h("div", { className: "sub-text", text: "No managed AGY providers registered." })
+      );
+      return;
+    }
+
+    let totalWarm = 0;
+    let openBreakers = 0;
+
+    for (const p of list) {
+      const pid = String(p.id || "agy_cli");
+      const pool = p.pool && typeof p.pool === "object" ? p.pool : p;
+      const warmCount = Number(pool.warm_count || 0);
+      const warmSessions = Array.isArray(pool.warm_sessions) ? pool.warm_sessions : [];
+      const cb = pool.circuit_breaker && typeof pool.circuit_breaker === "object"
+        ? pool.circuit_breaker
+        : {};
+      const cbOpen = Boolean(cb.open);
+      totalWarm += warmCount;
+      if (cbOpen) openBreakers += 1;
+
+      const cbBadge = cbOpen
+        ? h("span", {
+            className: "badge badge-red num",
+            title: cb.reason ? String(cb.reason) : "Circuit breaker OPEN",
+            text: `OPEN · ${Number(cb.remaining_seconds || 0).toFixed(1)}s`,
+          })
+        : h("span", { className: "badge badge-green", text: "CLOSED" });
+
+      const badges = h(
+        "div",
+        { className: "provider-badges" },
+        h("span", { className: "badge badge-cyan num", text: `${warmCount} warm` }),
+        cbBadge
+      );
+
+      const topRow = h(
+        "div",
+        { className: "provider-top" },
+        h(
+          "div",
+          { className: "provider-id-row" },
+          h("span", { className: "provider-name mono", text: pid }),
+          p.model ? h("span", { className: "badge badge-neutral mono", text: String(p.model) }) : null
+        ),
+        badges
+      );
+
+      const cardChildren = [topRow];
+
+      if (cbOpen && cb.reason) {
+        cardChildren.push(
+          h("div", { className: "sub-text", style: "color: var(--red);", text: `Reason: ${cb.reason}` })
+        );
+      }
+
+      if (warmSessions.length > 0) {
+        const isExpanded = state.expandedProviders.has(pid);
+        const toggleBtn = h("button", {
+          type: "button",
+          className: "sessions-toggle",
+          text: isExpanded
+            ? `▾ Hide warm sessions (${warmSessions.length})`
+            : `▸ Show warm sessions (${warmSessions.length})`,
+          onClick: () => {
+            if (state.expandedProviders.has(pid)) {
+              state.expandedProviders.delete(pid);
+            } else {
+              state.expandedProviders.add(pid);
+            }
+            renderProviders(list);
+          },
+        });
+        cardChildren.push(toggleBtn);
+
+        if (isExpanded) {
+          const rows = warmSessions.map((ws) => {
+            const tail = ws.session_tail || ws.session_id || "—";
+            const cid = ws.agy_cid_prefix || ws.cid || "—";
+            const turns = ws.num_turns ?? ws.turns ?? 0;
+            const idle = ws.idle_seconds ?? ws.idle ?? 0;
+            const alive = ws.alive !== false;
+            return h(
+              "div",
+              { className: "session-row mono num" },
+              h("span", {
+                className: alive ? "badge badge-green" : "badge badge-red",
+                text: alive ? "alive" : "dead",
+              }),
+              h("span", { text: `sess:${tail}` }),
+              h("span", { text: `pid:${ws.pid ?? 0}` }),
+              h("span", { text: `cid:${cid}` }),
+              h("span", { text: `turns:${turns}` }),
+              h("span", { text: `idle:${idle}s` })
+            );
+          });
+          cardChildren.push(h("div", { className: "sessions-list" }, rows));
+        }
+      }
+
+      dom.poolGrid.appendChild(h("div", { className: "provider-card" }, cardChildren));
+    }
+
+    dom.poolSummaryNote.textContent = `${list.length} provider(s) · ${totalWarm} warm · ${openBreakers} breaker(s) open`;
+  }
+
+  // Rendering: Filter options
+  function syncSelectOptions(selectEl, defaultLabel, values, currentVal) {
+    const unique = Array.from(new Set(Array.isArray(values) ? values.filter(Boolean) : []));
+    if (currentVal && !unique.includes(currentVal)) {
+      unique.unshift(currentVal);
+    }
+    clearNode(selectEl);
+    selectEl.appendChild(h("option", { value: "", text: defaultLabel }));
+    for (const val of unique) {
+      selectEl.appendChild(h("option", { value: val, text: val }));
+    }
+    selectEl.value = currentVal || "";
+  }
+
+  // Rendering: Activity Table
+  function renderCallsTable(data) {
+    const items = Array.isArray(data?.items) ? data.items : [];
+    const total = Number(data?.total || 0);
+    state.items = items;
+    state.total = total;
+
+    const filtersMeta = data?.filters || {};
+    syncSelectOptions(dom.filterModel, "All Models", filtersMeta.models, state.filters.model);
+    syncSelectOptions(
+      dom.filterProvider,
+      "All Providers",
+      filtersMeta.providers,
+      state.filters.provider_id
+    );
+
+    clearNode(dom.callsTbody);
+    if (items.length === 0) {
+      dom.tableEmpty.hidden = false;
+    } else {
+      dom.tableEmpty.hidden = true;
+      for (const item of items) {
+        const isSelected = state.selectedCallId && state.selectedCallId === item.id;
+        const tr = h("tr", {
+          className: isSelected ? "selected" : "",
+          dataset: { callId: item.id },
+          onClick: () => openDetail(item.id),
+        });
+
+        // 1. Time
+        const relTime = formatRelativeTime(item.created_at, item.created_at_iso);
+        tr.appendChild(
+          h(
+            "td",
+            { title: item.created_at_iso || "" },
+            h("div", { className: "num", text: relTime }),
+            h("div", { className: "sub-text mono num", text: (item.created_at_iso || "").slice(11, 19) })
+          )
+        );
+
+        // 2. Model / Effort + Provider
+        const effortBadge = item.cli_effort
+          ? h("span", { className: "badge badge-accent", text: item.cli_effort })
+          : null;
+        tr.appendChild(
+          h(
+            "td",
+            null,
+            h(
+              "div",
+              { className: "cell-stack" },
+              h(
+                "div",
+                { className: "cell-inline" },
+                h("span", { className: "mono", style: "font-weight: 550;", text: item.model || item.cli_model || "—" }),
+                effortBadge
+              ),
+              h("div", { className: "sub-text mono", text: item.provider_id || "agy_cli" })
+            )
+          )
+        );
+
+        // 3. Status
+        tr.appendChild(
+          h("td", null, h("span", { className: statusBadgeClass(item.status), text: item.status || "unknown" }))
+        );
+
+        // 4. Warm/Cold + cold_reason + Stream/Sync
+        const isWarm = Boolean(item.warm_hit);
+        const warmBadge = isWarm
+          ? h("span", { className: "badge badge-green", text: "WARM" })
+          : h("span", { className: "badge badge-amber", text: "COLD" });
+        const streamBadge = h("span", {
+          className: item.is_stream ? "badge badge-purple" : "badge badge-neutral",
+          text: item.is_stream ? "STREAM" : "SYNC",
+        });
+        const modeExtras = [];
+        if (!isWarm && item.cold_reason) {
+          modeExtras.push(h("span", { className: "sub-text mono", text: item.cold_reason }));
+        }
+        if (item.is_stateless) {
+          modeExtras.push(h("span", { className: "badge badge-neutral", text: "stateless" }));
+        }
+        tr.appendChild(
+          h(
+            "td",
+            null,
+            h(
+              "div",
+              { className: "cell-stack" },
+              h("div", { className: "cell-inline" }, warmBadge, streamBadge),
+              modeExtras.length > 0 ? h("div", { className: "cell-inline" }, modeExtras) : null
+            )
+          )
+        );
+
+        // 5. Tokens (in + cached / out)
+        const inTok = Number(item.input_tokens || 0);
+        const cacheTok = Number(item.cached_tokens || 0);
+        const outTok = Number(item.output_tokens || 0);
+        const inPart = cacheTok > 0 ? `${formatCompact(inTok)} (+${formatCompact(cacheTok)})` : formatCompact(inTok);
+        tr.appendChild(
+          h(
+            "td",
+            { className: "mono num" },
+            h("div", { text: `${inPart} / ${formatCompact(outTok)}` }),
+            h("div", { className: "sub-text", text: `total ${formatCompact(item.total_tokens || 0)}` })
+          )
+        );
+
+        // 6. Latency + TTFT
+        tr.appendChild(
+          h(
+            "td",
+            { className: "mono num" },
+            h("div", { text: formatMs(item.latency_ms) }),
+            h("div", {
+              className: "sub-text",
+              text: item.ttft_ms !== null && item.ttft_ms !== undefined ? `TTFT ${formatMs(item.ttft_ms)}` : "TTFT —",
+            })
+          )
+        );
+
+        // 7. Tools
+        const toolCount = Number(item.tool_call_count || 0);
+        const toolErrs = Number(item.tool_error_count || 0);
+        tr.appendChild(
+          h(
+            "td",
+            { className: "num" },
+            h(
+              "div",
+              { className: "cell-inline" },
+              h("span", { className: "mono", text: String(toolCount) }),
+              toolErrs > 0 ? h("span", { className: "badge badge-red", text: `${toolErrs} err` }) : null
+            )
+          )
+        );
+
+        // 8. Prompt / Error Preview
+        const isErr = item.status && item.status !== "success" && item.error_message;
+        const preview = isErr
+          ? item.error_message
+          : (item.prompt_preview || item.response_preview || "—");
+        tr.appendChild(
+          h(
+            "td",
+            null,
+            h("div", {
+              className: isErr ? "preview-text is-error" : "preview-text",
+              title: preview,
+              text: preview,
+            })
+          )
+        );
+
+        dom.callsTbody.appendChild(tr);
+      }
+    }
+
+    // Pagination UI
+    const startIdx = total === 0 ? 0 : state.offset + 1;
+    const endIdx = Math.min(total, state.offset + items.length);
+    const currentPage = Math.floor(state.offset / PAGE_LIMIT) + 1;
+    const totalPages = Math.max(1, Math.ceil(total / PAGE_LIMIT));
+    dom.paginationInfo.textContent = `Showing ${formatInt(startIdx)}–${formatInt(endIdx)} of ${formatInt(total)}`;
+    dom.pageIndicator.textContent = `Page ${currentPage} / ${totalPages}`;
+    dom.prevPage.disabled = state.offset <= 0;
+    dom.nextPage.disabled = state.offset + items.length >= total;
+    updateDrawerStepButtons();
+  }
+
+  // Rendering: Detail Drawer
+  function makeMutedNotice(text) {
+    return h("div", { className: "muted-notice", text });
+  }
+
+  function makeMetaItem(label, valueNodeOrText) {
+    const valNode = valueNodeOrText instanceof Node
+      ? valueNodeOrText
+      : h("span", { text: valueNodeOrText || "—" });
+    return h(
+      "div",
+      { className: "meta-item" },
+      h("span", { className: "meta-label", text: label }),
+      h("div", { className: "meta-value mono" }, valNode)
+    );
+  }
+
+  function renderDetailDrawer(detail) {
+    state.selectedDetail = detail;
+    clearNode(dom.drawerTitleRow);
+    clearNode(dom.drawerBody);
+
+    if (!detail) {
+      dom.drawerSubtitle.textContent = "";
+      dom.drawerBody.appendChild(h("div", { className: "empty-state", text: "Record not found." }));
+      return;
+    }
+
+    const flags = detail.recorded_flags && typeof detail.recorded_flags === "object"
+      ? detail.recorded_flags
+      : {};
+
+    dom.drawerTitleRow.appendChild(
+      h("span", { className: statusBadgeClass(detail.status), text: detail.status || "unknown" })
+    );
+    dom.drawerTitleRow.appendChild(
+      h("span", { className: "drawer-model mono", text: detail.model || detail.cli_model || "—" })
+    );
+    if (detail.cli_effort) {
+      dom.drawerTitleRow.appendChild(
+        h("span", { className: "badge badge-accent", text: detail.cli_effort })
+      );
+    }
+    dom.drawerSubtitle.textContent = `${detail.created_at_iso || ""} · ${detail.provider_id || "agy_cli"}`;
+
+    const hasError = (detail.status && detail.status !== "success")
+      || Boolean(detail.error_message)
+      || Boolean(detail.error_kind)
+      || (Array.isArray(detail.stderr_lines) && detail.stderr_lines.length > 0);
+
+    // 1. Error & Stderr section (at top if error)
+    if (hasError) {
+      const errChildren = [];
+      if (detail.error_kind || detail.error_message) {
+        errChildren.push(
+          h("pre", {
+            className: "code-block",
+            text: [
+              detail.error_kind ? `[${detail.error_kind}]` : "",
+              detail.error_message || "",
+            ].filter(Boolean).join(" "),
+          })
+        );
+      }
+      if (flags.tools === false && !detail.stderr_lines) {
+        errChildren.push(makeMutedNotice("未开启该项记录 (call_log_record_tools=false)"));
+      } else if (Array.isArray(detail.stderr_lines) && detail.stderr_lines.length > 0) {
+        errChildren.push(
+          h("div", { style: "margin-top: 8px;" },
+            h("div", { className: "meta-label", style: "margin-bottom: 4px;", text: `stderr (${detail.stderr_lines.length} lines)` }),
+            h("pre", { className: "code-block", text: detail.stderr_lines.join("\n") })
+          )
+        );
+      }
+      dom.drawerBody.appendChild(
+        h(
+          "div",
+          { className: "detail-block error-highlight" },
+          h(
+            "div",
+            { className: "detail-block-head" },
+            h("span", { text: "Error & stderr" }),
+            detail.error_kind ? h("span", { className: "badge badge-red mono", text: detail.error_kind }) : null
+          ),
+          h("div", { className: "detail-block-body" }, errChildren)
+        )
+      );
+    }
+
+    // 2. Metadata Grid
+    const retriesText = `empty_retry=${Number(detail.empty_retry_used || 0)} · effort_retried=${Boolean(detail.effort_retried)}`;
+    const countsText = `ctx=${formatInt(detail.context_message_count || 0)} · sent=${formatInt(detail.sent_message_count || 0)} · img=${formatInt(detail.image_count || 0)}`;
+    const warmText = detail.warm_hit
+      ? "Warm Hit"
+      : `Cold Start${detail.cold_reason ? ` (${detail.cold_reason})` : ""}`;
+
+    const metaGrid = h(
+      "div",
+      { className: "meta-grid" },
+      makeMetaItem("Call ID", h("span", { className: "cell-inline" }, h("span", { text: detail.id || "—" }), makeCopyButton(detail.id || ""))),
+      makeMetaItem("Timestamp", detail.created_at_iso || "—"),
+      makeMetaItem("Provider", detail.provider_id || "—"),
+      makeMetaItem("Model / CLI Effort", `${detail.model || "—"} (cli: ${detail.cli_model || "—"}, effort: ${detail.cli_effort || "default"})`),
+      makeMetaItem("Session ID", detail.session_id || "—"),
+      makeMetaItem("AstrBot CID", detail.conversation_id || "—"),
+      makeMetaItem("agy_cid", detail.agy_conversation_id || "—"),
+      makeMetaItem("PID / Turns", `pid=${detail.pid ?? 0} · turns=${detail.num_turns ?? 0}`),
+      makeMetaItem("Warm / Cold", warmText),
+      makeMetaItem("Stream / Stateless", `${detail.is_stream ? "Stream" : "Sync"} · ${detail.is_stateless ? "Stateless" : "Stateful"}`),
+      makeMetaItem("Retries", retriesText),
+      makeMetaItem("Messages / Images", countsText),
+      makeMetaItem("Latency / TTFT", `${formatMs(detail.latency_ms)} · TTFT ${formatMs(detail.ttft_ms)}`),
+      makeMetaItem("Tokens", `in=${formatInt(detail.input_tokens || 0)}, cached=${formatInt(detail.cached_tokens || 0)}, out=${formatInt(detail.output_tokens || 0)}, total=${formatInt(detail.total_tokens || 0)}`)
+    );
+
+    dom.drawerBody.appendChild(
+      h(
+        "div",
+        { className: "detail-block" },
+        h("div", { className: "detail-block-head" }, h("span", { text: "Metadata" })),
+        h("div", { className: "detail-block-body" }, metaGrid)
+      )
+    );
+
+    // 3. Stdin Prompt
+    const promptDisabled = flags.prompt === false;
+    const promptText = detail.stdin_prompt;
+    const promptBody = promptDisabled
+      ? makeMutedNotice("未开启该项记录")
+      : (promptText !== null && promptText !== undefined
+          ? h("pre", { className: "code-block", text: promptText || "(empty prompt)" })
+          : makeMutedNotice("No prompt captured"));
+
+    dom.drawerBody.appendChild(
+      h(
+        "div",
+        { className: "detail-block" },
+        h(
+          "div",
+          { className: "detail-block-head" },
+          h("span", { text: `Stdin Prompt (${formatInt(detail.prompt_chars ?? (promptText ? promptText.length : 0))} chars)` }),
+          !promptDisabled && promptText ? makeCopyButton(promptText) : null
+        ),
+        h("div", { className: "detail-block-body" }, promptBody)
+      )
+    );
+
+    // 4. Final Response & Pre-tool Progress Segments
+    const respDisabled = flags.response === false;
+    const respChildren = [];
+    if (respDisabled) {
+      respChildren.push(makeMutedNotice("未开启该项记录"));
+    } else {
+      const segs = Array.isArray(detail.progress_segments) ? detail.progress_segments : [];
+      if (segs.length > 0) {
+        segs.forEach((seg, idx) => {
+          respChildren.push(
+            h(
+              "div",
+              { className: "progress-seg" },
+              h("div", { className: "progress-seg-label", text: `Pre-tool Progress Segment #${idx + 1}` }),
+              h("pre", { className: "code-block", text: String(seg) })
+            )
+          );
+        });
+      }
+      if (detail.final_response !== null && detail.final_response !== undefined) {
+        respChildren.push(
+          h("pre", { className: "code-block", text: detail.final_response || "(empty response)" })
+        );
+      } else {
+        respChildren.push(makeMutedNotice("No response captured"));
+      }
+    }
+
+    dom.drawerBody.appendChild(
+      h(
+        "div",
+        { className: "detail-block" },
+        h(
+          "div",
+          { className: "detail-block-head" },
+          h("span", { text: `Final Response & Progress (${formatInt(detail.response_chars ?? 0)} chars)` }),
+          !respDisabled && detail.final_response ? makeCopyButton(detail.final_response) : null
+        ),
+        h("div", { className: "detail-block-body" }, respChildren)
+      )
+    );
+
+    // 5. Tools & MCP Trace Timeline
+    const toolsDisabled = flags.tools === false;
+    const toolEvents = Array.isArray(detail.tool_events) ? detail.tool_events : [];
+    let toolsBody;
+    if (toolsDisabled) {
+      toolsBody = makeMutedNotice("未开启该项记录");
+    } else if (toolEvents.length === 0) {
+      toolsBody = h("div", { className: "sub-text", text: "No tool or MCP calls recorded in this turn." });
+    } else {
+      toolsBody = h(
+        "div",
+        { className: "timeline" },
+        toolEvents.map((ev) => {
+          const isToolErr = String(ev.kind || "").toUpperCase() === "TOOL_ERROR"
+            || String(ev.state || "").toLowerCase().includes("error")
+            || String(ev.state || "").toLowerCase().includes("fail");
+          return h(
+            "div",
+            { className: isToolErr ? "tool-item is-error" : "tool-item" },
+            h(
+              "div",
+              { className: "tool-head" },
+              h(
+                "div",
+                { className: "tool-title" },
+                ev.step_id ? h("span", { className: "badge badge-neutral mono", text: `#${ev.step_id}` }) : null,
+                h("span", { className: "mono", text: ev.tool_name || ev.kind || "tool" }),
+                ev.mcp_server ? h("span", { className: "badge badge-cyan mono", text: `mcp:${ev.mcp_server}` }) : null
+              ),
+              h(
+                "div",
+                { className: "cell-inline" },
+                ev.state ? h("span", { className: isToolErr ? "badge badge-red" : "badge badge-neutral", text: ev.state }) : null,
+                ev.elapsed_ms !== undefined && ev.elapsed_ms !== null
+                  ? h("span", { className: "sub-text mono num", text: formatMs(ev.elapsed_ms) })
+                  : null
+              )
+            ),
+            ev.detail ? h("pre", { className: "code-block", text: String(ev.detail) }) : null
+          );
+        })
+      );
+    }
+
+    dom.drawerBody.appendChild(
+      h(
+        "div",
+        { className: "detail-block" },
+        h(
+          "div",
+          { className: "detail-block-head" },
+          h("span", { text: "Tools & MCP Trace" }),
+          h(
+            "span",
+            { className: "cell-inline" },
+            h("span", { className: "badge badge-neutral num", text: `${formatInt(detail.tool_call_count || 0)} calls` }),
+            Number(detail.tool_error_count || 0) > 0
+              ? h("span", { className: "badge badge-red num", text: `${formatInt(detail.tool_error_count)} errors` })
+              : null
+          )
+        ),
+        h("div", { className: "detail-block-body" }, toolsBody)
+      )
+    );
+
+    // 6. Thinking / Reasoning (collapsible)
+    const thinkingDisabled = flags.thinking === false;
+    const thinkingBody = thinkingDisabled
+      ? makeMutedNotice("未开启该项记录")
+      : (detail.thinking_text
+          ? h("pre", { className: "code-block", text: detail.thinking_text })
+          : h("div", { className: "sub-text", text: "No thinking / reasoning text recorded." }));
+
+    dom.drawerBody.appendChild(
+      h(
+        "details",
+        { className: "detail-block collapsible", open: Boolean(detail.thinking_text) },
+        h(
+          "summary",
+          { className: "detail-block-head" },
+          h("span", { className: "summary-chevron", text: "Thinking / Reasoning" }),
+          !thinkingDisabled && detail.thinking_text ? makeCopyButton(detail.thinking_text) : null
+        ),
+        h("div", { className: "detail-block-body" }, thinkingBody)
+      )
+    );
+
+    // 7. Raw AstrBot Contexts (collapsible)
+    const rawDisabled = flags.raw_contexts === false;
+    let rawBody;
+    let rawJsonText = "";
+    if (rawDisabled) {
+      rawBody = makeMutedNotice("未开启该项记录");
+    } else if (detail.raw_contexts) {
+      rawJsonText = JSON.stringify(detail.raw_contexts, null, 2);
+      rawBody = h("pre", { className: "code-block", text: rawJsonText });
+    } else {
+      rawBody = h("div", { className: "sub-text", text: "No raw contexts recorded." });
+    }
+
+    dom.drawerBody.appendChild(
+      h(
+        "details",
+        { className: "detail-block collapsible" },
+        h(
+          "summary",
+          { className: "detail-block-head" },
+          h("span", { className: "summary-chevron", text: "Raw AstrBot Contexts" }),
+          rawJsonText ? makeCopyButton(rawJsonText) : null
+        ),
+        h("div", { className: "detail-block-body" }, rawBody)
+      )
+    );
+  }
+
+  // Drawer open/close/step
+  function updateDrawerStepButtons() {
+    if (!state.selectedCallId || state.items.length === 0) {
+      dom.drawerPrev.disabled = true;
+      dom.drawerNext.disabled = true;
+      return;
+    }
+    const idx = state.items.findIndex((it) => it.id === state.selectedCallId);
+    dom.drawerPrev.disabled = idx <= 0;
+    dom.drawerNext.disabled = idx < 0 || idx >= state.items.length - 1;
+  }
+
+  function highlightSelectedRow() {
+    for (const row of dom.callsTbody.querySelectorAll("tr")) {
+      row.classList.toggle("selected", row.dataset.callId === state.selectedCallId);
+    }
+    updateDrawerStepButtons();
+  }
+
+  async function openDetail(callId) {
+    if (!callId) return;
+    state.selectedCallId = callId;
+    highlightSelectedRow();
+    dom.drawerBackdrop.classList.add("open");
+    dom.drawer.classList.add("open");
+
+    if (state.detailAbort) state.detailAbort.abort();
+    const controller = new AbortController();
+    state.detailAbort = controller;
+
+    clearNode(dom.drawerBody);
+    dom.drawerBody.appendChild(h("div", { className: "sub-text", text: "Loading call details..." }));
+
+    try {
+      const resp = await fetch(`/api/calls/${encodeURIComponent(callId)}`, {
+        signal: controller.signal,
+        cache: "no-store",
+      });
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+      const data = await resp.json();
+      if (state.selectedCallId === callId) {
+        renderDetailDrawer(data.item || null);
+      }
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+      clearNode(dom.drawerBody);
+      dom.drawerBody.appendChild(
+        h("div", { className: "muted-notice", text: `Failed to load call detail: ${err.message || err}` })
+      );
+    }
+  }
+
+  function closeDetail() {
+    if (state.detailAbort) state.detailAbort.abort();
+    state.selectedCallId = null;
+    state.selectedDetail = null;
+    dom.drawerBackdrop.classList.remove("open");
+    dom.drawer.classList.remove("open");
+    highlightSelectedRow();
+  }
+
+  function stepDetail(delta) {
+    if (!state.selectedCallId || state.items.length === 0) return;
+    const idx = state.items.findIndex((it) => it.id === state.selectedCallId);
+    if (idx < 0) return;
+    const nextIdx = idx + delta;
+    if (nextIdx >= 0 && nextIdx < state.items.length) {
+      openDetail(state.items[nextIdx].id);
+    }
+  }
+
+  // Data fetching
+  function buildCallsQuery() {
+    const params = new URLSearchParams();
+    params.set("limit", String(PAGE_LIMIT));
+    params.set("offset", String(state.offset));
+    if (state.filters.q) params.set("q", state.filters.q);
+    if (state.filters.status) params.set("status", state.filters.status);
+    if (state.filters.model) params.set("model", state.filters.model);
+    if (state.filters.provider_id) params.set("provider_id", state.filters.provider_id);
+    if (state.filters.warm_hit) params.set("warm_hit", state.filters.warm_hit);
+    return params.toString();
+  }
+
+  async function refreshAll({ manual = false } = {}) {
+    if (manual) {
+      dom.refreshBtn.classList.add("spinning");
+    }
+    if (state.statusAbort) state.statusAbort.abort();
+    if (state.callsAbort) state.callsAbort.abort();
+    const sCtrl = new AbortController();
+    const cCtrl = new AbortController();
+    state.statusAbort = sCtrl;
+    state.callsAbort = cCtrl;
+
+    try {
+      const [statusResp, callsResp] = await Promise.all([
+        fetch(`/api/status?window=${encodeURIComponent(state.window)}`, {
+          signal: sCtrl.signal,
+          cache: "no-store",
+        }),
+        fetch(`/api/calls?${buildCallsQuery()}`, {
+          signal: cCtrl.signal,
+          cache: "no-store",
+        }),
+      ]);
+
+      if (!statusResp.ok || !callsResp.ok) {
+        throw new Error(`HTTP ${!statusResp.ok ? statusResp.status : callsResp.status}`);
+      }
+
+      const [statusData, callsData] = await Promise.all([
+        statusResp.json(),
+        callsResp.json(),
+      ]);
+
+      renderSummary(statusData.summary);
+      renderProviders(statusData.providers);
+      renderCallsTable(callsData);
+
+      state.lastUpdatedAt = new Date();
+      const timeStr = state.lastUpdatedAt.toTimeString().slice(0, 8);
+      dom.serverInfo.textContent = `Started ${statusData.started_at || "—"} · Updated ${timeStr}`;
+
+      if (document.hidden || state.refreshMs === 0) {
+        setLiveState("paused", state.refreshMs === 0 ? "Manual" : "Paused");
+      } else {
+        setLiveState("live", "Live");
+      }
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+      setLiveState("error", "Offline");
+      dom.serverInfo.textContent = `Connection error: ${err.message || err}`;
+    } finally {
+      if (manual) {
+        dom.refreshBtn.classList.remove("spinning");
+      }
+    }
+  }
+
+  function resetPollingTimer() {
+    if (state.timerId !== null) {
+      clearInterval(state.timerId);
+      state.timerId = null;
+    }
+    if (document.hidden || state.refreshMs <= 0) {
+      setLiveState("paused", document.hidden ? "Paused" : "Manual");
+      return;
+    }
+    setLiveState("live", "Live");
+    state.timerId = setInterval(() => {
+      if (!document.hidden) {
+        refreshAll();
+      }
+    }, state.refreshMs);
+  }
+
+  // Event wiring
+  for (const btn of dom.windowBtns) {
+    btn.addEventListener("click", () => {
+      const win = btn.dataset.window || "24h";
+      if (win === state.window) return;
+      state.window = win;
+      for (const b of dom.windowBtns) {
+        b.classList.toggle("active", b === btn);
+      }
+      refreshAll();
+    });
+  }
+
+  dom.refreshSelect.addEventListener("change", () => {
+    state.refreshMs = Number(dom.refreshSelect.value || 0);
+    resetPollingTimer();
+  });
+
+  dom.refreshBtn.addEventListener("click", () => {
+    refreshAll({ manual: true });
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    resetPollingTimer();
+    if (!document.hidden && state.refreshMs > 0) {
+      refreshAll();
+    }
+  });
+
+  dom.filterQ.addEventListener("input", () => {
+    const val = dom.filterQ.value.trim();
+    dom.filterQClear.classList.toggle("visible", dom.filterQ.value.length > 0);
+    if (state.searchDebounceId !== null) clearTimeout(state.searchDebounceId);
+    state.searchDebounceId = setTimeout(() => {
+      state.filters.q = val;
+      state.offset = 0;
+      refreshAll();
+    }, 250);
+  });
+
+  dom.filterQClear.addEventListener("click", () => {
+    dom.filterQ.value = "";
+    dom.filterQClear.classList.remove("visible");
+    state.filters.q = "";
+    state.offset = 0;
+    refreshAll();
+  });
+
+  dom.filterStatus.addEventListener("change", () => {
+    state.filters.status = dom.filterStatus.value;
+    state.offset = 0;
+    refreshAll();
+  });
+
+  dom.filterModel.addEventListener("change", () => {
+    state.filters.model = dom.filterModel.value;
+    state.offset = 0;
+    refreshAll();
+  });
+
+  dom.filterProvider.addEventListener("change", () => {
+    state.filters.provider_id = dom.filterProvider.value;
+    state.offset = 0;
+    refreshAll();
+  });
+
+  dom.filterWarm.addEventListener("change", () => {
+    state.filters.warm_hit = dom.filterWarm.value;
+    state.offset = 0;
+    refreshAll();
+  });
+
+  dom.filterReset.addEventListener("click", () => {
+    dom.filterQ.value = "";
+    dom.filterQClear.classList.remove("visible");
+    dom.filterStatus.value = "";
+    dom.filterModel.value = "";
+    dom.filterProvider.value = "";
+    dom.filterWarm.value = "";
+    state.filters = { q: "", status: "", model: "", provider_id: "", warm_hit: "" };
+    state.offset = 0;
+    refreshAll();
+  });
+
+  dom.prevPage.addEventListener("click", () => {
+    if (state.offset <= 0) return;
+    state.offset = Math.max(0, state.offset - PAGE_LIMIT);
+    refreshAll();
+  });
+
+  dom.nextPage.addEventListener("click", () => {
+    if (state.offset + state.items.length >= state.total) return;
+    state.offset += PAGE_LIMIT;
+    refreshAll();
+  });
+
+  dom.drawerBackdrop.addEventListener("click", closeDetail);
+  dom.drawerClose.addEventListener("click", closeDetail);
+  dom.drawerPrev.addEventListener("click", () => stepDetail(-1));
+  dom.drawerNext.addEventListener("click", () => stepDetail(1));
+
+  document.addEventListener("keydown", (ev) => {
+    if (!dom.drawer.classList.contains("open")) return;
+    const tag = (ev.target && ev.target.tagName) ? ev.target.tagName.toUpperCase() : "";
+    if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      closeDetail();
+    } else if (ev.key === "ArrowUp") {
+      ev.preventDefault();
+      stepDetail(-1);
+    } else if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      stepDetail(1);
+    }
+  });
+
+  // Expose escapeHtml for defensive verification if needed
+  window.__agyEscapeHtml = escapeHtml;
+
+  // Boot
+  refreshAll();
+  resetPollingTimer();
+})();
+</script>
+</body>
+</html>
