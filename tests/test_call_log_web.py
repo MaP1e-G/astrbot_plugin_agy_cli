@@ -1,6 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import re
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -652,3 +657,387 @@ async def test_content_security_policy_headers(running_web_server) -> None:
         async with session.post(f"{server.url}api/calls") as resp:
             assert resp.status == 405
             assert resp.headers.get("Content-Security-Policy") == _API_CSP
+
+
+def _extract_ui_scripts() -> list[str]:
+    html = _UI_HTML_PATH.read_text(encoding="utf-8")
+    return re.findall(r"<script>(.*?)</script>", html, flags=re.S)
+
+
+def test_ui_inline_scripts_syntax_and_dom_ids(tmp_path: Path) -> None:
+    html = _UI_HTML_PATH.read_text(encoding="utf-8")
+    scripts = _extract_ui_scripts()
+    assert len(scripts) == 2
+
+    ids_in_html = set(re.findall(r'id="([^"]+)"', html))
+    ids_in_js = set(re.findall(r'getElementById\("([^"]+)"\)', scripts[1]))
+    assert ids_in_js
+    assert not (ids_in_js - ids_in_html)
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node executable not available")
+
+    for idx, script in enumerate(scripts):
+        js_path = tmp_path / f"ui_script_{idx}.js"
+        js_path.write_text(script, encoding="utf-8")
+        proc = subprocess.run([node, "--check", str(js_path)], capture_output=True, text=True)
+        assert proc.returncode == 0, proc.stderr
+
+
+def test_ui_auto_refresh_skips_slow_inflight_and_user_refresh_wins() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node executable not available")
+
+    scripts = _extract_ui_scripts()
+    main_script = scripts[1]
+    html = _UI_HTML_PATH.read_text(encoding="utf-8")
+    dom_ids = sorted(set(re.findall(r'getElementById\("([^"]+)"\)', main_script)))
+    assert dom_ids
+    assert "refresh-btn" in dom_ids
+    assert "filter-status" in dom_ids
+    assert "m-total-calls" in dom_ids
+    assert "calls-tbody" in dom_ids
+    assert "data-window" in html
+
+    harness = r"""
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+
+const mainScript = process.env.UI_MAIN_SCRIPT;
+const domIds = JSON.parse(process.env.UI_DOM_IDS);
+
+class FakeNode {
+  constructor(tag) {
+    this.tagName = String(tag || "div").toUpperCase();
+    this.children = [];
+    this.attributes = {};
+    this.dataset = {};
+    this.listeners = {};
+    this.value = "";
+    this.hidden = false;
+    this.disabled = false;
+    this.options = [];
+    this._textContent = "";
+    this._classes = new Set();
+    const self = this;
+    this.classList = {
+      add(...cls) { for (const c of cls) if (c) self._classes.add(c); },
+      remove(...cls) { for (const c of cls) self._classes.delete(c); },
+      contains(c) { return self._classes.has(c); },
+      toggle(c, force) {
+        if (force === undefined) {
+          if (self._classes.has(c)) { self._classes.delete(c); return false; }
+          self._classes.add(c); return true;
+        }
+        if (force) self._classes.add(c); else self._classes.delete(c);
+        return Boolean(force);
+      },
+    };
+  }
+  get className() { return Array.from(this._classes).join(" "); }
+  set className(val) {
+    this._classes = new Set(String(val || "").split(/\s+/).filter(Boolean));
+  }
+  get firstChild() { return this.children[0] || null; }
+  get textContent() { return this._textContent; }
+  set textContent(v) { this._textContent = String(v ?? ""); }
+  appendChild(child) {
+    this.children.push(child);
+    if (this.tagName === "SELECT" && child.tagName === "OPTION") {
+      this.options.push(child);
+    }
+    return child;
+  }
+  removeChild(child) {
+    const idx = this.children.indexOf(child);
+    if (idx >= 0) this.children.splice(idx, 1);
+    if (this.tagName === "SELECT") {
+      const oIdx = this.options.indexOf(child);
+      if (oIdx >= 0) this.options.splice(oIdx, 1);
+    }
+    return child;
+  }
+  setAttribute(k, v) {
+    this.attributes[k] = String(v);
+    if (k === "value") this.value = String(v);
+  }
+  getAttribute(k) {
+    return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null;
+  }
+  addEventListener(type, fn) {
+    (this.listeners[type] ||= []).push(fn);
+  }
+  dispatch(type, ev = {}) {
+    for (const fn of this.listeners[type] || []) {
+      fn({ target: this, preventDefault() {}, stopPropagation() {}, ...ev });
+    }
+  }
+}
+
+const elements = new Map();
+for (const id of domIds) {
+  elements.set(id, new FakeNode(id.startsWith("filter-") ? "select" : "div"));
+}
+elements.get("refresh-select").value = "3000";
+
+const windowBtns = ["1h", "24h", "7d"].map((win, idx) => {
+  const btn = new FakeNode("button");
+  btn.dataset.window = win;
+  if (idx === 1) btn.classList.add("active");
+  return btn;
+});
+
+const docListeners = {};
+const fakeDocument = {
+  hidden: false,
+  documentElement: new FakeNode("html"),
+  body: new FakeNode("body"),
+  getElementById(id) { return elements.get(id) || null; },
+  querySelectorAll(sel) { return sel === "[data-window]" ? windowBtns : []; },
+  createElement(tag) { return new FakeNode(tag); },
+  createElementNS(_ns, tag) { return new FakeNode(tag); },
+  createTextNode(txt) {
+    const n = new FakeNode("#text");
+    n.textContent = txt;
+    return n;
+  },
+  addEventListener(type, fn) { (docListeners[type] ||= []).push(fn); },
+  dispatch(type, ev = {}) {
+    for (const fn of docListeners[type] || []) fn(ev);
+  },
+};
+
+let nextTimerId = 1;
+const intervals = new Map();
+const timeouts = new Map();
+
+function fakeSetInterval(fn, ms) {
+  const id = nextTimerId++;
+  intervals.set(id, { fn, ms });
+  return id;
+}
+function fakeClearInterval(id) { intervals.delete(id); }
+function fakeSetTimeout(fn, ms) {
+  const id = nextTimerId++;
+  timeouts.set(id, { fn, ms });
+  return id;
+}
+function fakeClearTimeout(id) { timeouts.delete(id); }
+
+const fetchLog = [];
+
+function fakeFetch(url, opts = {}) {
+  const signal = opts.signal;
+  const entry = { url, signal, aborted: false, settled: false };
+  fetchLog.push(entry);
+  if (signal) {
+    signal.addEventListener("abort", () => {
+      entry.aborted = true;
+    });
+  }
+  return new Promise((resolve, reject) => {
+    entry.resolveJson = (data) => {
+      if (entry.settled) return;
+      entry.settled = true;
+      resolve({
+        ok: true,
+        status: 200,
+        async json() { return data; },
+      });
+    };
+    entry.rejectWith = (err) => {
+      if (entry.settled) return;
+      entry.settled = true;
+      reject(err);
+    };
+    if (signal) {
+      signal.addEventListener("abort", () => {
+        const err = new Error("Aborted");
+        err.name = "AbortError";
+        entry.rejectWith(err);
+      });
+    }
+  });
+}
+
+function makeStatusPayload(totalCalls) {
+  return {
+    started_at: "2026-12-07T00:00:00Z",
+    summary: { total_calls: totalCalls, all_time_calls: totalCalls, success_count: totalCalls },
+    providers: [],
+  };
+}
+
+function makeCallsPayload(id) {
+  return {
+    items: [{
+      id,
+      created_at_iso: "2026-12-07T06:00:00Z",
+      status: "success",
+      provider_id: "agy_cli",
+      model: "gemini-2.5-pro",
+      warm_hit: true,
+      latency_ms: 100,
+      total_tokens: 50,
+      prompt_preview: id,
+    }],
+    total: 1,
+    limit: 50,
+    offset: 0,
+    filters: { models: ["gemini-2.5-pro"], providers: ["agy_cli"] },
+  };
+}
+
+const flushMicrotasks = async () => {
+  for (let i = 0; i < 8; i++) await Promise.resolve();
+};
+
+(async () => {
+  const context = {
+    document: fakeDocument,
+    Node: FakeNode,
+    localStorage: { getItem() { return "dark"; }, setItem() {} },
+    navigator: {},
+    fetch: fakeFetch,
+    AbortController,
+    URLSearchParams,
+    setInterval: fakeSetInterval,
+    clearInterval: fakeClearInterval,
+    setTimeout: fakeSetTimeout,
+    clearTimeout: fakeClearTimeout,
+    Date,
+    Math,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Set,
+    Map,
+    Promise,
+    Error,
+    encodeURIComponent,
+    console,
+  };
+  vm.createContext(context);
+  vm.runInContext(mainScript, context);
+
+  // 1. Boot started initial fetch batch (status + calls = 2 requests)
+  assert.equal(fetchLog.length, 2, "boot starts 2 fetches");
+  assert.equal(intervals.size, 1, "polling interval registered");
+  const pollTimer = Array.from(intervals.values())[0];
+  assert.equal(pollTimer.ms, 3000);
+
+  // Simulate 3s auto-refresh tick + visibilitychange while 4s initial query is still in flight
+  pollTimer.fn();
+  fakeDocument.dispatch("visibilitychange");
+  assert.equal(fetchLog.length, 2, "auto-refresh ticks must skip while refresh is in flight");
+  assert.equal(fetchLog[0].aborted, false, "slow status query must not be aborted");
+  assert.equal(fetchLog[1].aborted, false, "slow calls query must not be aborted");
+
+  // Resolve slow 4s query
+  fetchLog[0].resolveJson(makeStatusPayload(11));
+  fetchLog[1].resolveJson(makeCallsPayload("call-slow"));
+  await flushMicrotasks();
+  assert.equal(elements.get("m-total-calls").textContent, "11");
+  assert.equal(elements.get("calls-tbody").children.length, 1);
+
+  // Next 6s auto-refresh tick now runs since refreshInFlight cleared
+  const activePoll = Array.from(intervals.values())[0];
+  activePoll.fn();
+  assert.equal(fetchLog.length, 4, "next auto-refresh tick runs after slow query finishes");
+
+  // 2. While batch 2 (auto) is in flight, user clicks manual refresh -> aborts batch 2
+  const refreshBtn = elements.get("refresh-btn");
+  refreshBtn.dispatch("click");
+  assert.equal(fetchLog[2].aborted, true, "manual refresh aborts prior status fetch");
+  assert.equal(fetchLog[3].aborted, true, "manual refresh aborts prior calls fetch");
+  assert.equal(fetchLog.length, 6);
+  assert.equal(refreshBtn.classList.contains("spinning"), true);
+
+  // Let aborted batch 2 finish settling first; spinning & refreshInFlight must remain active
+  await flushMicrotasks();
+  assert.equal(refreshBtn.classList.contains("spinning"), true);
+  activePoll.fn();
+  assert.equal(fetchLog.length, 6, "auto-refresh skipped while manual refresh is still in flight");
+
+  // Resolve manual refresh batch 3
+  fetchLog[4].resolveJson(makeStatusPayload(22));
+  fetchLog[5].resolveJson(makeCallsPayload("call-manual"));
+  await flushMicrotasks();
+  assert.equal(refreshBtn.classList.contains("spinning"), false);
+  assert.equal(elements.get("m-total-calls").textContent, "22");
+
+  // 3. User clicks manual refresh, then quickly changes filter before it finishes:
+  //    filter refresh aborts manual refresh, and spinning still clears when filter finishes.
+  refreshBtn.dispatch("click");
+  assert.equal(fetchLog.length, 8);
+  assert.equal(refreshBtn.classList.contains("spinning"), true);
+
+  const filterStatus = elements.get("filter-status");
+  filterStatus.value = "error";
+  filterStatus.dispatch("change");
+  assert.equal(fetchLog[6].aborted, true, "filter change aborts prior manual status fetch");
+  assert.equal(fetchLog[7].aborted, true, "filter change aborts prior manual calls fetch");
+  assert.equal(fetchLog.length, 10);
+  await flushMicrotasks();
+  assert.equal(
+    refreshBtn.classList.contains("spinning"),
+    true,
+    "spinning stays on until latest filter refresh completes"
+  );
+
+  // Resolve filter refresh
+  fetchLog[8].resolveJson(makeStatusPayload(33));
+  fetchLog[9].resolveJson(makeCallsPayload("call-filtered"));
+  await flushMicrotasks();
+  assert.equal(
+    refreshBtn.classList.contains("spinning"),
+    false,
+    "spinning cleared when latest refresh finishes"
+  );
+  assert.equal(elements.get("m-total-calls").textContent, "33");
+
+  // 4. Out-of-order protection when an older response resolved fetch before abort:
+  //    stale batch must neither overwrite newer UI state nor clear spinning.
+  activePoll.fn();
+  assert.equal(fetchLog.length, 12);
+  filterStatus.value = "success";
+  filterStatus.dispatch("change");
+  assert.equal(fetchLog.length, 14);
+  const f1Status = fetchLog[12];
+  const f1Calls = fetchLog[13];
+  f1Status.resolveJson(makeStatusPayload(44));
+  f1Calls.resolveJson(makeCallsPayload("call-f1-stale"));
+  // Before microtasks drain .json(), user immediately triggers manual refresh
+  refreshBtn.dispatch("click");
+  assert.equal(fetchLog.length, 16);
+  await flushMicrotasks();
+  // Stale f1 must NOT overwrite 33 -> 44 and must NOT clear spinning on refreshBtn
+  assert.equal(elements.get("m-total-calls").textContent, "33");
+  assert.equal(refreshBtn.classList.contains("spinning"), true);
+
+  fetchLog[14].resolveJson(makeStatusPayload(55));
+  fetchLog[15].resolveJson(makeCallsPayload("call-final"));
+  await flushMicrotasks();
+  assert.equal(elements.get("m-total-calls").textContent, "55");
+  assert.equal(refreshBtn.classList.contains("spinning"), false);
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+
+    proc = subprocess.run(
+        [node, "-e", harness],
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "UI_MAIN_SCRIPT": main_script,
+            "UI_DOM_IDS": json.dumps(dom_ids),
+        },
+    )
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"

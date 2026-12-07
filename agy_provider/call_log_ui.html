@@ -1179,6 +1179,8 @@
     statusAbort: null,
     callsAbort: null,
     detailAbort: null,
+    refreshInFlight: false,
+    refreshSeq: 0,
     searchDebounceId: null,
     lastUpdatedAt: null,
   };
@@ -2175,7 +2177,12 @@
     return params.toString();
   }
 
-  async function refreshAll({ manual = false, clampDepth = 0 } = {}) {
+  async function refreshAll({ manual = false, auto = false, clampDepth = 0 } = {}) {
+    if (auto && state.refreshInFlight) {
+      return;
+    }
+    const reqSeq = ++state.refreshSeq;
+    state.refreshInFlight = true;
     if (manual) {
       dom.refreshBtn.classList.add("spinning");
     }
@@ -2198,6 +2205,8 @@
         }),
       ]);
 
+      if (reqSeq !== state.refreshSeq) return;
+
       if (!statusResp.ok || !callsResp.ok) {
         throw new Error(`HTTP ${!statusResp.ok ? statusResp.status : callsResp.status}`);
       }
@@ -2207,9 +2216,13 @@
         callsResp.json(),
       ]);
 
+      if (reqSeq !== state.refreshSeq) return;
+
       renderSummary(statusData.summary);
       renderProviders(statusData.providers);
       renderCallsTable(callsData, clampDepth);
+
+      if (reqSeq !== state.refreshSeq) return;
 
       state.lastUpdatedAt = new Date();
       const timeStr = state.lastUpdatedAt.toTimeString().slice(0, 8);
@@ -2221,11 +2234,14 @@
         setLiveState("live", "Live");
       }
     } catch (err) {
-      if (err && err.name === "AbortError") return;
+      if ((err && err.name === "AbortError") || reqSeq !== state.refreshSeq) return;
       setLiveState("error", "Offline");
       dom.serverInfo.textContent = `Connection error: ${err.message || err}`;
     } finally {
-      if (manual) {
+      if (reqSeq === state.refreshSeq) {
+        state.refreshInFlight = false;
+        state.statusAbort = null;
+        state.callsAbort = null;
         dom.refreshBtn.classList.remove("spinning");
       }
     }
@@ -2243,7 +2259,7 @@
     setLiveState("live", "Live");
     state.timerId = setInterval(() => {
       if (!document.hidden) {
-        refreshAll();
+        refreshAll({ auto: true });
       }
     }, state.refreshMs);
   }
@@ -2273,7 +2289,7 @@
   document.addEventListener("visibilitychange", () => {
     resetPollingTimer();
     if (!document.hidden && state.refreshMs > 0) {
-      refreshAll();
+      refreshAll({ auto: true });
     }
   });
 
