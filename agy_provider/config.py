@@ -52,14 +52,20 @@ def _coerce_effort(value: object) -> str:
     return norm if norm in EFFORT_LEVELS else ""
 
 
-def _coerce_int(value: object, default: int, *, minimum: int = 0) -> int:
+def _coerce_int(
+    value: object, default: int, *, minimum: int = 0, maximum: int | None = None
+) -> int:
     if isinstance(value, bool):
         return default
     try:
         parsed = int(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return default
-    return parsed if parsed >= minimum else default
+    if parsed < minimum:
+        return default
+    if maximum is not None and parsed > maximum:
+        return default
+    return parsed
 
 
 def _coerce_bool(value: object, default: bool) -> bool:
@@ -154,6 +160,15 @@ class PluginRuntimeConfig:
     media_cache_max_bytes_mb: int = 300
     empty_reply_retry: bool = True
     send_pre_tool_progress: bool = True
+    call_log_enabled: bool = False
+    call_log_port: int = 18765
+    call_log_record_prompt: bool = True
+    call_log_record_response: bool = True
+    call_log_record_tools: bool = True
+    call_log_record_thinking: bool = True
+    call_log_record_raw_contexts: bool = False
+    call_log_max_records: int = 2000
+    call_log_retention_days: int = 14
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any] | None) -> PluginRuntimeConfig:
@@ -187,6 +202,17 @@ class PluginRuntimeConfig:
             ),
             empty_reply_retry=_coerce_bool(raw.get("empty_reply_retry"), True),
             send_pre_tool_progress=_coerce_bool(raw.get("send_pre_tool_progress"), True),
+            call_log_enabled=_coerce_bool(raw.get("call_log_enabled"), False),
+            call_log_port=_coerce_int(raw.get("call_log_port"), 18765, minimum=1024, maximum=65535),
+            call_log_record_prompt=_coerce_bool(raw.get("call_log_record_prompt"), True),
+            call_log_record_response=_coerce_bool(raw.get("call_log_record_response"), True),
+            call_log_record_tools=_coerce_bool(raw.get("call_log_record_tools"), True),
+            call_log_record_thinking=_coerce_bool(raw.get("call_log_record_thinking"), True),
+            call_log_record_raw_contexts=_coerce_bool(
+                raw.get("call_log_record_raw_contexts"), False
+            ),
+            call_log_max_records=_coerce_int(raw.get("call_log_max_records"), 2000, minimum=50),
+            call_log_retention_days=_coerce_int(raw.get("call_log_retention_days"), 14, minimum=0),
         )
 
 

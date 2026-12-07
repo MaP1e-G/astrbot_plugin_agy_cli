@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import inspect
 import json
 from pathlib import Path
 
@@ -48,7 +49,7 @@ def test_plugin_runtime_config_matches_schema_defaults() -> None:
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
 
     cfg = PluginRuntimeConfig.from_mapping(None)
-    assert len(schema) == 18
+    assert len(schema) == 27
     for key, spec in schema.items():
         actual = getattr(cfg, key)
         if isinstance(spec["default"], list):
@@ -390,3 +391,100 @@ def test_resolve_effective_provider_options_per_model_enabled_mcp_servers_overri
         )
         assert fallback.enabled_mcp_servers == ("memewiki", "google_lens")
         assert fallback.mcp_servers_overridden is False
+
+
+def test_call_log_runtime_config_defaults_and_validation() -> None:
+    defaults = PluginRuntimeConfig.from_mapping(None)
+    assert defaults.call_log_enabled is False
+    assert defaults.call_log_port == 18765
+    assert defaults.call_log_record_prompt is True
+    assert defaults.call_log_record_response is True
+    assert defaults.call_log_record_tools is True
+    assert defaults.call_log_record_thinking is True
+    assert defaults.call_log_record_raw_contexts is False
+    assert defaults.call_log_max_records == 2000
+    assert defaults.call_log_retention_days == 14
+
+    valid = PluginRuntimeConfig.from_mapping(
+        {
+            "call_log_enabled": "true",
+            "call_log_port": "1024",
+            "call_log_record_prompt": "0",
+            "call_log_record_response": "false",
+            "call_log_record_tools": "no",
+            "call_log_record_thinking": "off",
+            "call_log_record_raw_contexts": "yes",
+            "call_log_max_records": "50",
+            "call_log_retention_days": "0",
+        }
+    )
+    assert valid.call_log_enabled is True
+    assert valid.call_log_port == 1024
+    assert valid.call_log_record_prompt is False
+    assert valid.call_log_record_response is False
+    assert valid.call_log_record_tools is False
+    assert valid.call_log_record_thinking is False
+    assert valid.call_log_record_raw_contexts is True
+    assert valid.call_log_max_records == 50
+    assert valid.call_log_retention_days == 0
+
+    upper_port = PluginRuntimeConfig.from_mapping({"call_log_port": 65535})
+    assert upper_port.call_log_port == 65535
+
+    for bad_port in (0, -1, 80, 1023, 65536, 99999, "abc", True, False):
+        cfg = PluginRuntimeConfig.from_mapping({"call_log_port": bad_port})
+        assert cfg.call_log_port == 18765
+
+    for bad_max in (-1, 0, 49, "bad", True, False):
+        cfg = PluginRuntimeConfig.from_mapping({"call_log_max_records": bad_max})
+        assert cfg.call_log_max_records == 2000
+
+    for bad_days in (-1, -100, "bad", True, False):
+        cfg = PluginRuntimeConfig.from_mapping({"call_log_retention_days": bad_days})
+        assert cfg.call_log_retention_days == 14
+
+
+def test_compute_config_sig_excludes_all_call_log_fields() -> None:
+    sig_params = inspect.signature(compute_config_sig).parameters
+    assert not any(name.startswith("call_log_") for name in sig_params)
+
+    rt_a = PluginRuntimeConfig.from_mapping({"call_log_enabled": False, "call_log_port": 18765})
+    rt_b = PluginRuntimeConfig.from_mapping(
+        {
+            "call_log_enabled": True,
+            "call_log_port": 28765,
+            "call_log_record_prompt": False,
+            "call_log_record_response": False,
+            "call_log_record_tools": False,
+            "call_log_record_thinking": False,
+            "call_log_record_raw_contexts": True,
+            "call_log_max_records": 500,
+            "call_log_retention_days": 7,
+        }
+    )
+    opts_a = resolve_effective_provider_options({}, rt_a)
+    opts_b = resolve_effective_provider_options({}, rt_b)
+
+    sig_a = compute_config_sig(
+        effective_model="gemini-4-neon",
+        cli_model="gemini-4-neon",
+        cli_effort=opts_a.effort,
+        proxy=opts_a.proxy,
+        agent=opts_a.agent,
+        sandbox=rt_a.sandbox,
+        disable_slash_commands=rt_a.disable_slash_commands,
+        settings_hash="s1",
+        mcp_sources_hash="m1",
+    )
+    sig_b = compute_config_sig(
+        effective_model="gemini-4-neon",
+        cli_model="gemini-4-neon",
+        cli_effort=opts_b.effort,
+        proxy=opts_b.proxy,
+        agent=opts_b.agent,
+        sandbox=rt_b.sandbox,
+        disable_slash_commands=rt_b.disable_slash_commands,
+        settings_hash="s1",
+        mcp_sources_hash="m1",
+    )
+    assert sig_a == sig_b

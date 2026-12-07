@@ -125,5 +125,59 @@
     "type": "bool",
     "hint": "开启后（仅在关闭 AstrBot 流式输出且未开启回复内容审核时生效），当 agy 在调用搜索/读图/MCP 等内部工具前先输出过渡句（如“我先查查看”）时，立即先发给用户，工具完成后再将最终答复作为第二条消息发出（单轮最多先发 2 次，自动去重避免重复文本）。",
     "default": true
+  },
+  "call_log_enabled": {
+    "description": "启用本地调用日志与观测页",
+    "type": "bool",
+    "hint": "总开关：开启后落盘记录每次 agy CLI 调用详情并启动本机只读 Web 观测服务；关闭时不创建数据库文件、不监听任何端口。",
+    "default": false
+  },
+  "call_log_port": {
+    "description": "调用日志观测页监听端口",
+    "type": "int",
+    "hint": "本机只读 Web 观测服务监听端口（合法范围 1024~65535，非法值自动回退 18765）；绑定地址硬编码为 127.0.0.1，绝不对外开放。",
+    "default": 18765
+  },
+  "call_log_record_prompt": {
+    "description": "记录完整发送 Prompt",
+    "type": "bool",
+    "hint": "开启后记录实际发送给 agy stdin 的完整 Prompt 原文及其摘要预览；关闭时不落盘 Prompt 原文，仅保留字数统计。",
+    "default": true
+  },
+  "call_log_record_response": {
+    "description": "记录模型回复与过渡句",
+    "type": "bool",
+    "hint": "开启后记录模型最终回复正文、工具前过渡句及其摘要预览；关闭时不落盘回复正文，仅保留字数统计。",
+    "default": true
+  },
+  "call_log_record_tools": {
+    "description": "记录工具/MCP 调用与 stderr",
+    "type": "bool",
+    "hint": "开启后记录内部工具/MCP 调用轨迹与本轮 stderr 日志行；关闭时不落盘轨迹详情，但仍保留工具调用次数与错误计数。",
+    "default": true
+  },
+  "call_log_record_thinking": {
+    "description": "记录模型思考过程（thinking）",
+    "type": "bool",
+    "hint": "开启后记录模型输出流中的 thinking/reasoning 文本；关闭时不落盘思考内容。",
+    "default": true
+  },
+  "call_log_record_raw_contexts": {
+    "description": "记录原始 AstrBot 上下文快照",
+    "type": "bool",
+    "hint": "开启后额外记录传入的规范化 system_prompt 与完整 messages 快照（图片仅存摘要）；默认关闭以节省磁盘空间。",
+    "default": false
+  },
+  "call_log_max_records": {
+    "description": "调用日志最大保留条数",
+    "type": "int",
+    "hint": "SQLite 日志库最多保留的调用记录条数（最小 50，非法值自动回退 2000），超出后按最新优先自动清理最旧记录。",
+    "default": 2000
+  },
+  "call_log_retention_days": {
+    "description": "调用日志最大保留天数",
+    "type": "int",
+    "hint": "按天数自动清理过期调用日志（最小 0，非法值自动回退 14；设为 0 表示不按天数过期，仅按最大条数清理）。",
+    "default": 14
   }
 }
