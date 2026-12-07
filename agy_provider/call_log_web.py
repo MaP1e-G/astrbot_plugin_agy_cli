@@ -22,6 +22,15 @@ DEFAULT_PORT = 18765
 ALLOWED_METHODS = frozenset({"GET", "HEAD"})
 ALLOWED_WINDOWS = frozenset({"24h", "7d", "all"})
 _DEFAULT_UI_PATH = Path(__file__).resolve().with_name("call_log_ui.html")
+_HTML_CSP = (
+    "default-src 'none'; "
+    "script-src 'unsafe-inline'; "
+    "style-src 'unsafe-inline'; "
+    "connect-src 'self'; "
+    "base-uri 'none'; "
+    "frame-ancestors 'none'"
+)
+_API_CSP = "default-src 'none'"
 
 
 def _strip_or_none(value: str | None) -> str | None:
@@ -208,6 +217,10 @@ class CallLogWebServer:
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Frame-Options"] = "DENY"
+        content_type = (response.content_type or "").split(";", 1)[0].strip().lower()
+        response.headers["Content-Security-Policy"] = (
+            _HTML_CSP if content_type == "text/html" else _API_CSP
+        )
         response.headers.pop("Access-Control-Allow-Origin", None)
         return response
 

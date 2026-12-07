@@ -295,11 +295,24 @@ def _default_providers() -> list[dict[str, Any]]:
     ]
 
 
-def _assert_security_headers(resp: aiohttp.ClientResponse) -> None:
+_HTML_CSP = (
+    "default-src 'none'; "
+    "script-src 'unsafe-inline'; "
+    "style-src 'unsafe-inline'; "
+    "connect-src 'self'; "
+    "base-uri 'none'; "
+    "frame-ancestors 'none'"
+)
+_API_CSP = "default-src 'none'"
+
+
+def _assert_security_headers(resp: aiohttp.ClientResponse, *, is_html: bool = False) -> None:
     assert resp.headers.get("X-Content-Type-Options") == "nosniff"
     assert resp.headers.get("Referrer-Policy") == "no-referrer"
     assert resp.headers.get("Cache-Control") == "no-store"
     assert resp.headers.get("X-Frame-Options") == "DENY"
+    expected_csp = _HTML_CSP if is_html else _API_CSP
+    assert resp.headers.get("Content-Security-Policy") == expected_csp
     assert "Access-Control-Allow-Origin" not in resp.headers
 
 
@@ -333,7 +346,7 @@ async def test_index_serves_self_contained_html_and_headers(running_web_server) 
             assert resp.status == 200
             assert resp.content_type == "text/html"
             assert resp.charset == "utf-8"
-            _assert_security_headers(resp)
+            _assert_security_headers(resp, is_html=True)
             body = await resp.text()
             assert "AGY Call Logs" in body
             assert "https://" not in body
@@ -344,7 +357,7 @@ async def test_index_serves_self_contained_html_and_headers(running_web_server) 
 
         async with session.head(server.url) as head_resp:
             assert head_resp.status == 200
-            _assert_security_headers(head_resp)
+            _assert_security_headers(head_resp, is_html=True)
             assert await head_resp.read() == b""
 
 
@@ -613,3 +626,29 @@ async def test_missing_ui_file_and_unknown_route_return_404(tmp_path: Path) -> N
                 assert await resp.json() == {"error": "not_found"}
     finally:
         await server.stop()
+
+
+async def test_content_security_policy_headers(running_web_server) -> None:
+    server, _store = running_web_server
+
+    async with aiohttp.ClientSession() as session:
+        async with session.get(server.url) as resp:
+            assert resp.status == 200
+            assert resp.headers.get("Content-Security-Policy") == _HTML_CSP
+
+        for path in ("api/health", "api/status", "api/calls", "api/calls/call-002"):
+            async with session.get(f"{server.url}{path}") as resp:
+                assert resp.status == 200
+                assert resp.headers.get("Content-Security-Policy") == _API_CSP
+
+        async with session.get(f"{server.url}api/health", headers={"Host": "evil.com"}) as resp:
+            assert resp.status == 403
+            assert resp.headers.get("Content-Security-Policy") == _API_CSP
+
+        async with session.get(f"{server.url}api/calls/missing-id") as resp:
+            assert resp.status == 404
+            assert resp.headers.get("Content-Security-Policy") == _API_CSP
+
+        async with session.post(f"{server.url}api/calls") as resp:
+            assert resp.status == 405
+            assert resp.headers.get("Content-Security-Policy") == _API_CSP

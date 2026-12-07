@@ -1176,7 +1176,6 @@
     selectedDetail: null,
     expandedProviders: new Set(),
     timerId: null,
-    loading: false,
     statusAbort: null,
     callsAbort: null,
     detailAbort: null,
@@ -1185,16 +1184,6 @@
   };
 
   // Strict DOM helpers (never use innerHTML for untrusted data)
-  function escapeHtml(value) {
-    return String(value ?? "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;")
-      .replace(/`/g, "&#96;");
-  }
-
   function h(tag, attrs, ...children) {
     const node = document.createElement(tag);
     if (attrs) {
@@ -1262,12 +1251,24 @@
     return `${Math.round(num)}ms`;
   }
 
-  function formatRelativeTime(epochSec, isoStr) {
-    let tsMs = Number(epochSec) ? Number(epochSec) * 1000 : NaN;
-    if (Number.isNaN(tsMs) && isoStr) {
+  function parseTimestampMs(epochSec, isoStr) {
+    const num = Number(epochSec);
+    if (Number.isFinite(num) && num > 0) return num * 1000;
+    if (isoStr) {
       const parsed = Date.parse(isoStr);
-      if (!Number.isNaN(parsed)) tsMs = parsed;
+      if (!Number.isNaN(parsed)) return parsed;
     }
+    return NaN;
+  }
+
+  function formatLocalTime(epochSec, isoStr) {
+    const tsMs = parseTimestampMs(epochSec, isoStr);
+    if (Number.isNaN(tsMs)) return (isoStr || "").slice(11, 19);
+    return new Date(tsMs).toTimeString().slice(0, 8);
+  }
+
+  function formatRelativeTime(epochSec, isoStr) {
+    const tsMs = parseTimestampMs(epochSec, isoStr);
     if (Number.isNaN(tsMs)) return isoStr || "—";
     const diffSec = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
     if (diffSec < 5) return "just now";
@@ -1293,6 +1294,7 @@
   function makeCopyButton(textValue, label = "Copy") {
     const btn = h("button", { type: "button", className: "btn copy-btn", text: label });
     btn.addEventListener("click", async (ev) => {
+      ev.preventDefault();
       ev.stopPropagation();
       const text = textValue ?? "";
       try {
@@ -1434,10 +1436,6 @@
     if (total > 0) {
       const warmPct = ((warmHits / total) * 100).toFixed(1);
       dom.mWarmRate.textContent = `${warmPct}%`;
-    } else if (s.warm_hit_rate !== undefined && s.warm_hit_rate !== null) {
-      const rawRate = Number(s.warm_hit_rate);
-      const pct = rawRate <= 1 ? rawRate * 100 : rawRate;
-      dom.mWarmRate.textContent = `${pct.toFixed(1)}%`;
     } else {
       dom.mWarmRate.textContent = "—";
     }
@@ -1446,8 +1444,8 @@
     dom.mTokens.textContent = formatCompact(s.total_tokens || 0);
     dom.mTokensSub.textContent = `In ${formatCompact(s.total_input_tokens || 0)} · Cache ${formatCompact(s.total_cached_tokens || 0)} · Out ${formatCompact(s.total_output_tokens || 0)}`;
 
-    dom.mLatency.textContent = formatMs(s.avg_latency_ms);
-    dom.mLatencySub.textContent = `Avg TTFT: ${formatMs(s.avg_ttft_ms)}`;
+    dom.mLatency.textContent = total > 0 ? formatMs(s.avg_latency_ms) : "—";
+    dom.mLatencySub.textContent = total > 0 ? `Avg TTFT: ${formatMs(s.avg_ttft_ms)}` : "Avg TTFT: —";
   }
 
   // Rendering: Runtime Pool & Circuit Breakers (strictly read-only)
@@ -1568,6 +1566,15 @@
     if (currentVal && !unique.includes(currentVal)) {
       unique.unshift(currentVal);
     }
+    const nextValues = ["", ...unique];
+    const existingValues = Array.from(selectEl.options, (o) => o.value);
+    const unchanged =
+      existingValues.length === nextValues.length &&
+      existingValues.every((v, idx) => v === nextValues[idx]);
+    if (unchanged) {
+      selectEl.value = currentVal || "";
+      return;
+    }
     clearNode(selectEl);
     selectEl.appendChild(h("option", { value: "", text: defaultLabel }));
     for (const val of unique) {
@@ -1577,9 +1584,18 @@
   }
 
   // Rendering: Activity Table
-  function renderCallsTable(data) {
+  function renderCallsTable(data, clampDepth = 0) {
     const items = Array.isArray(data?.items) ? data.items : [];
     const total = Number(data?.total || 0);
+    if (total > 0 && state.offset >= total) {
+      const clampedOffset = Math.floor((total - 1) / PAGE_LIMIT) * PAGE_LIMIT;
+      if (clampDepth < 2 && clampedOffset !== state.offset) {
+        state.offset = clampedOffset;
+        refreshAll({ clampDepth: clampDepth + 1 });
+        return;
+      }
+      state.offset = clampedOffset;
+    }
     state.items = items;
     state.total = total;
 
@@ -1607,12 +1623,13 @@
 
         // 1. Time
         const relTime = formatRelativeTime(item.created_at, item.created_at_iso);
+        const localTime = formatLocalTime(item.created_at, item.created_at_iso);
         tr.appendChild(
           h(
             "td",
             { title: item.created_at_iso || "" },
             h("div", { className: "num", text: relTime }),
-            h("div", { className: "sub-text mono num", text: (item.created_at_iso || "").slice(11, 19) })
+            h("div", { className: "sub-text mono num", text: localTime })
           )
         );
 
@@ -1737,10 +1754,10 @@
     }
 
     // Pagination UI
-    const startIdx = total === 0 ? 0 : state.offset + 1;
-    const endIdx = Math.min(total, state.offset + items.length);
-    const currentPage = Math.floor(state.offset / PAGE_LIMIT) + 1;
+    const startIdx = (total === 0 || items.length === 0) ? 0 : state.offset + 1;
+    const endIdx = items.length === 0 ? 0 : Math.min(total, state.offset + items.length);
     const totalPages = Math.max(1, Math.ceil(total / PAGE_LIMIT));
+    const currentPage = Math.min(totalPages, Math.floor(state.offset / PAGE_LIMIT) + 1);
     dom.paginationInfo.textContent = `Showing ${formatInt(startIdx)}–${formatInt(endIdx)} of ${formatInt(total)}`;
     dom.pageIndicator.textContent = `Page ${currentPage} / ${totalPages}`;
     dom.prevPage.disabled = state.offset <= 0;
@@ -1793,13 +1810,15 @@
     }
     dom.drawerSubtitle.textContent = `${detail.created_at_iso || ""} · ${detail.provider_id || "agy_cli"}`;
 
-    const hasError = (detail.status && detail.status !== "success")
-      || Boolean(detail.error_message)
-      || Boolean(detail.error_kind)
-      || (Array.isArray(detail.stderr_lines) && detail.stderr_lines.length > 0);
+    const isActualError = Boolean(
+      (detail.status && detail.status !== "success")
+      || detail.error_message
+      || detail.error_kind
+    );
+    const hasStderr = Array.isArray(detail.stderr_lines) && detail.stderr_lines.length > 0;
 
-    // 1. Error & Stderr section (at top if error)
-    if (hasError) {
+    // 1. Error & Stderr section (red at top if actual error, neutral block if harmless stderr only)
+    if (isActualError) {
       const errChildren = [];
       if (detail.error_kind || detail.error_message) {
         errChildren.push(
@@ -1814,9 +1833,9 @@
       }
       if (flags.tools === false && !detail.stderr_lines) {
         errChildren.push(makeMutedNotice("未开启该项记录 (call_log_record_tools=false)"));
-      } else if (Array.isArray(detail.stderr_lines) && detail.stderr_lines.length > 0) {
+      } else if (hasStderr) {
         errChildren.push(
-          h("div", { style: "margin-top: 8px;" },
+          h("div", { style: detail.error_kind || detail.error_message ? "margin-top: 8px;" : "" },
             h("div", { className: "meta-label", style: "margin-bottom: 4px;", text: `stderr (${detail.stderr_lines.length} lines)` }),
             h("pre", { className: "code-block", text: detail.stderr_lines.join("\n") })
           )
@@ -1833,6 +1852,24 @@
             detail.error_kind ? h("span", { className: "badge badge-red mono", text: detail.error_kind }) : null
           ),
           h("div", { className: "detail-block-body" }, errChildren)
+        )
+      );
+    } else if (hasStderr) {
+      dom.drawerBody.appendChild(
+        h(
+          "div",
+          { className: "detail-block" },
+          h(
+            "div",
+            { className: "detail-block-head" },
+            h("span", { text: "stderr" }),
+            h("span", { className: "badge badge-neutral num", text: `${detail.stderr_lines.length} lines` })
+          ),
+          h(
+            "div",
+            { className: "detail-block-body" },
+            h("pre", { className: "code-block", text: detail.stderr_lines.join("\n") })
+          )
         )
       );
     }
@@ -2138,7 +2175,7 @@
     return params.toString();
   }
 
-  async function refreshAll({ manual = false } = {}) {
+  async function refreshAll({ manual = false, clampDepth = 0 } = {}) {
     if (manual) {
       dom.refreshBtn.classList.add("spinning");
     }
@@ -2172,7 +2209,7 @@
 
       renderSummary(statusData.summary);
       renderProviders(statusData.providers);
-      renderCallsTable(callsData);
+      renderCallsTable(callsData, clampDepth);
 
       state.lastUpdatedAt = new Date();
       const timeStr = state.lastUpdatedAt.toTimeString().slice(0, 8);
@@ -2240,11 +2277,19 @@
     }
   });
 
+  function clearSearchDebounce() {
+    if (state.searchDebounceId !== null) {
+      clearTimeout(state.searchDebounceId);
+      state.searchDebounceId = null;
+    }
+  }
+
   dom.filterQ.addEventListener("input", () => {
     const val = dom.filterQ.value.trim();
     dom.filterQClear.classList.toggle("visible", dom.filterQ.value.length > 0);
-    if (state.searchDebounceId !== null) clearTimeout(state.searchDebounceId);
+    clearSearchDebounce();
     state.searchDebounceId = setTimeout(() => {
+      state.searchDebounceId = null;
       state.filters.q = val;
       state.offset = 0;
       refreshAll();
@@ -2252,6 +2297,7 @@
   });
 
   dom.filterQClear.addEventListener("click", () => {
+    clearSearchDebounce();
     dom.filterQ.value = "";
     dom.filterQClear.classList.remove("visible");
     state.filters.q = "";
@@ -2284,6 +2330,7 @@
   });
 
   dom.filterReset.addEventListener("click", () => {
+    clearSearchDebounce();
     dom.filterQ.value = "";
     dom.filterQClear.classList.remove("visible");
     dom.filterStatus.value = "";
@@ -2327,9 +2374,6 @@
       stepDetail(1);
     }
   });
-
-  // Expose escapeHtml for defensive verification if needed
-  window.__agyEscapeHtml = escapeHtml;
 
   // Boot
   refreshAll();
