@@ -9,13 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from aiohttp import web
-
-try:
-    from astrbot.api import logger
-except ImportError:  # pragma: no cover
-    import logging
-
-    logger = logging.getLogger(__name__)
+from astrbot.api import logger
 
 LOOPBACK_HOST = "127.0.0.1"
 DEFAULT_PORT = 18765
