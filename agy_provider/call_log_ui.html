@@ -578,7 +578,7 @@
     width: 100%;
     border-collapse: collapse;
     table-layout: fixed;
-    min-width: 1040px;
+    min-width: 1080px;
   }
 
   .activity-table th {
@@ -592,6 +592,8 @@
     border-bottom: 1px solid var(--border);
     padding: 9px 12px;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .activity-table td {
@@ -622,8 +624,8 @@
   .col-model { width: 195px; }
   .col-status { width: 92px; }
   .col-mode { width: 175px; }
-  .col-tokens { width: 145px; }
-  .col-latency { width: 112px; }
+  .col-tokens { width: 172px; }
+  .col-latency { width: 132px; }
   .col-tools { width: 82px; }
   .col-preview { width: auto; }
 
@@ -766,6 +768,7 @@
 
   .drawer-body {
     flex: 1 1 auto;
+    min-height: 0;
     overflow-y: auto;
     padding: 16px 18px 28px;
     display: flex;
@@ -774,6 +777,7 @@
   }
 
   .detail-block {
+    flex-shrink: 0;
     background: var(--bg-elevated);
     border: 1px solid var(--border);
     border-radius: 10px;
@@ -827,11 +831,17 @@
   .meta-value {
     font-size: 12px;
     color: var(--text-primary);
-    word-break: break-all;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: normal;
     display: flex;
     align-items: center;
     gap: 6px;
     flex-wrap: wrap;
+  }
+
+  .meta-value > span {
+    min-width: 0;
   }
 
   .code-block {
@@ -844,9 +854,11 @@
     line-height: 1.55;
     color: var(--text-primary);
     white-space: pre-wrap;
-    word-break: break-word;
-    max-height: 360px;
-    overflow: auto;
+    overflow-wrap: anywhere;
+    word-break: normal;
+    max-height: 420px;
+    overflow-y: auto;
+    overflow-x: auto;
   }
 
   .muted-notice {
@@ -1103,7 +1115,7 @@
             <th class="col-model">Model / Provider</th>
             <th class="col-status">Status</th>
             <th class="col-mode">Session / Mode</th>
-            <th class="col-tokens">Tokens (In+Cache / Out)</th>
+            <th class="col-tokens" title="Tokens (In+Cache / Out)">Tokens (In / Out)</th>
             <th class="col-latency">Latency / TTFT</th>
             <th class="col-tools">Tools</th>
             <th class="col-preview">Prompt / Error Preview</th>
