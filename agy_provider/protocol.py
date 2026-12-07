@@ -321,7 +321,11 @@ def _extract_usage_mapping(event: Mapping[str, Any], res: Mapping[str, Any]) -> 
     return {}
 
 
-def parse_stream_event(payload: Mapping[str, Any]) -> ParsedStreamEvent:
+def parse_stream_event(
+    payload: Mapping[str, Any],
+    *,
+    include_tool_detail: bool = True,
+) -> ParsedStreamEvent:
     """Classify and extract typed fields from an agy stream-json event dict."""
     ev_type = str(payload.get("event") or "").strip()
 
@@ -399,7 +403,7 @@ def parse_stream_event(payload: Mapping[str, Any]) -> ParsedStreamEvent:
                     tool_name=extracted_tool_name,
                     mcp_server=extracted_mcp_server,
                     tool_state=state,
-                    tool_detail=_truncate_detail(err_detail),
+                    tool_detail=_truncate_detail(err_detail) if include_tool_detail else "",
                 )
             return ParsedStreamEvent(
                 kind=StreamEventKind.TOOL_CALL,
@@ -407,7 +411,9 @@ def parse_stream_event(payload: Mapping[str, Any]) -> ParsedStreamEvent:
                 tool_name=extracted_tool_name,
                 mcp_server=extracted_mcp_server,
                 tool_state=state,
-                tool_detail=_extract_tool_detail(step, tool_info_map),
+                tool_detail=(
+                    _extract_tool_detail(step, tool_info_map) if include_tool_detail else ""
+                ),
             )
 
         if st_type in ("thought", "thinking", "reasoning"):

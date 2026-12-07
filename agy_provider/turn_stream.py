@@ -215,6 +215,7 @@ async def stream_single_prompt(
     turn_started_at: float | None = None,
     capture_thinking: bool = False,
     capture_tools: bool = False,
+    on_prompt_written: Callable[[str], None] | None = None,
 ) -> AsyncGenerator[LLMResponse, None]:
     """Write one NDJSON user turn and yield streaming chunks until RESULT or retryable exit."""
     state.stderr_start_seq = active_handle.stderr_seq
@@ -242,6 +243,8 @@ async def stream_single_prompt(
 
     try:
         active_handle.proc.stdin.write(encode_user_message(prompt_text))
+        if on_prompt_written is not None:
+            on_prompt_written(prompt_text)
         await await_io(
             active_handle.proc.stdin.drain(),
             deadline=deadline,
@@ -367,7 +370,7 @@ async def stream_single_prompt(
         parsed = parse_ndjson_line(raw_line)
         if parsed is None:
             continue
-        ev = parse_stream_event(parsed)
+        ev = parse_stream_event(parsed, include_tool_detail=capture_tools)
 
         if ev.kind == StreamEventKind.INIT:
             if ev.conversation_id:
@@ -404,7 +407,7 @@ async def stream_single_prompt(
                 if ev.step_id:
                     last_thinking_step_id = ev.step_id
                 if ev.thinking_is_delta:
-                    last_thinking_text = ""
+                    last_thinking_text += ev.thinking_text
                     state.thinking_chunks.append(ev.thinking_text)
                 else:
                     if last_thinking_text and ev.thinking_text.startswith(last_thinking_text):
@@ -516,6 +519,7 @@ def evaluate_turn_result(
     empty_retry_used: int,
     clock: Callable[[], float],
     circuit_breaker: CircuitBreaker,
+    on_usage: Callable[[Any], None] | None = None,
 ) -> LLMResponse | None:
     """Process a terminal RESULT event: return final LLMResponse, None to retry, or raise."""
     turn_result = attempt_state.turn_result
@@ -523,7 +527,14 @@ def evaluate_turn_result(
     if turn_result.conversation_id:
         active_handle.agy_conversation_id = turn_result.conversation_id
 
+    def _record_failed_usage() -> None:
+        if turn_result.usage:
+            failed_usage = active_handle.usage_tracker.record(turn_result.usage)
+            if on_usage is not None:
+                on_usage(failed_usage)
+
     if turn_result.status != "SUCCESS":
+        _record_failed_usage()
         stderr_delta = active_handle.stderr_delta_since(attempt_state.stderr_start_seq)
         err_text = turn_result.error or turn_result.status or "agy error"
         attempt_state.retry_without_effort = handle_cli_failure(
@@ -563,6 +574,7 @@ def evaluate_turn_result(
     stderr_delta = active_handle.stderr_delta_since(attempt_state.stderr_start_seq)
     ask_detail = detect_headless_ask_denial(attempt_state.turn_tool_errors, stderr_delta)
     if ask_detail is not None:
+        _record_failed_usage()
         raise AgyProviderError(f"agy 工具权限在 headless 模式下被拒绝: {ask_detail}")
 
     can_retry_empty = (
@@ -585,4 +597,5 @@ def evaluate_turn_result(
             clock=clock,
         )
 
+    _record_failed_usage()
     raise AgyProviderError("agy 未返回有效文本内容")

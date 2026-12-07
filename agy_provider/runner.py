@@ -680,8 +680,13 @@ class AgyProcessPool:
                         expired_warm = self._warm_pool.pop(warm_key)
                     else:
                         existing_warm = cand
+        warm_snapshot: WarmSessionSnapshot | None = None
         if expired_warm is not None:
+            if not expired_warm.alive:
+                warm_snapshot = expired_warm.to_snapshot()
             await self._close_handle(expired_warm, force=False)
+        elif existing_warm is not None:
+            warm_snapshot = existing_warm.to_snapshot()
 
         plan = plan_context_sync(
             payload,
@@ -689,7 +694,7 @@ class AgyProcessPool:
             conversation_id=conversation_id,
             current_config_sig=config_sig,
             max_turns_per_session=runtime_cfg.max_turns_per_session,
-            warm_session=existing_warm.to_snapshot() if existing_warm else None,
+            warm_session=warm_snapshot,
             persist=persist,
         )
 
@@ -975,7 +980,6 @@ class AgyProcessPool:
                                             else None
                                         ),
                                     )
-                                    collector.rendered_prompt = rendered_prompt
 
                                     try:
                                         await asyncio.to_thread(
@@ -1016,6 +1020,11 @@ class AgyProcessPool:
                                             turn_started_at=collector.turn_started_at,
                                             capture_thinking=collector.capture_thinking,
                                             capture_tools=collector.capture_tools,
+                                            on_prompt_written=(
+                                                collector.mark_prompt_written
+                                                if collector.empty_retry_used == 0
+                                                else None
+                                            ),
                                         ):
                                             yield chunk
 
@@ -1034,6 +1043,7 @@ class AgyProcessPool:
                                             empty_retry_used=collector.empty_retry_used,
                                             clock=self._clock,
                                             circuit_breaker=self.circuit_breaker,
+                                            on_usage=collector.add_usage,
                                         )
                                         if final_response is not None:
                                             collector.mark_success(final_response)

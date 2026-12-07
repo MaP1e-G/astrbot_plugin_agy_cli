@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import threading
 import time
 import uuid
@@ -11,10 +12,10 @@ from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from astrbot.api import logger
+from astrbot.core.provider.entities import TokenUsage
 
 from .config import PluginRuntimeConfig, ResolvedCliModelEffort
 from .context_sync import ContextSyncPayload, ContextSyncPlan
-from .media import compute_image_ref_digest
 from .protocol import CliErrorKind, classify_cli_error
 from .turn_stream import PromptAttemptState, RequestAbortedError
 
@@ -66,13 +67,10 @@ def _sanitize_image_url_for_log(image_url: str) -> str:
     if not stripped:
         return ""
     low = stripped.lower()
-    if low.startswith("data:"):
-        header = stripped.split(",", 1)[0]
-        digest = compute_image_ref_digest(stripped)[:16]
-        return f"{header},<redacted digest={digest} len={len(stripped)}>"
-    if low.startswith("base64://"):
-        digest = compute_image_ref_digest(stripped)[:16]
-        return f"base64://<redacted digest={digest} len={len(stripped)}>"
+    if low.startswith("data:") or low.startswith("base64://"):
+        digest = hashlib.sha256(stripped.encode("utf-8", errors="replace")).hexdigest()[:16]
+        prefix = stripped.split(",", 1)[0] + "," if low.startswith("data:") else "base64://"
+        return f"{prefix}<redacted digest={digest} len={len(stripped)}>"
     return stripped[:200]
 
 
@@ -244,6 +242,30 @@ class TurnTelemetryCollector:
         self.terminal_error_kind = "circuit_breaker"
         self.terminal_error_message = str(exc) or type(exc).__name__
 
+    def mark_prompt_written(self, prompt_text: str) -> None:
+        """Record the rendered user prompt once it has been written to CLI stdin."""
+        self.rendered_prompt = prompt_text
+
+    def add_usage(self, usage: Any) -> None:
+        """Accumulate per-attempt token usage deltas across retries without double-counting."""
+        if usage is None:
+            return
+        in_other = int(getattr(usage, "input_other", 0) or 0)
+        in_cached = int(getattr(usage, "input_cached", 0) or 0)
+        output = int(getattr(usage, "output", 0) or 0)
+        if in_other == 0 and in_cached == 0 and output == 0:
+            if self.terminal_usage is None:
+                self.terminal_usage = usage
+            return
+        prev_in = int(getattr(self.terminal_usage, "input_other", 0) or 0)
+        prev_cached = int(getattr(self.terminal_usage, "input_cached", 0) or 0)
+        prev_out = int(getattr(self.terminal_usage, "output", 0) or 0)
+        self.terminal_usage = TokenUsage(
+            input_other=prev_in + in_other,
+            input_cached=prev_cached + in_cached,
+            output=prev_out + output,
+        )
+
     def mark_success(self, final_response: Any) -> None:
         """Record successful completion and capture final response text, usage, and handle state."""
         self.turn_completed = True
@@ -252,7 +274,7 @@ class TurnTelemetryCollector:
         self.terminal_error_kind = ""
         self.terminal_error_message = ""
         self.terminal_final_text = final_response.completion_text
-        self.terminal_usage = final_response.usage
+        self.add_usage(final_response.usage)
         self.snapshot_handle()
 
     def mark_cancelled(self, exc: BaseException) -> None:

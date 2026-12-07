@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -1326,3 +1328,633 @@ async def test_stream_single_prompt_thinking_delta_preserves_repeats_and_tool_st
     assert state.tool_call_count == 3  # 1 ("call-1") + 2 (empty step_id)
     assert state.tool_error_count == 1  # 1 ("err-1")
     assert len(state.tool_events) == 6
+
+
+async def test_pre_write_abort_workspace_failure_and_dead_handle_do_not_record_stdin_prompt(
+    tmp_path: Path, fake_process_factory: Any
+) -> None:
+    make_factory, spawned = fake_process_factory
+    records: list[dict[str, Any]] = []
+
+    # 1. Pre-set abort_signal before write -> stdin_prompt=None, prompt_chars=0, prompt_preview=""
+    abort = asyncio.Event()
+    abort.set()
+    pool_abort, _, _ = _make_telemetry_pool(
+        tmp_path / "abort_prompt",
+        make_factory(lambda _c, _k: FakeAgyProcess(scripted_turns=[_success_events("ok")])),
+        recorder=records.append,
+    )
+    with pytest.raises(AgyProviderError):
+        await pool_abort.run_turn(
+            provider_id="p1",
+            provider_config={"id": "p1"},
+            session_id="s-abort",
+            prompt="secret unsent prompt",
+            abort_signal=abort,
+        )
+    assert len(spawned) == 1
+    assert spawned[0][2].stdin_lines == []
+    assert len(records) == 1
+    assert records[0]["stdin_prompt"] is None
+    assert records[0]["prompt_chars"] == 0
+    assert records[0]["prompt_preview"] == ""
+    await pool_abort.close_all()
+
+    # 2a. Pre-spawn dirty workspace -> stdin_prompt=None, prompt_chars=0, prompt_preview=""
+    records.clear()
+    spawned.clear()
+    pool_ws, ws_dir, _ = _make_telemetry_pool(
+        tmp_path / "ws_prompt",
+        make_factory(lambda _c, _k: FakeAgyProcess(scripted_turns=[_success_events("ok")])),
+        recorder=records.append,
+    )
+    ws_dir.mkdir(parents=True, exist_ok=True)
+    (ws_dir / "dirty.txt").write_text("dirty", encoding="utf-8")
+    with pytest.raises(AgyProviderError):
+        await pool_ws.run_turn(
+            provider_id="p1",
+            provider_config={"id": "p1"},
+            session_id="s-ws",
+            prompt="unsent dirty ws prompt",
+        )
+    assert len(spawned) == 0
+    assert len(records) == 1
+    assert records[0]["stdin_prompt"] is None
+    assert records[0]["prompt_chars"] == 0
+    assert records[0]["prompt_preview"] == ""
+    await pool_ws.close_all()
+
+    # 2b. Post-spawn / post-render validate_clean_workspace failure -> stdin_prompt=None
+    records.clear()
+    spawned.clear()
+    ws_post_dir = tmp_path / "ws_post" / "ws"
+
+    def _dirty_on_spawn(_c: list[str], _k: dict[str, Any]) -> FakeAgyProcess:
+        (ws_post_dir / "dirty_after_spawn.txt").write_text("dirty", encoding="utf-8")
+        return FakeAgyProcess(scripted_turns=[_success_events("ok")])
+
+    pool_ws_post, _, _ = _make_telemetry_pool(
+        tmp_path / "ws_post",
+        make_factory(_dirty_on_spawn),
+        recorder=records.append,
+    )
+    with pytest.raises(AgyProviderError):
+        await pool_ws_post.run_turn(
+            provider_id="p1",
+            provider_config={"id": "p1"},
+            session_id="s-ws-post",
+            prompt="unsent post-spawn dirty ws prompt",
+        )
+    assert len(spawned) == 1
+    assert spawned[0][2].stdin_lines == []
+    assert len(records) == 1
+    assert records[0]["stdin_prompt"] is None
+    assert records[0]["prompt_chars"] == 0
+    assert records[0]["prompt_preview"] == ""
+    await pool_ws_post.close_all()
+
+    # 3. Dead handle before write (alive is False) -> stdin_prompt=None, prompt_chars=0
+    records.clear()
+    spawned.clear()
+
+    def _dead_on_spawn(_c: list[str], _k: dict[str, Any]) -> FakeAgyProcess:
+        proc = FakeAgyProcess()
+        proc.finish(1)
+        return proc
+
+    pool_dead, _, _ = _make_telemetry_pool(
+        tmp_path / "dead_prompt",
+        make_factory(_dead_on_spawn),
+        recorder=records.append,
+    )
+    with pytest.raises(AgyProviderError):
+        await pool_dead.run_turn(
+            provider_id="p1",
+            provider_config={"id": "p1"},
+            session_id="s-dead",
+            prompt="unsent dead handle prompt",
+        )
+    assert len(spawned) == 1
+    assert spawned[0][2].stdin_lines == []
+    assert len(records) == 1
+    assert records[0]["stdin_prompt"] is None
+    assert records[0]["prompt_chars"] == 0
+    assert records[0]["prompt_preview"] == ""
+    await pool_dead.close_all()
+
+    # 4. Normal send + empty-reply retry preserves initial user prompt (not followup prompt)
+    records.clear()
+    pool_ok, _, _ = _make_telemetry_pool(
+        tmp_path / "ok_prompt",
+        make_factory(
+            lambda _c, _k: FakeAgyProcess(
+                scripted_turns=[
+                    [{"event": "result", "result": {"status": "SUCCESS", "response": ""}}],
+                    _success_events("recovered"),
+                ]
+            )
+        ),
+        recorder=records.append,
+    )
+    resp = await pool_ok.run_turn(
+        provider_id="p1",
+        provider_config={"id": "p1"},
+        session_id="s-ok",
+        prompt="actual user prompt",
+    )
+    assert resp.completion_text == "recovered"
+    assert len(records) == 1
+    assert records[0]["empty_retry_used"] == 1
+    assert records[0]["stdin_prompt"] == "actual user prompt"
+    assert records[0]["prompt_chars"] == len("actual user prompt")
+    assert records[0]["prompt_preview"] == "actual user prompt"
+    await pool_ok.close_all()
+
+
+async def test_failed_result_records_usage_on_cold_warm_and_effort_retry(
+    tmp_path: Path, fake_process_factory: Any
+) -> None:
+    make_factory, _ = fake_process_factory
+    records: list[dict[str, Any]] = []
+
+    # 1. Cold failed RESULT with usage -> preserves status="error" and records tokens
+    pool_cold, _, _ = _make_telemetry_pool(
+        tmp_path / "cold_fail",
+        make_factory(
+            lambda _c, _k: FakeAgyProcess(
+                scripted_turns=[
+                    [
+                        {
+                            "event": "result",
+                            "result": {
+                                "status": "FAILED",
+                                "error": "transient backend error",
+                                "usage": {"input_tokens": 12, "output_tokens": 3},
+                            },
+                        }
+                    ]
+                ]
+            )
+        ),
+        recorder=records.append,
+    )
+    with pytest.raises(AgyProviderError):
+        await pool_cold.run_turn(
+            provider_id="p1",
+            provider_config={"id": "p1"},
+            session_id="s-cold",
+            prompt="hello",
+        )
+    assert len(records) == 1
+    assert records[0]["status"] == "error"
+    assert records[0]["input_tokens"] == 12
+    assert records[0]["cached_tokens"] == 0
+    assert records[0]["output_tokens"] == 3
+    assert records[0]["total_tokens"] == 15
+    await pool_cold.close_all()
+
+    # 2. Warm session: Turn 1 succeeds (in=10, out=5), Turn 2 fails with cumulative (in=22, out=8)
+    # -> Turn 2 records delta in=12, out=3, total=15, status="error"
+    records.clear()
+    pool_warm, _, _ = _make_telemetry_pool(
+        tmp_path / "warm_fail",
+        make_factory(
+            lambda _c, _k: FakeAgyProcess(
+                scripted_turns=[
+                    _success_events("turn1 ok", cid="cid-w", in_tok=10, cached_tok=0, out_tok=5),
+                    [
+                        {
+                            "event": "result",
+                            "result": {
+                                "status": "FAILED",
+                                "conversation_id": "cid-w",
+                                "error": "503 upstream failed",
+                                "usage": {"input_tokens": 22, "output_tokens": 8},
+                            },
+                        }
+                    ],
+                ]
+            )
+        ),
+        recorder=records.append,
+    )
+    r1 = await pool_warm.run_turn(
+        provider_id="p1",
+        provider_config={"id": "p1"},
+        session_id="s-warm",
+        conversation_id="c1",
+        prompt="turn 1",
+    )
+    assert r1.completion_text == "turn1 ok"
+    with pytest.raises(AgyProviderError):
+        await pool_warm.run_turn(
+            provider_id="p1",
+            provider_config={"id": "p1"},
+            session_id="s-warm",
+            conversation_id="c1",
+            contexts=[
+                {"role": "user", "content": "turn 1"},
+                {"role": "assistant", "content": "turn1 ok"},
+                {"role": "user", "content": "turn 2"},
+            ],
+        )
+    assert len(records) == 2
+    assert records[0]["status"] == "success"
+    assert records[0]["total_tokens"] == 15
+    assert records[1]["warm_hit"] is True
+    assert records[1]["status"] == "error"
+    assert records[1]["input_tokens"] == 12
+    assert records[1]["cached_tokens"] == 0
+    assert records[1]["output_tokens"] == 3
+    assert records[1]["total_tokens"] == 15
+    await pool_warm.close_all()
+
+    # 3. effort_retry: attempt 1 fails with usage (in=5, out=1), attempt 2 succeeds (in=10, out=4)
+    # -> total accumulated is in=15, out=5, total=20 without double-counting
+    records.clear()
+    spawn_idx = [0]
+
+    def _effort_usage_builder(_c: list[str], _k: dict[str, Any]) -> FakeAgyProcess:
+        spawn_idx[0] += 1
+        if spawn_idx[0] == 1:
+            return FakeAgyProcess(
+                scripted_turns=[
+                    [
+                        {
+                            "event": "result",
+                            "result": {
+                                "status": "ERROR",
+                                "error": "--effort is not supported for model",
+                                "usage": {"input_tokens": 5, "output_tokens": 1},
+                            },
+                        }
+                    ]
+                ]
+            )
+        return FakeAgyProcess(
+            scripted_turns=[_success_events("ok", in_tok=10, cached_tok=0, out_tok=4)]
+        )
+
+    pool_eff, _, _ = _make_telemetry_pool(
+        tmp_path / "eff_usage",
+        make_factory(_effort_usage_builder),
+        runtime_overrides={"default_effort": "high"},
+        recorder=records.append,
+    )
+    res_eff = await pool_eff.run_turn(
+        provider_id="p1",
+        provider_config={"id": "p1", "model": "m-plain"},
+        session_id="s-eff-u",
+        prompt="hi",
+    )
+    assert res_eff.completion_text == "ok"
+    assert len(records) == 1
+    assert records[0]["status"] == "success"
+    assert records[0]["effort_retried"] is True
+    assert records[0]["input_tokens"] == 15
+    assert records[0]["output_tokens"] == 5
+    assert records[0]["total_tokens"] == 20
+    await pool_eff.close_all()
+
+
+async def test_raw_contexts_image_sanitization_skips_base64_decode(
+    tmp_path: Path, fake_process_factory: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import agy_provider.media as media_mod
+
+    def _forbid_decode(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("base64 decode must not run during call log sanitization")
+
+    monkeypatch.setattr(base64, "b64decode", _forbid_decode)
+    monkeypatch.setattr(media_mod, "compute_image_ref_digest", _forbid_decode)
+
+    make_factory, _ = fake_process_factory
+    records: list[dict[str, Any]] = []
+    huge_b64 = "QUJDREVGRw==" * 100
+    data_uri = f"data:image/png;base64,{huge_b64}"
+    b64_uri = f"base64://{huge_b64}"
+
+    pool, _, _ = _make_telemetry_pool(
+        tmp_path / "raw_nodup",
+        make_factory(lambda _c, _k: FakeAgyProcess(scripted_turns=[_success_events("ok")])),
+        call_log_flags={"call_log_enabled": True, "call_log_record_raw_contexts": True},
+        recorder=records.append,
+    )
+    await pool.run_turn(
+        provider_id="p1",
+        provider_config={"id": "p1"},
+        session_id=None,
+        contexts=[
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "check imgs"},
+                    {"type": "image_url", "image_url": {"url": data_uri, "id": "i1"}},
+                    {"type": "image_url", "image_url": {"url": b64_uri, "id": "i2"}},
+                ],
+            }
+        ],
+    )
+    assert len(records) == 1
+    parts = records[0]["raw_contexts"]["messages"][0]["parts"]
+    expected_data_digest = hashlib.sha256(data_uri.encode("utf-8", errors="replace")).hexdigest()[
+        :16
+    ]
+    expected_b64_digest = hashlib.sha256(b64_uri.encode("utf-8", errors="replace")).hexdigest()[:16]
+    assert (
+        parts[1]["image_url"]
+        == f"data:image/png;base64,<redacted digest={expected_data_digest} len={len(data_uri)}>"
+    )
+    assert (
+        parts[2]["image_url"]
+        == f"base64://<redacted digest={expected_b64_digest} len={len(b64_uri)}>"
+    )
+    await pool.close_all()
+
+
+async def test_tool_detail_extraction_gated_by_call_log_and_record_tools(
+    tmp_path: Path, fake_process_factory: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import agy_provider.protocol as proto_mod
+
+    orig_extract = proto_mod._extract_tool_detail
+    extract_calls: list[str] = []
+
+    def _spy_extract(step: Any, tool_info_map: Any) -> str:
+        extract_calls.append(str(step.get("step_id") or ""))
+        return orig_extract(step, tool_info_map)
+
+    monkeypatch.setattr(proto_mod, "_extract_tool_detail", _spy_extract)
+
+    # Direct parse_stream_event checks: default True vs False (and TOOL_ERROR preserves tool_error)
+    tool_payload = {
+        "event": "step_update",
+        "step_update": {
+            "step_type": "tool_call",
+            "step_id": "direct-1",
+            "tool_name": "read_file",
+            "state": "DONE",
+            "arguments": {"path": "a.py"},
+            "output": "contents",
+        },
+    }
+    ev_off = parse_stream_event(tool_payload, include_tool_detail=False)
+    assert ev_off.kind == StreamEventKind.TOOL_CALL
+    assert ev_off.tool_detail == ""
+    assert extract_calls == []
+
+    ev_err_off = parse_stream_event(
+        {
+            "event": "step_update",
+            "step_update": {
+                "step_type": "tool",
+                "step_id": "err-direct",
+                "tool_name": "AskUserQuestion",
+                "state": "DENIED",
+                "error": "User denied permission for AskUserQuestion",
+            },
+        },
+        include_tool_detail=False,
+    )
+    assert ev_err_off.kind == StreamEventKind.TOOL_ERROR
+    assert "User denied permission" in ev_err_off.tool_error
+    assert ev_err_off.tool_detail == ""
+
+    ev_on = parse_stream_event(tool_payload)
+    assert ev_on.tool_detail != ""
+    assert extract_calls == ["direct-1"]
+
+    # End-to-end pool checks across the 3 flag combinations
+    make_factory, _ = fake_process_factory
+    tool_turn = [
+        {
+            "event": "step_update",
+            "step_update": {
+                "step_type": "tool_call",
+                "step_id": "t-1",
+                "tool_name": "grep",
+                "state": "DONE",
+                "arguments": {"q": "hello"},
+                "output": "huge output",
+            },
+        },
+        {"event": "result", "result": {"status": "SUCCESS", "response": "done"}},
+    ]
+
+    # 1. call_log_enabled=False -> _extract_tool_detail NOT called
+    extract_calls.clear()
+    records: list[dict[str, Any]] = []
+    pool_off, _, _ = _make_telemetry_pool(
+        tmp_path / "gate_off",
+        make_factory(lambda _c, _k: FakeAgyProcess(scripted_turns=[tool_turn])),
+        call_log_flags={"call_log_enabled": False, "call_log_record_tools": True},
+        recorder=records.append,
+    )
+    await pool_off.run_turn(
+        provider_id="p1", provider_config={"id": "p1"}, session_id="s1", prompt="hi"
+    )
+    assert extract_calls == []
+    assert records == []
+    await pool_off.close_all()
+
+    # 2. call_log_enabled=True, call_log_record_tools=False -> NOT called, count still tracked
+    extract_calls.clear()
+    pool_no_tools, _, _ = _make_telemetry_pool(
+        tmp_path / "gate_no_tools",
+        make_factory(lambda _c, _k: FakeAgyProcess(scripted_turns=[tool_turn])),
+        call_log_flags={"call_log_enabled": True, "call_log_record_tools": False},
+        recorder=records.append,
+    )
+    await pool_no_tools.run_turn(
+        provider_id="p1", provider_config={"id": "p1"}, session_id="s2", prompt="hi"
+    )
+    assert extract_calls == []
+    assert len(records) == 1
+    assert records[0]["tool_call_count"] == 1
+    assert records[0]["tool_events"] is None
+    await pool_no_tools.close_all()
+
+    # 3. call_log_enabled=True, call_log_record_tools=True -> IS called and detail recorded
+    extract_calls.clear()
+    records.clear()
+    pool_on, _, _ = _make_telemetry_pool(
+        tmp_path / "gate_on",
+        make_factory(lambda _c, _k: FakeAgyProcess(scripted_turns=[tool_turn])),
+        call_log_flags={"call_log_enabled": True, "call_log_record_tools": True},
+        recorder=records.append,
+    )
+    await pool_on.run_turn(
+        provider_id="p1", provider_config={"id": "p1"}, session_id="s3", prompt="hi"
+    )
+    assert extract_calls == ["t-1"]
+    assert len(records) == 1
+    assert records[0]["tool_events"] is not None
+    assert "huge output" in records[0]["tool_events"][0]["detail"]
+    await pool_on.close_all()
+
+
+async def test_stream_single_prompt_mixed_thinking_delta_and_full_in_same_step() -> None:
+    from collections import deque
+
+    from agy_provider.runner import CircuitBreaker
+    from tests.conftest import _FakeStreamReader, _FakeStreamWriter
+
+    class _DummyHandle:
+        def __init__(self, stdout_lines: list[dict[str, Any]]) -> None:
+            self.alive = True
+            self.num_turns = 0
+            self.agy_conversation_id = ""
+            self.stderr_seq = 0
+            self.stderr_lines: deque[tuple[int, str]] = deque()
+            reader = _FakeStreamReader()
+            for obj in stdout_lines:
+                reader.feed_json(obj)
+            reader.feed_eof()
+            writer = _FakeStreamWriter()
+
+            class _Proc:
+                stdin = writer
+                stdout = reader
+                returncode = None
+
+            self.proc = _Proc()
+
+        def stderr_delta_since(self, _seq: int) -> list[str]:
+            return []
+
+    events: list[dict[str, Any]] = [
+        # Case 1: same step delta "abc" + full "abcdef" -> "abcdef" (no "abcabcdef")
+        {
+            "event": "step_update",
+            "step_update": {"step_type": "thought", "step_id": "s1", "thought_delta": "abc"},
+        },
+        {
+            "event": "step_update",
+            "step_update": {"step_type": "thought", "step_id": "s1", "thought": "abcdef"},
+        },
+        # Case 2 & 3 & 4: step switch resets tracking, consecutive "\n"+"\n", prefix "a"+"ab",
+        # followed by cumulative full snapshot on same step s2
+        {
+            "event": "step_update",
+            "step_update": {"step_type": "thought", "step_id": "s2", "thought_delta": "\n"},
+        },
+        {
+            "event": "step_update",
+            "step_update": {"step_type": "thought", "step_id": "s2", "thought_delta": "\n"},
+        },
+        {
+            "event": "step_update",
+            "step_update": {"step_type": "thought", "step_id": "s2", "thought_delta": "a"},
+        },
+        {
+            "event": "step_update",
+            "step_update": {"step_type": "thought", "step_id": "s2", "thought_delta": "ab"},
+        },
+        {
+            "event": "step_update",
+            "step_update": {"step_type": "thought", "step_id": "s2", "thought": "\n\naab!"},
+        },
+        # Step switch s2 -> s3 resets last_thinking_text so identical text isn't stripped
+        {
+            "event": "step_update",
+            "step_update": {"step_type": "thought", "step_id": "s3", "thought": "\n\naab!"},
+        },
+        {"event": "result", "result": {"status": "SUCCESS", "response": "ok"}},
+    ]
+
+    state = PromptAttemptState()
+    async for _ in stream_single_prompt(
+        active_handle=_DummyHandle(events),
+        prompt_text="hi",
+        deadline=999.0,
+        abort_signal=None,
+        runtime_cfg=PluginRuntimeConfig(),
+        effort_retried=False,
+        from_global_default=False,
+        state=state,
+        clock=lambda: 10.0,
+        is_closing=lambda: False,
+        shutdown_event=asyncio.Event(),
+        circuit_breaker=CircuitBreaker(),
+        drain_stderr_briefly=lambda _h: asyncio.sleep(0),
+        turn_started_at=10.0,
+        capture_thinking=True,
+        capture_tools=False,
+    ):
+        pass
+
+    assert "".join(state.thinking_chunks) == "abcdef\n\naab!\n\naab!"
+
+
+async def test_dead_warm_process_reports_process_dead_cold_reason(
+    tmp_path: Path, fake_process_factory: Any
+) -> None:
+    make_factory, spawned = fake_process_factory
+    records: list[dict[str, Any]] = []
+    now = [100.0]
+
+    pool, _, _ = _make_telemetry_pool(
+        tmp_path / "dead_warm",
+        make_factory(
+            lambda _c, _k: FakeAgyProcess(scripted_turns=[_success_events(f"reply-{len(spawned)}")])
+        ),
+        runtime_overrides={"idle_ttl_seconds": 60},
+        clock_fn=lambda: now[0],
+        recorder=records.append,
+    )
+
+    # 1. First session -> cold_reason == "no_warm_session"
+    r1 = await pool.run_turn(
+        provider_id="p1",
+        provider_config={"id": "p1"},
+        session_id="s-warm-dead",
+        conversation_id="c1",
+        prompt="hello 1",
+    )
+    assert r1.completion_text == "reply-0"
+    assert len(records) == 1
+    assert records[0]["warm_hit"] is False
+    assert records[0]["cold_reason"] == "no_warm_session"
+
+    # Kill/exit the warm process before Turn 2
+    proc1 = spawned[0][2]
+    proc1.finish(1)
+
+    # 2. Next turn on same session sees dead warm process -> cold_reason == "process_dead"
+    r2 = await pool.run_turn(
+        provider_id="p1",
+        provider_config={"id": "p1"},
+        session_id="s-warm-dead",
+        conversation_id="c1",
+        contexts=[
+            {"role": "user", "content": "hello 1"},
+            {"role": "assistant", "content": "reply-0"},
+            {"role": "user", "content": "hello 2"},
+        ],
+    )
+    assert r2.completion_text == "reply-1"
+    assert len(records) == 2
+    assert records[1]["warm_hit"] is False
+    assert records[1]["cold_reason"] == "process_dead"
+
+    # 3. Alive warm process that expires due to idle TTL -> cold_reason == "no_warm_session"
+    now[0] += 120.0
+    r3 = await pool.run_turn(
+        provider_id="p1",
+        provider_config={"id": "p1"},
+        session_id="s-warm-dead",
+        conversation_id="c1",
+        contexts=[
+            {"role": "user", "content": "hello 1"},
+            {"role": "assistant", "content": "reply-0"},
+            {"role": "user", "content": "hello 2"},
+            {"role": "assistant", "content": "reply-1"},
+            {"role": "user", "content": "hello 3"},
+        ],
+    )
+    assert r3.completion_text == "reply-2"
+    assert len(records) == 3
+    assert records[2]["warm_hit"] is False
+    assert records[2]["cold_reason"] == "no_warm_session"
+    assert spawned[1][2].terminated is True
+    await pool.close_all()
