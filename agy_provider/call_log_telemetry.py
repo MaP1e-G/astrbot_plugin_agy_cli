@@ -1,0 +1,410 @@
+"""Per-turn telemetry collection, sanitization, and shared call-log recorder hooks."""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+import time
+import uuid
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
+from typing import Any, Protocol
+
+from astrbot.api import logger
+
+from .config import PluginRuntimeConfig, ResolvedCliModelEffort
+from .context_sync import ContextSyncPayload, ContextSyncPlan
+from .media import compute_image_ref_digest
+from .protocol import CliErrorKind, classify_cli_error
+from .turn_stream import PromptAttemptState, RequestAbortedError
+
+__all__ = [
+    "CallLogRecorder",
+    "CallLogRecorderProtocol",
+    "TurnTelemetryCollector",
+    "get_shared_call_log_recorder",
+    "set_shared_call_log_recorder",
+]
+
+
+class CallLogRecorderProtocol(Protocol):
+    """Optional object interface accepted alongside plain callables for call log recording."""
+
+    def record_call(self, record: dict[str, Any]) -> Any: ...
+
+
+CallLogRecorder = Callable[[dict[str, Any]], Any] | CallLogRecorderProtocol
+
+_SHARED_CALL_LOG_RECORDER_LOCK = threading.Lock()
+_SHARED_CALL_LOG_RECORDER: CallLogRecorder | None = None
+
+
+def set_shared_call_log_recorder(recorder: CallLogRecorder | None) -> None:
+    """Register or clear the process-wide shared call log recorder."""
+    global _SHARED_CALL_LOG_RECORDER
+    with _SHARED_CALL_LOG_RECORDER_LOCK:
+        _SHARED_CALL_LOG_RECORDER = recorder
+
+
+def get_shared_call_log_recorder() -> CallLogRecorder | None:
+    """Return the currently registered process-wide shared call log recorder, if any."""
+    with _SHARED_CALL_LOG_RECORDER_LOCK:
+        return _SHARED_CALL_LOG_RECORDER
+
+
+def _make_preview(text: str | None, max_len: int = 160) -> str:
+    if not text:
+        return ""
+    single_line = " ".join(text.split())
+    if len(single_line) <= max_len:
+        return single_line
+    return single_line[: max_len - 3] + "..."
+
+
+def _sanitize_image_url_for_log(image_url: str) -> str:
+    stripped = (image_url or "").strip()
+    if not stripped:
+        return ""
+    low = stripped.lower()
+    if low.startswith("data:"):
+        header = stripped.split(",", 1)[0]
+        digest = compute_image_ref_digest(stripped)[:16]
+        return f"{header},<redacted digest={digest} len={len(stripped)}>"
+    if low.startswith("base64://"):
+        digest = compute_image_ref_digest(stripped)[:16]
+        return f"base64://<redacted digest={digest} len={len(stripped)}>"
+    return stripped[:200]
+
+
+def _build_raw_contexts_snapshot(payload: ContextSyncPayload) -> dict[str, Any]:
+    messages_out: list[dict[str, Any]] = []
+    for msg in payload.messages:
+        parts_out: list[dict[str, Any]] = []
+        for part in msg.parts:
+            if part.kind == "image":
+                parts_out.append(
+                    {
+                        "kind": "image",
+                        "image_id": part.image_id,
+                        "image_url": _sanitize_image_url_for_log(part.image_url),
+                    }
+                )
+            elif part.kind in ("text", "think"):
+                item: dict[str, Any] = {"kind": part.kind, "text": part.text}
+                if part.no_save:
+                    item["no_save"] = True
+                parts_out.append(item)
+            else:
+                parts_out.append({"kind": part.kind})
+        messages_out.append({"role": msg.role, "parts": parts_out})
+    return {
+        "system_prompt": payload.system_text,
+        "messages": messages_out,
+    }
+
+
+def _classify_turn_error_kind(
+    err_msg: str,
+    stderr_lines: Sequence[str],
+    *,
+    is_circuit_breaker: bool = False,
+) -> str:
+    if is_circuit_breaker:
+        return "circuit_breaker"
+    if "headless 模式下被拒绝" in err_msg:
+        return "ask_denial"
+    if "未返回有效文本内容" in err_msg:
+        return "empty_reply"
+    classified = classify_cli_error(err_msg, stderr_lines)
+    if classified != CliErrorKind.UNKNOWN:
+        return classified.value
+    if "工作区" in err_msg or "workspace" in err_msg.lower():
+        return "workspace_error"
+    return CliErrorKind.UNKNOWN.value
+
+
+def _invoke_call_log_recorder(recorder: CallLogRecorder, record: dict[str, Any]) -> None:
+    try:
+        record_fn = getattr(recorder, "record_call", None)
+        if callable(record_fn):
+            record_fn(record)
+        else:
+            recorder(record)  # type: ignore[operator]
+    except Exception as exc:
+        logger.warning("Failed to record agy call log: %s", exc)
+
+
+class TurnTelemetryCollector:
+    """Encapsulates per-turn telemetry state, outcome classification, and one-shot emission."""
+
+    def __init__(
+        self,
+        *,
+        runtime_cfg: PluginRuntimeConfig,
+        clock: Callable[[], float],
+        turn_started_at: float | None = None,
+        created_at: float | None = None,
+        provider_id: str,
+        effective_model: str,
+        session_id: str | None,
+        conversation_id: str | None,
+        is_stream: bool,
+        is_stateless: bool,
+        pool_recorder: CallLogRecorder | None = None,
+        attempt_state: PromptAttemptState | None = None,
+    ) -> None:
+        self._clock = clock
+        self.turn_started_at = clock() if turn_started_at is None else turn_started_at
+        self.created_at = time.time() if created_at is None else created_at
+        self.provider_id = provider_id
+        self.effective_model = effective_model
+        self.session_id = session_id
+        self.conversation_id = conversation_id
+        self.is_stream = is_stream
+        self.is_stateless = is_stateless
+        self.attempt_state = attempt_state if attempt_state is not None else PromptAttemptState()
+
+        recorder = pool_recorder if pool_recorder is not None else get_shared_call_log_recorder()
+        call_log_enabled = bool(getattr(runtime_cfg, "call_log_enabled", False))
+        self._recorder = recorder
+        self.should_record = call_log_enabled and recorder is not None
+        self.record_prompt = bool(getattr(runtime_cfg, "call_log_record_prompt", True))
+        self.record_response = bool(getattr(runtime_cfg, "call_log_record_response", True))
+        self.record_tools = bool(getattr(runtime_cfg, "call_log_record_tools", True))
+        self.record_thinking = bool(getattr(runtime_cfg, "call_log_record_thinking", True))
+        self.record_raw_contexts = bool(getattr(runtime_cfg, "call_log_record_raw_contexts", False))
+
+        self.payload: ContextSyncPayload | None = None
+        self.resolved: ResolvedCliModelEffort | None = None
+        self.plan: ContextSyncPlan | None = None
+        self.initial_warm_hit: bool | None = None
+        self.initial_cold_reason: str | None = None
+        self.rendered_prompt: str | None = None
+        self.active_handle: Any = None
+        self.turn_stderr_start_seq = 0
+        self.captured_pid = 0
+        self.captured_agy_cid = ""
+        self.captured_num_turns = 0
+        self.captured_stderr_lines: list[str] = []
+        self.stderr_for_classify: list[str] = []
+        self.effort_retried = False
+        self.empty_retry_used = 0
+        self.turn_completed = False
+        self.status_finalized = False
+        self.terminal_status = "error"
+        self.terminal_error_kind = ""
+        self.terminal_error_message = ""
+        self.terminal_final_text: str | None = None
+        self.terminal_usage: Any = None
+        self.record_emitted = False
+
+    @property
+    def capture_thinking(self) -> bool:
+        return self.should_record and self.record_thinking
+
+    @property
+    def capture_tools(self) -> bool:
+        return self.should_record and self.record_tools
+
+    def bind_handle(self, handle: Any, plan: ContextSyncPlan) -> None:
+        """Attach the current attempt's handle and sync plan, capturing initial warm/cold state."""
+        self.active_handle = handle
+        self.plan = plan
+        self.turn_stderr_start_seq = handle.stderr_seq
+        if self.initial_warm_hit is None:
+            self.initial_warm_hit = plan.warm_hit
+            self.initial_cold_reason = plan.cold_reason
+        self.snapshot_handle()
+
+    def release_handle(self) -> None:
+        """Snapshot telemetry from the active handle and detach it before disposal."""
+        self.snapshot_handle()
+        self.active_handle = None
+
+    def snapshot_handle(self, handle: Any | None = None) -> None:
+        """Capture PID, conversation id, turn count, and stderr delta from the active handle."""
+        target = self.active_handle if handle is None else handle
+        if target is None:
+            return
+        pid_val = int(getattr(target.proc, "pid", 0) or 0)
+        if pid_val:
+            self.captured_pid = pid_val
+        if target.agy_conversation_id:
+            self.captured_agy_cid = target.agy_conversation_id
+        self.captured_num_turns = target.num_turns
+        delta_lines = target.stderr_delta_since(self.turn_stderr_start_seq)
+        self.stderr_for_classify = delta_lines
+        if self.should_record and self.record_tools:
+            self.captured_stderr_lines = delta_lines
+
+    def mark_circuit_breaker_error(self, exc: BaseException) -> None:
+        """Record a pre-flight circuit breaker rejection before raising."""
+        self.status_finalized = True
+        self.terminal_status = "error"
+        self.terminal_error_kind = "circuit_breaker"
+        self.terminal_error_message = str(exc) or type(exc).__name__
+
+    def mark_success(self, final_response: Any) -> None:
+        """Record successful completion and capture final response text, usage, and handle state."""
+        self.turn_completed = True
+        self.status_finalized = True
+        self.terminal_status = "success"
+        self.terminal_error_kind = ""
+        self.terminal_error_message = ""
+        self.terminal_final_text = final_response.completion_text
+        self.terminal_usage = final_response.usage
+        self.snapshot_handle()
+
+    def mark_cancelled(self, exc: BaseException) -> None:
+        """Record cancellation or generator exit if no terminal status has been finalized yet."""
+        self.snapshot_handle()
+        if not self.turn_completed and not self.status_finalized:
+            self.status_finalized = True
+            self.terminal_status = "aborted"
+            is_cancel = isinstance(exc, asyncio.CancelledError)
+            self.terminal_error_kind = "cancelled" if is_cancel else "generator_exit"
+            self.terminal_error_message = str(exc) or (
+                "请求已取消" if is_cancel else "流式输出已中止"
+            )
+
+    def mark_exception(self, exc: Exception, *, timeout_seconds: float | None = None) -> str:
+        """Classify and record an exception if status is not yet finalized; return error text."""
+        err_msg = str(exc) or type(exc).__name__
+        if isinstance(exc, TimeoutError) and timeout_seconds is not None:
+            err_msg = f"等待 agy 响应超时 ({timeout_seconds:.0f}s)"
+        self.snapshot_handle()
+        if not self.status_finalized:
+            self.status_finalized = True
+            if isinstance(exc, TimeoutError):
+                self.terminal_status = "timeout"
+                self.terminal_error_kind = "timeout"
+            elif isinstance(exc, RequestAbortedError):
+                self.terminal_status = "aborted"
+                self.terminal_error_kind = "aborted"
+            else:
+                self.terminal_status = "error"
+                self.terminal_error_kind = _classify_turn_error_kind(
+                    err_msg, self.stderr_for_classify
+                )
+            self.terminal_error_message = err_msg
+        return err_msg
+
+    def _build_record(self) -> dict[str, Any]:
+        self.snapshot_handle()
+        latency_ms = max(0, int(round((self._clock() - self.turn_started_at) * 1000)))
+        ttft_ms = (
+            max(0, int(round((self.attempt_state.first_text_at - self.turn_started_at) * 1000)))
+            if self.attempt_state.first_text_at is not None
+            else None
+        )
+        in_tokens = int(getattr(self.terminal_usage, "input_other", 0) or 0)
+        cached_tokens = int(getattr(self.terminal_usage, "input_cached", 0) or 0)
+        out_tokens = int(getattr(self.terminal_usage, "output", 0) or 0)
+        total_tokens = in_tokens + cached_tokens + out_tokens
+
+        if self.payload is not None:
+            context_msg_count = len(self.payload.messages)
+            sent_msgs = (
+                self.plan.messages_to_send if self.plan is not None else self.payload.messages
+            )
+            sent_msg_count = len(self.plan.messages_to_send) if self.plan is not None else 0
+            img_count = sum(1 for msg in sent_msgs for part in msg.parts if part.kind == "image")
+        else:
+            context_msg_count = 0
+            sent_msg_count = 0
+            img_count = 0
+
+        prompt_chars = len(self.rendered_prompt) if self.rendered_prompt is not None else 0
+        resp_chars = len(self.terminal_final_text) if self.terminal_final_text is not None else 0
+        created_at_iso = (
+            datetime.fromtimestamp(self.created_at, tz=UTC).isoformat().replace("+00:00", "Z")
+        )
+
+        return {
+            "id": uuid.uuid4().hex,
+            "created_at": self.created_at,
+            "created_at_iso": created_at_iso,
+            "provider_id": str(self.provider_id or ""),
+            "model": self.effective_model,
+            "cli_model": self.resolved.cli_model if self.resolved is not None else "",
+            "cli_effort": self.resolved.cli_effort if self.resolved is not None else "",
+            "session_id": str(self.session_id or ""),
+            "conversation_id": str(self.conversation_id or ""),
+            "agy_conversation_id": self.captured_agy_cid,
+            "pid": self.captured_pid,
+            "is_stream": bool(self.is_stream),
+            "is_stateless": bool(self.is_stateless),
+            "warm_hit": bool(self.initial_warm_hit) if self.initial_warm_hit is not None else False,
+            "cold_reason": self.initial_cold_reason if self.initial_cold_reason is not None else "",
+            "num_turns": self.captured_num_turns,
+            "status": self.terminal_status,
+            "error_kind": self.terminal_error_kind,
+            "error_message": self.terminal_error_message,
+            "latency_ms": latency_ms,
+            "ttft_ms": ttft_ms,
+            "empty_retry_used": int(self.empty_retry_used),
+            "effort_retried": bool(self.effort_retried),
+            "input_tokens": in_tokens,
+            "cached_tokens": cached_tokens,
+            "output_tokens": out_tokens,
+            "total_tokens": total_tokens,
+            "context_message_count": context_msg_count,
+            "sent_message_count": sent_msg_count,
+            "image_count": img_count,
+            "prompt_chars": prompt_chars,
+            "response_chars": resp_chars,
+            "tool_call_count": self.attempt_state.tool_call_count,
+            "tool_error_count": self.attempt_state.tool_error_count,
+            "prompt_preview": (
+                _make_preview(self.rendered_prompt)
+                if (self.record_prompt and self.rendered_prompt)
+                else ""
+            ),
+            "response_preview": (
+                _make_preview(self.terminal_final_text)
+                if (self.record_response and self.terminal_final_text)
+                else ""
+            ),
+            "stdin_prompt": (
+                self.rendered_prompt
+                if (self.record_prompt and self.rendered_prompt is not None)
+                else None
+            ),
+            "final_response": (
+                self.terminal_final_text
+                if (self.record_response and self.terminal_final_text is not None)
+                else None
+            ),
+            "progress_segments": (
+                tuple(self.attempt_state.sent_progress_segments) if self.record_response else None
+            ),
+            "thinking_text": (
+                "".join(self.attempt_state.thinking_chunks) if self.record_thinking else None
+            ),
+            "tool_events": tuple(self.attempt_state.tool_events) if self.record_tools else None,
+            "stderr_lines": tuple(self.captured_stderr_lines) if self.record_tools else None,
+            "raw_contexts": (
+                _build_raw_contexts_snapshot(self.payload)
+                if (self.record_raw_contexts and self.payload is not None)
+                else None
+            ),
+            "recorded_flags": {
+                "prompt": self.record_prompt,
+                "response": self.record_response,
+                "tools": self.record_tools,
+                "thinking": self.record_thinking,
+                "raw_contexts": self.record_raw_contexts,
+            },
+        }
+
+    def emit_once(self) -> None:
+        """Build and submit the call log record at most once, isolating any errors."""
+        if not self.should_record or self.record_emitted:
+            return
+        self.record_emitted = True
+        assert self._recorder is not None
+        try:
+            record = self._build_record()
+            _invoke_call_log_recorder(self._recorder, record)
+        except Exception as exc:
+            logger.warning("Failed to build agy call log record: %s", exc)

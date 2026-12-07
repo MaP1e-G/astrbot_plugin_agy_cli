@@ -90,6 +90,14 @@ _THINKING_TEXT_KEYS: tuple[str, ...] = (
     "content",
     "delta",
 )
+_THINKING_DELTA_KEYS: frozenset[str] = frozenset(
+    {
+        "thinking_delta",
+        "thought_delta",
+        "reasoning_delta",
+        "delta",
+    }
+)
 _TOOL_ARG_DETAIL_KEYS: tuple[str, ...] = (
     "command",
     "arguments",
@@ -156,6 +164,7 @@ class ParsedStreamEvent:
     usage: dict[str, Any] = field(default_factory=dict)
     step_id: str = ""
     thinking_text: str = ""
+    thinking_is_delta: bool = False
     tool_name: str = ""
     mcp_server: str = ""
     tool_state: str = ""
@@ -245,19 +254,20 @@ def _truncate_detail(text: str, limit: int = _MAX_TOOL_DETAIL_CHARS) -> str:
     return text[: limit - 3] + "..."
 
 
-def _extract_thinking_text(*sources: Mapping[str, Any]) -> str:
+def _extract_thinking_text(*sources: Mapping[str, Any]) -> tuple[str, bool]:
     for source in sources:
         if not isinstance(source, Mapping):
             continue
         for key in _THINKING_TEXT_KEYS:
             val = source.get(key)
+            is_delta = key in _THINKING_DELTA_KEYS
             if isinstance(val, str) and val:
-                return val
+                return val, is_delta
             if isinstance(val, (Mapping, list)):
                 flat = _flatten_text(val)
                 if flat:
-                    return flat
-    return ""
+                    return flat, is_delta
+    return "", False
 
 
 def _format_detail_value(value: object) -> str:
@@ -401,10 +411,12 @@ def parse_stream_event(payload: Mapping[str, Any]) -> ParsedStreamEvent:
             )
 
         if st_type in ("thought", "thinking", "reasoning"):
+            thinking_text, thinking_is_delta = _extract_thinking_text(step, payload)
             return ParsedStreamEvent(
                 kind=StreamEventKind.THINKING,
                 step_id=step_id,
-                thinking_text=_extract_thinking_text(step, payload),
+                thinking_text=thinking_text,
+                thinking_is_delta=thinking_is_delta,
             )
 
         delta_piece = (
@@ -441,10 +453,12 @@ def parse_stream_event(payload: Mapping[str, Any]) -> ParsedStreamEvent:
             )
         )
         if has_think or any(hint in st_type for hint in _THINK_STEP_HINTS):
+            thinking_text, thinking_is_delta = _extract_thinking_text(step, payload)
             return ParsedStreamEvent(
                 kind=StreamEventKind.THINKING,
                 step_id=step_id,
-                thinking_text=_extract_thinking_text(step, payload),
+                thinking_text=thinking_text,
+                thinking_is_delta=thinking_is_delta,
             )
 
         return ParsedStreamEvent(kind=StreamEventKind.OTHER, step_id=step_id)
@@ -452,9 +466,11 @@ def parse_stream_event(payload: Mapping[str, Any]) -> ParsedStreamEvent:
     if ev_type in ("thought", "thinking", "reasoning"):
         nested = payload.get(ev_type)
         nested_map = nested if isinstance(nested, Mapping) else {}
+        thinking_text, thinking_is_delta = _extract_thinking_text(payload, nested_map)
         return ParsedStreamEvent(
             kind=StreamEventKind.THINKING,
-            thinking_text=_extract_thinking_text(payload, nested_map),
+            thinking_text=thinking_text,
+            thinking_is_delta=thinking_is_delta,
         )
 
     if ev_type in ("assistant", "delta", "text", "content_block_delta"):

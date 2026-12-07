@@ -59,6 +59,8 @@ class PromptAttemptState:
     tool_events: list[dict[str, Any]] = field(default_factory=list)
     tool_call_count: int = 0
     tool_error_count: int = 0
+    seen_tool_call_step_ids: set[str] = field(default_factory=set)
+    seen_tool_error_step_ids: set[str] = field(default_factory=set)
 
 
 def _record_tool_event(
@@ -372,9 +374,15 @@ async def stream_single_prompt(
                 active_handle.agy_conversation_id = ev.conversation_id
         elif ev.kind in (StreamEventKind.TOOL_CALL, StreamEventKind.TOOL_ERROR):
             if ev.kind == StreamEventKind.TOOL_CALL:
-                state.tool_call_count += 1
+                if not ev.step_id or ev.step_id not in state.seen_tool_call_step_ids:
+                    if ev.step_id:
+                        state.seen_tool_call_step_ids.add(ev.step_id)
+                    state.tool_call_count += 1
             else:
-                state.tool_error_count += 1
+                if not ev.step_id or ev.step_id not in state.seen_tool_error_step_ids:
+                    if ev.step_id:
+                        state.seen_tool_error_step_ids.add(ev.step_id)
+                    state.tool_error_count += 1
             if capture_tools:
                 _record_tool_event(state, ev, clock=clock, turn_started_at=turn_started_at)
             current_full_step_id = None
@@ -395,13 +403,17 @@ async def stream_single_prompt(
                     last_thinking_text = ""
                 if ev.step_id:
                     last_thinking_step_id = ev.step_id
-                if last_thinking_text and ev.thinking_text.startswith(last_thinking_text):
-                    think_delta = ev.thinking_text[len(last_thinking_text) :]
+                if ev.thinking_is_delta:
+                    last_thinking_text = ""
+                    state.thinking_chunks.append(ev.thinking_text)
                 else:
-                    think_delta = ev.thinking_text
-                last_thinking_text = ev.thinking_text
-                if think_delta:
-                    state.thinking_chunks.append(think_delta)
+                    if last_thinking_text and ev.thinking_text.startswith(last_thinking_text):
+                        think_delta = ev.thinking_text[len(last_thinking_text) :]
+                    else:
+                        think_delta = ev.thinking_text
+                    last_thinking_text = ev.thinking_text
+                    if think_delta:
+                        state.thinking_chunks.append(think_delta)
         elif ev.kind == StreamEventKind.OTHER:
             current_full_step_id = None
             current_full_step_text = ""

@@ -75,34 +75,6 @@ EXPECTED_CALL_LOG_KEYS: frozenset[str] = frozenset(
 )
 
 
-class _TelemetryRuntimeCfgProxy:
-    """Expose call_log_* attributes cleanly both before and after config merge."""
-
-    def __init__(self, base: PluginRuntimeConfig, **call_log_flags: Any) -> None:
-        self._base = base
-        self._call_log_flags = call_log_flags
-
-    def __getattr__(self, name: str) -> Any:
-        if name in self._call_log_flags:
-            return self._call_log_flags[name]
-        return getattr(self._base, name)
-
-
-class _TelemetryConfigStore(RuntimeConfigStore):
-    """RuntimeConfigStore returning a config proxy with call_log_* overrides."""
-
-    def __init__(
-        self,
-        base: PluginRuntimeConfig,
-        **call_log_flags: Any,
-    ) -> None:
-        super().__init__(base)
-        self._call_log_flags = dict(call_log_flags)
-
-    def get(self) -> Any:
-        return _TelemetryRuntimeCfgProxy(super().get(), **self._call_log_flags)
-
-
 def _make_roots(tmp_path: Path, ws: Path) -> McpDiscoveryRoots:
     return McpDiscoveryRoots(
         workspace_dir=ws,
@@ -120,16 +92,9 @@ def _make_telemetry_pool(
     call_log_flags: dict[str, Any] | None = None,
     clock_fn: Any = None,
     recorder: Any = None,
-) -> tuple[AgyProcessPool, Path, _TelemetryConfigStore]:
+) -> tuple[AgyProcessPool, Path, RuntimeConfigStore]:
     ws = tmp_path / "ws"
     data_dir = tmp_path / "plugin_data"
-    base_cfg = PluginRuntimeConfig.from_mapping(
-        {
-            "executable": "agy",
-            "workspace_dir": str(ws),
-            **(runtime_overrides or {}),
-        }
-    )
     flags = {
         "call_log_enabled": True,
         "call_log_record_prompt": True,
@@ -139,7 +104,15 @@ def _make_telemetry_pool(
         "call_log_record_raw_contexts": False,
         **(call_log_flags or {}),
     }
-    store = _TelemetryConfigStore(base_cfg, **flags)
+    cfg = PluginRuntimeConfig.from_mapping(
+        {
+            "executable": "agy",
+            "workspace_dir": str(ws),
+            **flags,
+            **(runtime_overrides or {}),
+        }
+    )
+    store = RuntimeConfigStore(cfg)
     pool = AgyProcessPool(
         store,
         data_dir=data_dir,
@@ -511,7 +484,7 @@ async def test_stream_single_prompt_ttft_thinking_dedup_and_tool_cap() -> None:
     assert len(chunks) == 2
     assert "".join(state.thinking_chunks) == "AB"
     assert state.first_text_at is not None
-    assert state.tool_call_count == 3
+    assert state.tool_call_count == 1
     # Same state ("RUNNING") merged in-place; state transition ("DONE") appended -> 2 entries
     assert len(state.tool_events) == 2
     assert state.tool_events[0]["state"] == "RUNNING"
@@ -664,8 +637,10 @@ async def test_telemetry_disabled_vs_shared_recorder_and_provider_stream_sync(
             )
 
         ws = tmp_path / "on" / "ws"
-        base_cfg = PluginRuntimeConfig.from_mapping({"executable": "agy", "workspace_dir": str(ws)})
-        store = _TelemetryConfigStore(base_cfg, call_log_enabled=True)
+        cfg = PluginRuntimeConfig.from_mapping(
+            {"executable": "agy", "workspace_dir": str(ws), "call_log_enabled": True}
+        )
+        store = RuntimeConfigStore(cfg)
         provider = AgyCliProvider(
             {
                 "id": "prov-main",
@@ -1167,3 +1142,187 @@ async def test_all_terminal_outcomes_and_effort_retry_and_recorder_isolation(
         )
     assert res_iso.completion_text == "still works"
     await pool_iso.close_all()
+
+
+def test_protocol_thinking_is_delta_distinguishes_delta_and_full_keys() -> None:
+    for delta_key in ("thinking_delta", "thought_delta", "reasoning_delta", "delta"):
+        ev_step = parse_stream_event(
+            {
+                "event": "step_update",
+                "step_update": {"step_type": "thought", "step_id": "t1", delta_key: "part"},
+            }
+        )
+        assert ev_step.kind == StreamEventKind.THINKING
+        assert ev_step.thinking_text == "part"
+        assert ev_step.thinking_is_delta is True
+
+        ev_top = parse_stream_event({"event": "thinking", delta_key: "part"})
+        assert ev_top.kind == StreamEventKind.THINKING
+        assert ev_top.thinking_text == "part"
+        assert ev_top.thinking_is_delta is True
+
+    for full_key in ("thinking", "thought", "reasoning", "text", "content"):
+        ev_step = parse_stream_event(
+            {
+                "event": "step_update",
+                "step_update": {"step_type": "thought", "step_id": "t2", full_key: "full"},
+            }
+        )
+        assert ev_step.kind == StreamEventKind.THINKING
+        assert ev_step.thinking_text == "full"
+        assert ev_step.thinking_is_delta is False
+
+        ev_top = parse_stream_event({"event": "thought", full_key: "full"})
+        assert ev_top.kind == StreamEventKind.THINKING
+        assert ev_top.thinking_text == "full"
+        assert ev_top.thinking_is_delta is False
+
+
+async def test_stream_single_prompt_thinking_delta_preserves_repeats_and_tool_step_dedup() -> None:
+    from collections import deque
+
+    from agy_provider.runner import CircuitBreaker
+    from tests.conftest import _FakeStreamReader, _FakeStreamWriter
+
+    class _DummyHandle:
+        def __init__(self, stdout_lines: list[dict[str, Any]]) -> None:
+            self.alive = True
+            self.num_turns = 0
+            self.agy_conversation_id = ""
+            self.stderr_seq = 0
+            self.stderr_lines: deque[tuple[int, str]] = deque()
+            reader = _FakeStreamReader()
+            for obj in stdout_lines:
+                reader.feed_json(obj)
+            reader.feed_eof()
+            writer = _FakeStreamWriter()
+
+            class _Proc:
+                stdin = writer
+                stdout = reader
+                returncode = None
+
+            self.proc = _Proc()
+
+        def stderr_delta_since(self, _seq: int) -> list[str]:
+            return []
+
+    events: list[dict[str, Any]] = [
+        # Delta thinking chunks with consecutive identical/prefix-matching payloads
+        {
+            "event": "step_update",
+            "step_update": {"step_type": "thought", "step_id": "t1", "thought_delta": "\n"},
+        },
+        {
+            "event": "step_update",
+            "step_update": {"step_type": "thought", "step_id": "t1", "thought_delta": "\n"},
+        },
+        {
+            "event": "step_update",
+            "step_update": {"step_type": "thought", "step_id": "t1", "thought_delta": "a"},
+        },
+        {
+            "event": "step_update",
+            "step_update": {"step_type": "thought", "step_id": "t1", "thought_delta": "ab"},
+        },
+        # Cumulative non-delta thinking still deduplicates prefixes per step_id
+        {
+            "event": "step_update",
+            "step_update": {"step_type": "thought", "step_id": "t2", "thought": "X"},
+        },
+        {
+            "event": "step_update",
+            "step_update": {"step_type": "thought", "step_id": "t2", "thought": "XY"},
+        },
+        # Delta resets cumulative tracking so a following cumulative frame isn't prefix-stripped
+        {
+            "event": "step_update",
+            "step_update": {"step_type": "thought", "step_id": "t2", "thought_delta": "Z"},
+        },
+        # Multiple step_update frames with same step_id -> tool_call_count == 1
+        {
+            "event": "step_update",
+            "step_update": {
+                "step_type": "tool_call",
+                "step_id": "call-1",
+                "tool_name": "grep",
+                "state": "PENDING",
+            },
+        },
+        {
+            "event": "step_update",
+            "step_update": {
+                "step_type": "tool_call",
+                "step_id": "call-1",
+                "tool_name": "grep",
+                "state": "RUNNING",
+            },
+        },
+        {
+            "event": "step_update",
+            "step_update": {
+                "step_type": "tool_call",
+                "step_id": "call-1",
+                "tool_name": "grep",
+                "state": "DONE",
+                "output": "matched",
+            },
+        },
+        # Multiple error frames with same step_id -> tool_error_count == 1
+        {
+            "event": "step_update",
+            "step_update": {
+                "step_type": "tool",
+                "step_id": "err-1",
+                "tool_name": "write",
+                "state": "FAILED",
+                "error": "denied",
+            },
+        },
+        {
+            "event": "step_update",
+            "step_update": {
+                "step_type": "tool",
+                "step_id": "err-1",
+                "tool_name": "write",
+                "state": "FAILED",
+                "error": "denied",
+            },
+        },
+        # Empty step_id increments normally without deduplication
+        {
+            "event": "step_update",
+            "step_update": {"step_type": "tool_call", "tool_name": "ping", "state": "DONE"},
+        },
+        {
+            "event": "step_update",
+            "step_update": {"step_type": "tool_call", "tool_name": "ping", "state": "DONE"},
+        },
+        {"event": "result", "result": {"status": "SUCCESS", "response": "done"}},
+    ]
+
+    state = PromptAttemptState()
+    async for _ in stream_single_prompt(
+        active_handle=_DummyHandle(events),
+        prompt_text="hi",
+        deadline=999.0,
+        abort_signal=None,
+        runtime_cfg=PluginRuntimeConfig(),
+        effort_retried=False,
+        from_global_default=False,
+        state=state,
+        clock=lambda: 10.0,
+        is_closing=lambda: False,
+        shutdown_event=asyncio.Event(),
+        circuit_breaker=CircuitBreaker(),
+        drain_stderr_briefly=lambda _h: asyncio.sleep(0),
+        turn_started_at=10.0,
+        capture_thinking=True,
+        capture_tools=True,
+    ):
+        pass
+
+    assert "".join(state.thinking_chunks) == "\n\naabXYZ"
+    assert state.tool_call_count == 3  # 1 ("call-1") + 2 (empty step_id)
+    assert state.tool_error_count == 1  # 1 ("err-1")
+    assert len(state.tool_events) == 6
