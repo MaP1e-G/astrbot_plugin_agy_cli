@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import copy
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 from astrbot.api import logger
@@ -14,6 +15,7 @@ from astrbot.api.star import Context, Star
 from astrbot.core.provider.register import provider_cls_map, provider_registry
 
 if __package__:
+    from .agy_provider.call_log_service import CallLogService, call_log_config_dict
     from .agy_provider.config import DEFAULT_CONFIG_TMPL, PROVIDER_TYPE_NAME
     from .agy_provider.provider import (
         RUNTIME_CONFIG_STORE,
@@ -22,6 +24,7 @@ if __package__:
         clear_active_llm_event,
     )
 else:
+    from agy_provider.call_log_service import CallLogService, call_log_config_dict
     from agy_provider.config import DEFAULT_CONFIG_TMPL, PROVIDER_TYPE_NAME
     from agy_provider.provider import (
         RUNTIME_CONFIG_STORE,
@@ -29,6 +32,16 @@ else:
         bind_active_llm_event,
         clear_active_llm_event,
     )
+
+
+def _resolve_plugin_data_dir() -> Path:
+    try:
+        from astrbot.api.star import StarTools
+
+        return Path(StarTools.get_data_dir("astrbot_plugin_agy_cli"))
+    except Exception:
+        return Path.cwd() / ".tmp_plugin_data" / "astrbot_plugin_agy_cli"
+
 
 _HANDOFF_ATTR = "_agy_cli_reload_handoff"
 
@@ -78,10 +91,17 @@ class Main(Star):
         super().__init__(context, config)
         if not hasattr(self, "config") or self.config is None:
             self.config = config if config is not None else {}
+        self._call_log_service = CallLogService()
 
     async def initialize(self) -> None:
         """Publish plugin runtime config, register adapter, and rebind instances on hot reload."""
-        RUNTIME_CONFIG_STORE.update(getattr(self, "config", None))
+        runtime_cfg = RUNTIME_CONFIG_STORE.update(getattr(self, "config", None))
+        await self._call_log_service.start(
+            runtime_cfg,
+            data_dir=_resolve_plugin_data_dir(),
+            providers_getter=self._collect_provider_statuses,
+            config_getter=lambda: call_log_config_dict(RUNTIME_CONFIG_STORE.get()),
+        )
         _register_provider_adapter()
 
         pm = getattr(self.context, "provider_manager", None)
@@ -163,6 +183,10 @@ class Main(Star):
                                 exc,
                             )
         finally:
+            try:
+                await self._call_log_service.stop()
+            except Exception as exc:
+                logger.warning("Failed to stop CallLogService during unload: %s", exc)
             clear_active_llm_event()
             _unregister_provider_adapter()
 
@@ -214,6 +238,17 @@ class Main(Star):
         inst_map = getattr(pm, "inst_map", {})
         return [inst for inst in inst_map.values() if _is_managed_inst(inst)]
 
+    def _collect_provider_statuses(self) -> list[dict[str, Any]]:
+        statuses: list[dict[str, Any]] = []
+        for inst in self._iter_managed_providers():
+            get_status = getattr(inst, "get_status", None)
+            if callable(get_status):
+                try:
+                    statuses.append(dict(get_status()))
+                except Exception as exc:
+                    logger.debug("Failed to collect status for provider %r: %s", inst, exc)
+        return statuses
+
     @filter.command_group("agy")
     def agy(self) -> None:
         """Antigravity CLI Provider 运维指令组"""
@@ -229,6 +264,7 @@ class Main(Star):
         lines = [
             f"Agy CLI Provider 状态 (受管实例: {len(managed)})",
             f"enabled_mcp_servers: {mcp_list}",
+            self._call_log_service.get_status_line(),
         ]
         if not managed:
             lines.append("当前无已启用的 agy_cli_chat_completion 实例。")
