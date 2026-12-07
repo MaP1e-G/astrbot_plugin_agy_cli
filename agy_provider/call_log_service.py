@@ -184,6 +184,8 @@ class CallLogService:
                     config.call_log_port,
                     self._web_error,
                 )
+            else:
+                logger.info("AGY Call Logs Viewer started: %s (db=%s)", web_server.url, db_path)
 
     def enqueue(self, record: CallLogRecord | Mapping[str, Any]) -> None:
         """Non-blocking hot-path hook to enqueue a call log record for background persistence."""

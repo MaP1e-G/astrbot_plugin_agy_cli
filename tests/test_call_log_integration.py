@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import logging
 import socket
 import time
 import uuid
@@ -135,7 +136,7 @@ def _restore_shared_recorder_and_runtime_config():
 
 
 async def test_default_disabled_creates_no_db_no_port_and_reports_disabled(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     data_dir = tmp_path / "plugin_data"
     ws = tmp_path / "ws"
@@ -157,7 +158,13 @@ async def test_default_disabled_creates_no_db_no_port_and_reports_disabled(
 
     star = main_mod.Main(ctx, {"workspace_dir": str(ws)})
     try:
-        await star.initialize()
+        with caplog.at_level(logging.INFO, logger="astrbot"):
+            await star.initialize()
+        assert not any(
+            "AGY Call Logs Viewer started" in rec.getMessage()
+            or "http://127.0.0.1:" in rec.getMessage()
+            for rec in caplog.records
+        )
         assert star._call_log_service.enabled is False
         assert star._call_log_service.running is False
         assert star._call_log_service.url == ""
@@ -175,7 +182,7 @@ async def test_default_disabled_creates_no_db_no_port_and_reports_disabled(
 
 
 async def test_end_to_end_enabled_provider_turn_http_api_and_ui(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     data_dir = tmp_path / "plugin_data"
     ws = tmp_path / "ws"
@@ -314,9 +321,15 @@ async def test_end_to_end_enabled_provider_turn_http_api_and_ui(
     }
     star = main_mod.Main(ctx, plugin_cfg)
     try:
-        await star.initialize()
+        with caplog.at_level(logging.INFO, logger="astrbot"):
+            await star.initialize()
         await pm.initialize_all()
 
+        expected_url = f"http://127.0.0.1:{port}/"
+        info_messages = [rec.getMessage() for rec in caplog.records if rec.levelno == logging.INFO]
+        assert any(
+            "AGY Call Logs Viewer started:" in msg and expected_url in msg for msg in info_messages
+        )
         assert star._call_log_service.enabled is True
         assert star._call_log_service.running is True
         assert star._call_log_service.url == f"http://127.0.0.1:{port}/"
