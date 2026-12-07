@@ -1,0 +1,1169 @@
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from agy_provider.config import AgyProviderError, PluginRuntimeConfig, RuntimeConfigStore
+from agy_provider.context_sync import (
+    WarmSessionSnapshot,
+    build_sync_payload,
+    compute_assistant_turn_fp,
+    plan_context_sync,
+)
+from agy_provider.protocol import StreamEventKind, parse_stream_event
+from agy_provider.provider import AgyCliProvider
+from agy_provider.runner import (
+    AgyProcessPool,
+    get_shared_call_log_recorder,
+    set_shared_call_log_recorder,
+)
+from agy_provider.security import McpDiscoveryRoots
+from agy_provider.turn_stream import PromptAttemptState, stream_single_prompt
+from tests.conftest import FakeAgyProcess
+
+EXPECTED_CALL_LOG_KEYS: frozenset[str] = frozenset(
+    {
+        "id",
+        "created_at",
+        "created_at_iso",
+        "provider_id",
+        "model",
+        "cli_model",
+        "cli_effort",
+        "session_id",
+        "conversation_id",
+        "agy_conversation_id",
+        "pid",
+        "is_stream",
+        "is_stateless",
+        "warm_hit",
+        "cold_reason",
+        "num_turns",
+        "status",
+        "error_kind",
+        "error_message",
+        "latency_ms",
+        "ttft_ms",
+        "empty_retry_used",
+        "effort_retried",
+        "input_tokens",
+        "cached_tokens",
+        "output_tokens",
+        "total_tokens",
+        "context_message_count",
+        "sent_message_count",
+        "image_count",
+        "prompt_chars",
+        "response_chars",
+        "tool_call_count",
+        "tool_error_count",
+        "prompt_preview",
+        "response_preview",
+        "stdin_prompt",
+        "final_response",
+        "progress_segments",
+        "thinking_text",
+        "tool_events",
+        "stderr_lines",
+        "raw_contexts",
+        "recorded_flags",
+    }
+)
+
+
+class _TelemetryRuntimeCfgProxy:
+    """Expose call_log_* attributes cleanly both before and after config merge."""
+
+    def __init__(self, base: PluginRuntimeConfig, **call_log_flags: Any) -> None:
+        self._base = base
+        self._call_log_flags = call_log_flags
+
+    def __getattr__(self, name: str) -> Any:
+        if name in self._call_log_flags:
+            return self._call_log_flags[name]
+        return getattr(self._base, name)
+
+
+class _TelemetryConfigStore(RuntimeConfigStore):
+    """RuntimeConfigStore returning a config proxy with call_log_* overrides."""
+
+    def __init__(
+        self,
+        base: PluginRuntimeConfig,
+        **call_log_flags: Any,
+    ) -> None:
+        super().__init__(base)
+        self._call_log_flags = dict(call_log_flags)
+
+    def get(self) -> Any:
+        return _TelemetryRuntimeCfgProxy(super().get(), **self._call_log_flags)
+
+
+def _make_roots(tmp_path: Path, ws: Path) -> McpDiscoveryRoots:
+    return McpDiscoveryRoots(
+        workspace_dir=ws,
+        global_config_dir=tmp_path / "global_cfg",
+        builtin_plugins_dir=tmp_path / "builtin_plugins",
+        global_settings_path=tmp_path / "global_settings.json",
+    )
+
+
+def _make_telemetry_pool(
+    tmp_path: Path,
+    process_factory: Any,
+    *,
+    runtime_overrides: dict[str, Any] | None = None,
+    call_log_flags: dict[str, Any] | None = None,
+    clock_fn: Any = None,
+    recorder: Any = None,
+) -> tuple[AgyProcessPool, Path, _TelemetryConfigStore]:
+    ws = tmp_path / "ws"
+    data_dir = tmp_path / "plugin_data"
+    base_cfg = PluginRuntimeConfig.from_mapping(
+        {
+            "executable": "agy",
+            "workspace_dir": str(ws),
+            **(runtime_overrides or {}),
+        }
+    )
+    flags = {
+        "call_log_enabled": True,
+        "call_log_record_prompt": True,
+        "call_log_record_response": True,
+        "call_log_record_tools": True,
+        "call_log_record_thinking": True,
+        "call_log_record_raw_contexts": False,
+        **(call_log_flags or {}),
+    }
+    store = _TelemetryConfigStore(base_cfg, **flags)
+    pool = AgyProcessPool(
+        store,
+        data_dir=data_dir,
+        process_factory=process_factory,
+        clock=clock_fn,
+        mcp_discovery_roots=_make_roots(tmp_path, ws),
+        temp_dir=tmp_path / "sys_temp",
+        graceful_close_timeout=0.05,
+        call_log_recorder=recorder,
+    )
+    return pool, ws, store
+
+
+def _success_events(
+    text: str,
+    *,
+    cid: str = "agy-conv-1",
+    chunks: list[str] | None = None,
+    in_tok: int = 100,
+    cached_tok: int = 0,
+    out_tok: int = 20,
+    num_turns: int = 1,
+    explicit_response: str | None = None,
+) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = [{"event": "init", "conversation_id": cid}]
+    for ch in chunks or []:
+        events.append({"event": "assistant", "delta": ch})
+    events.append(
+        {
+            "event": "result",
+            "result": {
+                "status": "SUCCESS",
+                "conversation_id": cid,
+                "response": text if explicit_response is None else explicit_response,
+                "num_turns": num_turns,
+                "usage": {
+                    "input_tokens": in_tok,
+                    "cache_read_tokens": cached_tok,
+                    "output_tokens": out_tok,
+                },
+            },
+        }
+    )
+    return events
+
+
+def test_plan_context_sync_all_cold_reasons_and_priority() -> None:
+    p1 = build_sync_payload(prompt="hello", system_prompt="sys-1")
+    p2 = build_sync_payload(
+        contexts=[
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "hi"},
+            {"role": "user", "content": "next"},
+        ],
+        system_prompt="sys-1",
+    )
+    committed = (p1.incoming_fps[0], compute_assistant_turn_fp("hi"))
+
+    def _snap(**overrides: Any) -> WarmSessionSnapshot:
+        base = {
+            "pid": 1234,
+            "agy_conversation_id": "agy-1",
+            "astrbot_conversation_id": "conv-1",
+            "config_sig": "sig-1",
+            "system_hash": p2.system_hash,
+            "committed_fps": committed,
+            "num_turns": 2,
+            "alive": True,
+        }
+        base.update(overrides)
+        return WarmSessionSnapshot(**base)
+
+    # 1. Warm hit -> cold_reason == ""
+    hit = plan_context_sync(
+        p2,
+        session_id="sess-1",
+        conversation_id="conv-1",
+        current_config_sig="sig-1",
+        max_turns_per_session=10,
+        warm_session=_snap(),
+    )
+    assert hit.warm_hit is True
+    assert hit.cold_reason == ""
+
+    # 2. Priority 1: stateless (even when warm_session is None or dead)
+    assert (
+        plan_context_sync(
+            p2,
+            session_id=None,
+            conversation_id="conv-1",
+            current_config_sig="sig-1",
+            max_turns_per_session=10,
+            warm_session=_snap(alive=False),
+        ).cold_reason
+        == "stateless"
+    )
+    assert (
+        plan_context_sync(
+            p2,
+            session_id="sess-1",
+            conversation_id="conv-1",
+            current_config_sig="sig-1",
+            max_turns_per_session=10,
+            warm_session=_snap(),
+            persist=False,
+        ).cold_reason
+        == "stateless"
+    )
+
+    # 3. Priority 2: no_warm_session
+    assert (
+        plan_context_sync(
+            p2,
+            session_id="sess-1",
+            conversation_id="conv-1",
+            current_config_sig="sig-1",
+            max_turns_per_session=10,
+            warm_session=None,
+        ).cold_reason
+        == "no_warm_session"
+    )
+
+    # 4. Priority 3: process_dead (beats max_turns_reached/config_changed)
+    assert (
+        plan_context_sync(
+            p2,
+            session_id="sess-1",
+            conversation_id="conv-1",
+            current_config_sig="sig-1",
+            max_turns_per_session=2,
+            warm_session=_snap(alive=False, config_sig="old"),
+        ).cold_reason
+        == "process_dead"
+    )
+
+    # 5. Priority 4: max_turns_reached (beats config_changed)
+    assert (
+        plan_context_sync(
+            p2,
+            session_id="sess-1",
+            conversation_id="conv-1",
+            current_config_sig="sig-1",
+            max_turns_per_session=2,
+            warm_session=_snap(num_turns=2, config_sig="old"),
+        ).cold_reason
+        == "max_turns_reached"
+    )
+
+    # 6. Priority 5: config_changed (beats conversation_changed)
+    assert (
+        plan_context_sync(
+            p2,
+            session_id="sess-1",
+            conversation_id="conv-2",
+            current_config_sig="sig-1",
+            max_turns_per_session=10,
+            warm_session=_snap(config_sig="sig-old"),
+        ).cold_reason
+        == "config_changed"
+    )
+
+    # 7. Priority 6: conversation_changed (beats system_prompt_changed)
+    assert (
+        plan_context_sync(
+            p2,
+            session_id="sess-1",
+            conversation_id="conv-2",
+            current_config_sig="sig-1",
+            max_turns_per_session=10,
+            warm_session=_snap(system_hash="other-sys"),
+        ).cold_reason
+        == "conversation_changed"
+    )
+
+    # 8. Priority 7: system_prompt_changed (beats prefix_mismatch)
+    assert (
+        plan_context_sync(
+            p2,
+            session_id="sess-1",
+            conversation_id="conv-1",
+            current_config_sig="sig-1",
+            max_turns_per_session=10,
+            warm_session=_snap(system_hash="other-sys", committed_fps=("mismatch",)),
+        ).cold_reason
+        == "system_prompt_changed"
+    )
+
+    # 9. Priority 8: prefix_mismatch
+    assert (
+        plan_context_sync(
+            p2,
+            session_id="sess-1",
+            conversation_id="conv-1",
+            current_config_sig="sig-1",
+            max_turns_per_session=10,
+            warm_session=_snap(committed_fps=("different-fp",)),
+        ).cold_reason
+        == "prefix_mismatch"
+    )
+
+
+def test_protocol_extracts_thinking_and_tool_fields_with_truncation() -> None:
+    # Step-update thinking variants
+    ev_think_step = parse_stream_event(
+        {
+            "event": "step_update",
+            "step_update": {
+                "step_type": "thought",
+                "step_id": "t-1",
+                "thought_delta": "analyzing ",
+            },
+        }
+    )
+    assert ev_think_step.kind == StreamEventKind.THINKING
+    assert ev_think_step.thinking_text == "analyzing "
+    assert ev_think_step.step_id == "t-1"
+
+    # Top-level thinking event
+    ev_think_top = parse_stream_event({"event": "reasoning", "reasoning": "step by step"})
+    assert ev_think_top.kind == StreamEventKind.THINKING
+    assert ev_think_top.thinking_text == "step by step"
+
+    # Tool call with MCP server, state normalization, and long detail truncation (<= 2000)
+    huge_arg = "x" * 2500
+    ev_tool_call = parse_stream_event(
+        {
+            "event": "step_update",
+            "step_update": {
+                "step_type": "mcp_tool",
+                "step_index": 7,
+                "tool_name": "query_meme",
+                "server_name": "memewiki",
+                "state": "STEP_STATE_RUNNING",
+                "arguments": {"q": huge_arg},
+            },
+        }
+    )
+    assert ev_tool_call.kind == StreamEventKind.TOOL_CALL
+    assert ev_tool_call.step_id == "7"
+    assert ev_tool_call.tool_name == "query_meme"
+    assert ev_tool_call.mcp_server == "memewiki"
+    assert ev_tool_call.tool_state == "RUNNING"
+    assert len(ev_tool_call.tool_detail) == 2000
+    assert ev_tool_call.tool_detail.endswith("...")
+
+    # Tool error preserves existing tool_error while populating new fields
+    ev_tool_err = parse_stream_event(
+        {
+            "event": "step_update",
+            "step_update": {
+                "step_type": "tool",
+                "step_id": "8",
+                "tool_name": "read_file",
+                "mcp_server": "fs",
+                "state": "TOOL_STATE_FAILED",
+                "tool_info": {"error": {"message": "permission denied"}},
+            },
+        }
+    )
+    assert ev_tool_err.kind == StreamEventKind.TOOL_ERROR
+    assert ev_tool_err.tool_error == "read_file: permission denied"
+    assert ev_tool_err.tool_name == "read_file"
+    assert ev_tool_err.mcp_server == "fs"
+    assert ev_tool_err.tool_state == "FAILED"
+    assert ev_tool_err.tool_detail == "permission denied"
+
+
+async def test_stream_single_prompt_ttft_thinking_dedup_and_tool_cap() -> None:
+    class _DummyHandle:
+        def __init__(self, stdout_lines: list[dict[str, Any]]) -> None:
+            from collections import deque
+
+            from tests.conftest import _FakeStreamReader, _FakeStreamWriter
+
+            self.alive = True
+            self.num_turns = 0
+            self.agy_conversation_id = ""
+            self.stderr_seq = 0
+            self.stderr_lines: deque[tuple[int, str]] = deque()
+            reader = _FakeStreamReader()
+            for obj in stdout_lines:
+                reader.feed_json(obj)
+            reader.feed_eof()
+            writer = _FakeStreamWriter()
+
+            class _Proc:
+                stdin = writer
+                stdout = reader
+                returncode = None
+
+            self.proc = _Proc()
+
+        def stderr_delta_since(self, _seq: int) -> list[str]:
+            return []
+
+    ticks = [10.0, 10.1, 10.25, 10.5]
+    tick_idx = [0]
+
+    def _clock() -> float:
+        val = ticks[min(tick_idx[0], len(ticks) - 1)]
+        tick_idx[0] += 1
+        return val
+
+    events: list[dict[str, Any]] = [
+        {"event": "thought", "thought": "A"},
+        {"event": "thought", "thought": "AB"},
+        {"event": "thought", "thought": "AB"},
+        {
+            "event": "step_update",
+            "step_update": {
+                "step_type": "tool_call",
+                "step_id": "s1",
+                "tool_name": "read_file",
+                "state": "RUNNING",
+                "arguments": {"p": "a.py"},
+            },
+        },
+        {
+            "event": "step_update",
+            "step_update": {
+                "step_type": "tool_call",
+                "step_id": "s1",
+                "tool_name": "read_file",
+                "state": "RUNNING",
+                "arguments": {"p": "a.py", "extra": 1},
+            },
+        },
+        {
+            "event": "step_update",
+            "step_update": {
+                "step_type": "tool_call",
+                "step_id": "s1",
+                "tool_name": "read_file",
+                "state": "DONE",
+                "output": "ok",
+            },
+        },
+        {"event": "assistant", "delta": "Hello "},
+        {"event": "assistant", "delta": "world"},
+        {"event": "result", "result": {"status": "SUCCESS", "response": "Hello world"}},
+    ]
+    # Also test capture_tools=False vs True and 200 cap
+    from agy_provider.runner import CircuitBreaker
+
+    state = PromptAttemptState()
+    cfg = PluginRuntimeConfig()
+    handle = _DummyHandle(events)
+    chunks = [
+        c
+        async for c in stream_single_prompt(
+            active_handle=handle,
+            prompt_text="hi",
+            deadline=999.0,
+            abort_signal=None,
+            runtime_cfg=cfg,
+            effort_retried=False,
+            from_global_default=False,
+            state=state,
+            clock=_clock,
+            is_closing=lambda: False,
+            shutdown_event=asyncio.Event(),
+            circuit_breaker=CircuitBreaker(clock=_clock),
+            drain_stderr_briefly=lambda _h: asyncio.sleep(0),
+            turn_started_at=10.0,
+            capture_thinking=True,
+            capture_tools=True,
+        )
+    ]
+    assert len(chunks) == 2
+    assert "".join(state.thinking_chunks) == "AB"
+    assert state.first_text_at is not None
+    assert state.tool_call_count == 3
+    # Same state ("RUNNING") merged in-place; state transition ("DONE") appended -> 2 entries
+    assert len(state.tool_events) == 2
+    assert state.tool_events[0]["state"] == "RUNNING"
+    assert "extra" in state.tool_events[0]["detail"]
+    assert state.tool_events[1]["state"] == "DONE"
+    assert state.tool_events[1]["detail"] == "ok"
+
+    # When capture_tools=False & capture_thinking=False, counts still increment, lists stay empty
+    many_tools = [
+        {
+            "event": "step_update",
+            "step_update": {
+                "step_type": "tool_call",
+                "step_id": f"id-{i}",
+                "tool_name": "t",
+                "state": "DONE",
+            },
+        }
+        for i in range(210)
+    ] + [
+        {"event": "thought", "thought": "hidden"},
+        {"event": "result", "result": {"status": "SUCCESS", "response": "ok"}},
+    ]
+    state_off = PromptAttemptState()
+    async for _ in stream_single_prompt(
+        active_handle=_DummyHandle(many_tools),
+        prompt_text="hi",
+        deadline=999.0,
+        abort_signal=None,
+        runtime_cfg=cfg,
+        effort_retried=False,
+        from_global_default=False,
+        state=state_off,
+        clock=lambda: 20.0,
+        is_closing=lambda: False,
+        shutdown_event=asyncio.Event(),
+        circuit_breaker=CircuitBreaker(),
+        drain_stderr_briefly=lambda _h: asyncio.sleep(0),
+        turn_started_at=10.0,
+        capture_thinking=False,
+        capture_tools=False,
+    ):
+        pass
+    assert state_off.tool_call_count == 210
+    assert state_off.tool_events == []
+    assert state_off.thinking_chunks == []
+
+    # With capture_tools=True, tool_events is capped at 200
+    state_capped = PromptAttemptState()
+    async for _ in stream_single_prompt(
+        active_handle=_DummyHandle(many_tools),
+        prompt_text="hi",
+        deadline=999.0,
+        abort_signal=None,
+        runtime_cfg=cfg,
+        effort_retried=False,
+        from_global_default=False,
+        state=state_capped,
+        clock=lambda: 20.0,
+        is_closing=lambda: False,
+        shutdown_event=asyncio.Event(),
+        circuit_breaker=CircuitBreaker(),
+        drain_stderr_briefly=lambda _h: asyncio.sleep(0),
+        turn_started_at=10.0,
+        capture_thinking=False,
+        capture_tools=True,
+    ):
+        pass
+    assert state_capped.tool_call_count == 210
+    assert len(state_capped.tool_events) == 200
+
+
+async def test_telemetry_disabled_vs_shared_recorder_and_provider_stream_sync(
+    tmp_path: Path, fake_process_factory: Any
+) -> None:
+    make_factory, _ = fake_process_factory
+    records: list[dict[str, Any]] = []
+
+    try:
+        # 1. Disabled switch -> zero records even with shared recorder registered
+        set_shared_call_log_recorder(records.append)
+        assert get_shared_call_log_recorder() is not None
+
+        pool_off, _, _ = _make_telemetry_pool(
+            tmp_path / "off",
+            make_factory(lambda _c, _k: FakeAgyProcess(scripted_turns=[_success_events("ok")])),
+            call_log_flags={"call_log_enabled": False},
+        )
+        await pool_off.run_turn(
+            provider_id="p1",
+            provider_config={"id": "p1", "model": "gemini-4-neon"},
+            session_id="s-off",
+            prompt="hello",
+        )
+        assert records == []
+        await pool_off.close_all()
+
+        # 2. Enabled with AgyCliProvider (uses shared recorder automatically)
+        now = [100.0]
+
+        def _clock() -> float:
+            val = now[0]
+            now[0] += 0.05
+            return val
+
+        def _turn_builder(_cmd: list[str], _kwargs: dict[str, Any]) -> FakeAgyProcess:
+            return FakeAgyProcess(
+                scripted_turns=[
+                    [
+                        {"event": "init", "conversation_id": "agy-cid-1"},
+                        {"event": "thought", "thought": "pondering"},
+                        {
+                            "event": "step_update",
+                            "step_update": {
+                                "step_type": "mcp_tool",
+                                "step_id": "1",
+                                "tool_name": "search",
+                                "mcp_server": "web",
+                                "state": "DONE",
+                                "output": "found",
+                            },
+                        },
+                        {"event": "assistant", "delta": "Hello "},
+                        {"event": "assistant", "delta": "stream"},
+                        {
+                            "event": "result",
+                            "result": {
+                                "status": "SUCCESS",
+                                "conversation_id": "agy-cid-1",
+                                "response": "Hello stream",
+                                "num_turns": 1,
+                                "usage": {
+                                    "input_tokens": 120,
+                                    "cache_read_tokens": 30,
+                                    "output_tokens": 10,
+                                },
+                            },
+                        },
+                    ],
+                    _success_events(
+                        "second reply",
+                        cid="agy-cid-1",
+                        in_tok=140,
+                        cached_tok=50,
+                        out_tok=25,
+                        num_turns=2,
+                    ),
+                ],
+                stderr_lines=["turn1 stderr notice"],
+            )
+
+        ws = tmp_path / "on" / "ws"
+        base_cfg = PluginRuntimeConfig.from_mapping({"executable": "agy", "workspace_dir": str(ws)})
+        store = _TelemetryConfigStore(base_cfg, call_log_enabled=True)
+        provider = AgyCliProvider(
+            {
+                "id": "prov-main",
+                "model": "gemini-4-neon-high",
+                "custom_extra_body": {"effort": "high"},
+            },
+            {},
+            config_store=store,
+            data_dir=tmp_path / "on" / "data",
+            process_factory=make_factory(_turn_builder),
+            mcp_discovery_roots=_make_roots(tmp_path / "on", ws),
+            temp_dir=tmp_path / "on" / "tmp",
+            graceful_close_timeout=0.05,
+        )
+        # Non-stream text_chat -> is_stream=False, cold_reason="no_warm_session"
+        resp1 = await provider.text_chat(
+            prompt="first question",
+            session_id="sess-1",
+            conversation_id="astr-c1",
+        )
+        assert resp1.completion_text == "Hello stream"
+        assert len(records) == 1
+        rec1 = records[0]
+        assert set(rec1.keys()) == EXPECTED_CALL_LOG_KEYS
+        assert rec1["provider_id"] == "prov-main"
+        assert rec1["model"] == "gemini-4-neon-high"
+        assert rec1["cli_model"] == "gemini-4-neon"
+        assert rec1["cli_effort"] == "high"
+        assert rec1["session_id"] == "sess-1"
+        assert rec1["conversation_id"] == "astr-c1"
+        assert rec1["agy_conversation_id"] == "agy-cid-1"
+        assert rec1["pid"] > 0
+        assert rec1["is_stream"] is False
+        assert rec1["is_stateless"] is False
+        assert rec1["warm_hit"] is False
+        assert rec1["cold_reason"] == "no_warm_session"
+        assert rec1["num_turns"] == 1
+        assert rec1["status"] == "success"
+        assert rec1["input_tokens"] == 120
+        assert rec1["cached_tokens"] == 30
+        assert rec1["output_tokens"] == 10
+        assert rec1["total_tokens"] == 160
+        assert rec1["ttft_ms"] is not None and rec1["ttft_ms"] >= 0
+        assert rec1["latency_ms"] >= rec1["ttft_ms"]
+        assert rec1["thinking_text"] == "pondering"
+        assert rec1["tool_call_count"] == 1
+        assert rec1["tool_error_count"] == 0
+        assert rec1["tool_events"] is not None and len(rec1["tool_events"]) == 1
+        assert rec1["stderr_lines"] == ("turn1 stderr notice",)
+        assert rec1["stdin_prompt"] == "first question"
+        assert rec1["final_response"] == "Hello stream"
+        assert rec1["raw_contexts"] is None
+
+        # Stream text_chat_stream with break after final chunk -> is_stream=True, warm_hit=True,
+        # status="success", and stderr_lines is empty for turn 2 (does NOT repeat turn 1 stderr!)
+        async with contextlib.aclosing(
+            provider.text_chat_stream(
+                contexts=[
+                    {"role": "user", "content": "first question"},
+                    {"role": "assistant", "content": "Hello stream"},
+                    {"role": "user", "content": "follow up"},
+                ],
+                session_id="sess-1",
+                conversation_id="astr-c1",
+            )
+        ) as stream2:
+            async for chunk in stream2:
+                if not chunk.is_chunk:
+                    break
+
+        assert len(records) == 2
+        rec2 = records[1]
+        assert rec2["is_stream"] is True
+        assert rec2["warm_hit"] is True
+        assert rec2["cold_reason"] == ""
+        assert rec2["status"] == "success"
+        assert rec2["input_tokens"] == 20
+        assert rec2["cached_tokens"] == 20
+        assert rec2["output_tokens"] == 15
+        assert rec2["total_tokens"] == 55
+        assert rec2["num_turns"] == 2
+        assert rec2["stderr_lines"] == ()
+        await provider.terminate()
+    finally:
+        set_shared_call_log_recorder(None)
+
+
+async def test_sub_toggles_and_raw_contexts_image_sanitization(
+    tmp_path: Path, fake_process_factory: Any
+) -> None:
+    make_factory, _ = fake_process_factory
+    records: list[dict[str, Any]] = []
+
+    class _ObjRecorder:
+        def record_call(self, rec: dict[str, Any]) -> None:
+            records.append(rec)
+
+    # 1. All content sub-toggles False (still keeps counts & previews empty)
+    pool_min, _, _ = _make_telemetry_pool(
+        tmp_path / "min",
+        make_factory(
+            lambda _c, _k: FakeAgyProcess(
+                scripted_turns=[
+                    [
+                        {"event": "thought", "thought": "secret"},
+                        {
+                            "event": "step_update",
+                            "step_update": {
+                                "step_type": "tool",
+                                "step_id": "1",
+                                "tool_name": "read_file",
+                                "state": "FAILED",
+                                "error": "nope",
+                            },
+                        },
+                        {"event": "result", "result": {"status": "SUCCESS", "response": "done!"}},
+                    ]
+                ],
+                stderr_lines=["err line"],
+            )
+        ),
+        call_log_flags={
+            "call_log_enabled": True,
+            "call_log_record_prompt": False,
+            "call_log_record_response": False,
+            "call_log_record_tools": False,
+            "call_log_record_thinking": False,
+            "call_log_record_raw_contexts": False,
+        },
+        recorder=_ObjRecorder(),
+    )
+    await pool_min.run_turn(
+        provider_id="p1",
+        provider_config={"id": "p1", "model": "m"},
+        session_id="s-min",
+        prompt="my secret prompt",
+    )
+    assert len(records) == 1
+    r_min = records[0]
+    assert r_min["stdin_prompt"] is None
+    assert r_min["prompt_preview"] == ""
+    assert r_min["final_response"] is None
+    assert r_min["progress_segments"] is None
+    assert r_min["response_preview"] == ""
+    assert r_min["tool_events"] is None
+    assert r_min["stderr_lines"] is None
+    assert r_min["thinking_text"] is None
+    assert r_min["raw_contexts"] is None
+    assert r_min["tool_error_count"] == 1
+    assert r_min["prompt_chars"] == len("my secret prompt")
+    assert r_min["response_chars"] == len("done!")
+    assert r_min["recorded_flags"] == {
+        "prompt": False,
+        "response": False,
+        "tools": False,
+        "thinking": False,
+        "raw_contexts": False,
+    }
+    await pool_min.close_all()
+
+    # 2. raw_contexts=True sanitizes data:/base64:// URIs without dumping MBs of base64
+    records.clear()
+    huge_b64 = "A" * 5000
+    data_uri = f"data:image/png;base64,{huge_b64}"
+    b64_uri = f"base64://{huge_b64}"
+    long_prompt = "line1\nline2\t" + ("x" * 200)
+
+    pool_raw, _, _ = _make_telemetry_pool(
+        tmp_path / "raw",
+        make_factory(lambda _c, _k: FakeAgyProcess(scripted_turns=[_success_events("ok\nline2")])),
+        call_log_flags={
+            "call_log_enabled": True,
+            "call_log_record_raw_contexts": True,
+        },
+        recorder=records.append,
+    )
+    await pool_raw.run_turn(
+        provider_id="p1",
+        provider_config={"id": "p1", "model": "m"},
+        session_id=None,
+        system_prompt="Be helpful",
+        contexts=[
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": long_prompt},
+                    {"type": "image_url", "image_url": {"url": data_uri, "id": "img-1"}},
+                    {"type": "image_url", "image_url": b64_uri},
+                ],
+            }
+        ],
+    )
+    assert len(records) == 1
+    r_raw = records[0]
+    assert r_raw["is_stateless"] is True
+    assert r_raw["cold_reason"] == "stateless"
+    assert len(r_raw["prompt_preview"]) == 160
+    assert "\n" not in r_raw["prompt_preview"]
+    assert r_raw["response_preview"] == "ok line2"
+    raw_ctx = r_raw["raw_contexts"]
+    assert raw_ctx is not None
+    assert raw_ctx["system_prompt"] == "Be helpful"
+    parts = raw_ctx["messages"][0]["parts"]
+    assert parts[1]["kind"] == "image"
+    assert parts[1]["image_id"] == "img-1"
+    assert "digest=" in parts[1]["image_url"]
+    assert f"len={len(data_uri)}" in parts[1]["image_url"]
+    assert huge_b64 not in parts[1]["image_url"]
+    assert "digest=" in parts[2]["image_url"]
+    assert huge_b64 not in parts[2]["image_url"]
+    assert r_raw["image_count"] == 2
+    await pool_raw.close_all()
+
+
+async def test_all_terminal_outcomes_and_effort_retry_and_recorder_isolation(
+    tmp_path: Path, fake_process_factory: Any
+) -> None:
+    make_factory, _ = fake_process_factory
+    records: list[dict[str, Any]] = []
+
+    # 1. Timeout
+    pool_to, _, _ = _make_telemetry_pool(
+        tmp_path / "to",
+        make_factory(lambda _c, _k: FakeAgyProcess()),
+        recorder=records.append,
+    )
+    with pytest.raises(AgyProviderError):
+        await pool_to.run_turn(
+            provider_id="p1",
+            provider_config={"id": "p1", "timeout": 0.05},
+            session_id="s-to",
+            prompt="hang",
+        )
+    assert len(records) == 1
+    assert records[-1]["status"] == "timeout"
+    assert records[-1]["error_kind"] == "timeout"
+    assert records[-1]["ttft_ms"] is None
+    await pool_to.close_all()
+
+    # 2. Aborted via abort_signal
+    records.clear()
+    abort = asyncio.Event()
+    abort.set()
+    pool_abort, _, _ = _make_telemetry_pool(
+        tmp_path / "abort",
+        make_factory(lambda _c, _k: FakeAgyProcess()),
+        recorder=records.append,
+    )
+    with pytest.raises(AgyProviderError):
+        await pool_abort.run_turn(
+            provider_id="p1",
+            provider_config={"id": "p1"},
+            session_id="s-ab",
+            prompt="hi",
+            abort_signal=abort,
+        )
+    assert len(records) == 1
+    assert records[-1]["status"] == "aborted"
+    assert records[-1]["error_kind"] == "aborted"
+    await pool_abort.close_all()
+
+    # 3. Aborted via mid-stream GeneratorExit (aclose)
+    records.clear()
+    hanging_stream = FakeAgyProcess(
+        scripted_turns=[
+            [
+                {"event": "init", "conversation_id": "cid-gen"},
+                {"event": "assistant", "delta": "partial"},
+            ]
+        ],
+    )
+    pool_gen, _, _ = _make_telemetry_pool(
+        tmp_path / "gen",
+        make_factory(lambda _c, _k: hanging_stream),
+        recorder=records.append,
+    )
+    gen = pool_gen.stream_turn(
+        provider_id="p1",
+        provider_config={"id": "p1"},
+        session_id="s-gen",
+        prompt="hi",
+        is_stream=True,
+    )
+    first_chunk = await gen.__anext__()
+    assert first_chunk.is_chunk is True
+    await gen.aclose()
+    assert len(records) == 1
+    assert records[-1]["status"] == "aborted"
+    assert records[-1]["error_kind"] == "generator_exit"
+    assert records[-1]["ttft_ms"] is not None
+    await pool_gen.close_all()
+
+    # 4. Aborted via asyncio.CancelledError
+    records.clear()
+    pool_cancel, _, _ = _make_telemetry_pool(
+        tmp_path / "cancel",
+        make_factory(lambda _c, _k: FakeAgyProcess()),
+        recorder=records.append,
+    )
+    task = asyncio.create_task(
+        pool_cancel.run_turn(
+            provider_id="p1",
+            provider_config={"id": "p1"},
+            session_id="s-cancel",
+            prompt="hi",
+        )
+    )
+    await asyncio.sleep(0.03)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert len(records) == 1
+    assert records[-1]["status"] == "aborted"
+    assert records[-1]["error_kind"] == "cancelled"
+    await pool_cancel.close_all()
+
+    # 5. Pre-flight circuit breaker error + dirty workspace error
+    records.clear()
+    pool_err, ws_err, _ = _make_telemetry_pool(
+        tmp_path / "err",
+        make_factory(
+            lambda _c, _k: FakeAgyProcess(
+                scripted_turns=[
+                    [
+                        {
+                            "event": "result",
+                            "result": {"status": "ERROR", "error": "429 rate limit exceeded"},
+                        }
+                    ]
+                ]
+            )
+        ),
+        recorder=records.append,
+    )
+    # First call trips circuit breaker (rate_limit)
+    with pytest.raises(AgyProviderError):
+        await pool_err.run_turn(
+            provider_id="p1",
+            provider_config={"id": "p1"},
+            session_id="s-cb",
+            prompt="trigger 429",
+        )
+    assert len(records) == 1
+    assert records[0]["status"] == "error"
+    assert records[0]["error_kind"] == "rate_limit"
+
+    # Second call hits pre-flight circuit breaker (stdin == 0)
+    with pytest.raises(AgyProviderError):
+        await pool_err.run_turn(
+            provider_id="p1",
+            provider_config={"id": "p1"},
+            session_id="s-cb",
+            prompt="blocked",
+        )
+    assert len(records) == 2
+    assert records[1]["status"] == "error"
+    assert records[1]["error_kind"] == "circuit_breaker"
+
+    # Reset breaker, drop file in workspace -> workspace_error
+    await pool_err.reset("cb")
+    ws_err.mkdir(parents=True, exist_ok=True)
+    (ws_err / "dirty.txt").write_text("bad", encoding="utf-8")
+    with pytest.raises(AgyProviderError):
+        await pool_err.run_turn(
+            provider_id="p1",
+            provider_config={"id": "p1"},
+            session_id="s-ws",
+            prompt="dirty check",
+        )
+    assert len(records) == 3
+    assert records[2]["status"] == "error"
+    assert records[2]["error_kind"] == "workspace_error"
+    await pool_err.close_all()
+
+    # 6. Stream mid-error after chunk emitted yields role="err" and records error once
+    records.clear()
+    pool_mid, _, _ = _make_telemetry_pool(
+        tmp_path / "mid",
+        make_factory(
+            lambda _c, _k: FakeAgyProcess(
+                scripted_turns=[
+                    [
+                        {"event": "init", "conversation_id": "cid-mid"},
+                        {"event": "assistant", "delta": "partial "},
+                        {
+                            "event": "result",
+                            "result": {"status": "ERROR", "error": "503 unavailable"},
+                        },
+                    ]
+                ]
+            )
+        ),
+        recorder=records.append,
+    )
+    items = [
+        item
+        async for item in pool_mid.stream_turn(
+            provider_id="p1",
+            provider_config={"id": "p1"},
+            session_id="s-mid",
+            prompt="hi",
+            is_stream=True,
+        )
+    ]
+    assert items[-1].role == "err"
+    assert len(records) == 1
+    assert records[0]["status"] == "error"
+    assert records[0]["error_kind"] == "transient"
+    assert records[0]["ttft_ms"] is not None
+    await pool_mid.close_all()
+
+    # 7. Empty-reply exhaustion
+    records.clear()
+    pool_empty, _, _ = _make_telemetry_pool(
+        tmp_path / "empty",
+        make_factory(
+            lambda _c, _k: FakeAgyProcess(
+                scripted_turns=[
+                    [{"event": "result", "result": {"status": "SUCCESS", "response": ""}}],
+                    [{"event": "result", "result": {"status": "SUCCESS", "response": ""}}],
+                ]
+            )
+        ),
+        recorder=records.append,
+    )
+    with pytest.raises(AgyProviderError, match="未返回有效文本内容"):
+        await pool_empty.run_turn(
+            provider_id="p1",
+            provider_config={"id": "p1"},
+            session_id="s-empty",
+            prompt="hi",
+        )
+    assert len(records) == 1
+    assert records[0]["status"] == "error"
+    assert records[0]["error_kind"] == "empty_reply"
+    assert records[0]["empty_retry_used"] == 1
+    await pool_empty.close_all()
+
+    # 8. effort_retried preserves cold_reason and sets effort_retried=True
+    records.clear()
+    spawn_idx = [0]
+
+    def _effort_builder(_cmd: list[str], _kwargs: dict[str, Any]) -> FakeAgyProcess:
+        spawn_idx[0] += 1
+        if spawn_idx[0] == 1:
+            return FakeAgyProcess(
+                scripted_turns=[
+                    [
+                        {
+                            "event": "result",
+                            "result": {
+                                "status": "ERROR",
+                                "error": "--effort is not supported for model",
+                            },
+                        }
+                    ]
+                ]
+            )
+        return FakeAgyProcess(scripted_turns=[_success_events("recovered")])
+
+    pool_eff, _, _ = _make_telemetry_pool(
+        tmp_path / "eff",
+        make_factory(_effort_builder),
+        runtime_overrides={"default_effort": "high"},
+        recorder=records.append,
+    )
+    res_eff = await pool_eff.run_turn(
+        provider_id="p1",
+        provider_config={"id": "p1", "model": "m-plain"},
+        session_id="s-eff",
+        prompt="hi",
+    )
+    assert res_eff.completion_text == "recovered"
+    assert len(records) == 1
+    assert records[0]["status"] == "success"
+    assert records[0]["effort_retried"] is True
+    assert records[0]["warm_hit"] is False
+    assert records[0]["cold_reason"] == "no_warm_session"
+    assert records[0]["cli_effort"] == ""
+    await pool_eff.close_all()
+
+    # 9. Recorder raising Exception NEVER breaks chat execution
+    def _exploding_recorder(_rec: dict[str, Any]) -> None:
+        raise RuntimeError("disk full")
+
+    pool_iso, _, _ = _make_telemetry_pool(
+        tmp_path / "iso",
+        make_factory(
+            lambda _c, _k: FakeAgyProcess(scripted_turns=[_success_events("still works")])
+        ),
+        recorder=_exploding_recorder,
+    )
+    with contextlib.nullcontext():
+        res_iso = await pool_iso.run_turn(
+            provider_id="p1",
+            provider_config={"id": "p1", "model": "m"},
+            session_id="s-iso",
+            prompt="hello",
+        )
+    assert res_iso.completion_text == "still works"
+    await pool_iso.close_all()

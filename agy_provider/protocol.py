@@ -78,6 +78,43 @@ _RESPONSE_STEP_TYPES: frozenset[str] = frozenset(
         "answer",
     }
 )
+_MAX_TOOL_DETAIL_CHARS = 2000
+_THINKING_TEXT_KEYS: tuple[str, ...] = (
+    "thinking_delta",
+    "thought_delta",
+    "reasoning_delta",
+    "thinking",
+    "thought",
+    "reasoning",
+    "text",
+    "content",
+    "delta",
+)
+_TOOL_ARG_DETAIL_KEYS: tuple[str, ...] = (
+    "command",
+    "arguments",
+    "args",
+    "input",
+    "params",
+    "parameters",
+    "query",
+    "path",
+    "url",
+)
+_TOOL_OUT_DETAIL_KEYS: tuple[str, ...] = (
+    "error",
+    "error_message",
+    "tool_error",
+    "detail",
+    "tool_output",
+    "tool_result",
+    "output",
+    "result",
+    "response",
+    "message",
+    "text",
+    "content",
+)
 
 
 class StreamEventKind(enum.StrEnum):
@@ -118,6 +155,11 @@ class ParsedStreamEvent:
     num_turns: int | None = None
     usage: dict[str, Any] = field(default_factory=dict)
     step_id: str = ""
+    thinking_text: str = ""
+    tool_name: str = ""
+    mcp_server: str = ""
+    tool_state: str = ""
+    tool_detail: str = ""
 
 
 def encode_user_message(text: str) -> bytes:
@@ -197,6 +239,69 @@ def _extract_step_tool_error(step: Mapping[str, Any]) -> str:
     return ""
 
 
+def _truncate_detail(text: str, limit: int = _MAX_TOOL_DETAIL_CHARS) -> str:
+    if len(text) <= limit:
+        return text
+    return text[: limit - 3] + "..."
+
+
+def _extract_thinking_text(*sources: Mapping[str, Any]) -> str:
+    for source in sources:
+        if not isinstance(source, Mapping):
+            continue
+        for key in _THINKING_TEXT_KEYS:
+            val = source.get(key)
+            if isinstance(val, str) and val:
+                return val
+            if isinstance(val, (Mapping, list)):
+                flat = _flatten_text(val)
+                if flat:
+                    return flat
+    return ""
+
+
+def _format_detail_value(value: object) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return re.sub(r"\s+", " ", value).strip()
+    if isinstance(value, (Mapping, list)):
+        if not value:
+            return ""
+        try:
+            return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+        except Exception:
+            return _flatten_text(value)
+    return str(value).strip()
+
+
+def _pick_detail_from_sources(
+    keys: tuple[str, ...],
+    step: Mapping[str, Any],
+    tool_info_map: Mapping[str, Any],
+) -> str:
+    for source in (step, tool_info_map):
+        if not source:
+            continue
+        for key in keys:
+            formatted = _format_detail_value(source.get(key))
+            if formatted:
+                return formatted
+    return ""
+
+
+def _extract_tool_detail(step: Mapping[str, Any], tool_info_map: Mapping[str, Any]) -> str:
+    arg_text = _pick_detail_from_sources(_TOOL_ARG_DETAIL_KEYS, step, tool_info_map)
+    out_text = _pick_detail_from_sources(_TOOL_OUT_DETAIL_KEYS, step, tool_info_map)
+    if arg_text and out_text and arg_text != out_text:
+        combined = f"{arg_text} -> {out_text}"
+    else:
+        combined = arg_text or out_text
+    if not combined and tool_info_map:
+        combined = _format_detail_value(tool_info_map)
+    return _truncate_detail(combined)
+
+
 def _extract_usage_mapping(event: Mapping[str, Any], res: Mapping[str, Any]) -> dict[str, Any]:
     for obj in (res, event):
         for key in ("usage", "usage_metadata", "usageMetadata", "token_usage"):
@@ -257,6 +362,23 @@ def parse_stream_event(payload: Mapping[str, Any]) -> ParsedStreamEvent:
             )
         )
         if is_tool_step:
+            raw_tool_info = step.get("tool_info")
+            tool_info_map = raw_tool_info if isinstance(raw_tool_info, Mapping) else {}
+            extracted_tool_name = str(
+                step.get("tool_name")
+                or step.get("name")
+                or tool_info_map.get("tool_name")
+                or tool_info_map.get("name")
+                or step.get("step_type")
+                or ""
+            ).strip()
+            extracted_mcp_server = str(
+                step.get("mcp_server")
+                or step.get("server_name")
+                or tool_info_map.get("mcp_server")
+                or tool_info_map.get("server_name")
+                or ""
+            ).strip()
             if state in _TOOL_ERROR_STATES:
                 tool_name = str(step.get("tool_name") or step.get("name") or "tool").strip()
                 err_detail = _extract_step_tool_error(step) or state
@@ -264,11 +386,26 @@ def parse_stream_event(payload: Mapping[str, Any]) -> ParsedStreamEvent:
                     kind=StreamEventKind.TOOL_ERROR,
                     tool_error=f"{tool_name}: {err_detail}",
                     step_id=step_id,
+                    tool_name=extracted_tool_name,
+                    mcp_server=extracted_mcp_server,
+                    tool_state=state,
+                    tool_detail=_truncate_detail(err_detail),
                 )
-            return ParsedStreamEvent(kind=StreamEventKind.TOOL_CALL, step_id=step_id)
+            return ParsedStreamEvent(
+                kind=StreamEventKind.TOOL_CALL,
+                step_id=step_id,
+                tool_name=extracted_tool_name,
+                mcp_server=extracted_mcp_server,
+                tool_state=state,
+                tool_detail=_extract_tool_detail(step, tool_info_map),
+            )
 
         if st_type in ("thought", "thinking", "reasoning"):
-            return ParsedStreamEvent(kind=StreamEventKind.THINKING, step_id=step_id)
+            return ParsedStreamEvent(
+                kind=StreamEventKind.THINKING,
+                step_id=step_id,
+                thinking_text=_extract_thinking_text(step, payload),
+            )
 
         delta_piece = (
             step.get("text_delta")
@@ -304,12 +441,21 @@ def parse_stream_event(payload: Mapping[str, Any]) -> ParsedStreamEvent:
             )
         )
         if has_think or any(hint in st_type for hint in _THINK_STEP_HINTS):
-            return ParsedStreamEvent(kind=StreamEventKind.THINKING, step_id=step_id)
+            return ParsedStreamEvent(
+                kind=StreamEventKind.THINKING,
+                step_id=step_id,
+                thinking_text=_extract_thinking_text(step, payload),
+            )
 
         return ParsedStreamEvent(kind=StreamEventKind.OTHER, step_id=step_id)
 
     if ev_type in ("thought", "thinking", "reasoning"):
-        return ParsedStreamEvent(kind=StreamEventKind.THINKING)
+        nested = payload.get(ev_type)
+        nested_map = nested if isinstance(nested, Mapping) else {}
+        return ParsedStreamEvent(
+            kind=StreamEventKind.THINKING,
+            thinking_text=_extract_thinking_text(payload, nested_map),
+        )
 
     if ev_type in ("assistant", "delta", "text", "content_block_delta"):
         msg_obj = payload.get("message")

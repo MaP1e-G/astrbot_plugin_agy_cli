@@ -147,6 +147,7 @@ class ContextSyncPlan:
     system_hash: str
     messages_to_send: tuple[NormalizedMessage, ...]
     incoming_fps: tuple[str, ...]
+    cold_reason: str = ""
 
 
 def normalize_system_text(system_text: str) -> str:
@@ -502,22 +503,33 @@ def plan_context_sync(
     is_stateless = (not session_id) or (persist is False)
 
     warm_hit = False
-    if not is_stateless and warm_session is not None:
-        committed_len = len(warm_session.committed_fps)
+    cold_reason = ""
+    if is_stateless:
+        cold_reason = "stateless"
+    elif warm_session is None:
+        cold_reason = "no_warm_session"
+    elif not warm_session.alive:
+        cold_reason = "process_dead"
+    elif warm_session.num_turns >= max_turns_per_session:
+        cold_reason = "max_turns_reached"
+    elif warm_session.config_sig != current_config_sig:
+        cold_reason = "config_changed"
+    else:
         conv_ok = conversation_id is None or warm_session.astrbot_conversation_id == conversation_id
-        prefix_ok = (
-            len(payload.incoming_fps) > committed_len
-            and payload.incoming_fps[:committed_len] == warm_session.committed_fps
-        )
-        if (
-            warm_session.alive
-            and warm_session.num_turns < max_turns_per_session
-            and warm_session.config_sig == current_config_sig
-            and conv_ok
-            and warm_session.system_hash == payload.system_hash
-            and prefix_ok
-        ):
-            warm_hit = True
+        if not conv_ok:
+            cold_reason = "conversation_changed"
+        elif warm_session.system_hash != payload.system_hash:
+            cold_reason = "system_prompt_changed"
+        else:
+            committed_len = len(warm_session.committed_fps)
+            prefix_ok = (
+                len(payload.incoming_fps) > committed_len
+                and payload.incoming_fps[:committed_len] == warm_session.committed_fps
+            )
+            if not prefix_ok:
+                cold_reason = "prefix_mismatch"
+            else:
+                warm_hit = True
 
     messages_to_send = (
         payload.messages[len(warm_session.committed_fps) :]
@@ -532,6 +544,7 @@ def plan_context_sync(
         system_hash=payload.system_hash,
         messages_to_send=messages_to_send,
         incoming_fps=payload.incoming_fps,
+        cold_reason=cold_reason,
     )
 
 

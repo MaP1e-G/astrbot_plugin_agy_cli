@@ -35,6 +35,7 @@ EMPTY_REPLY_FOLLOWUP_PROMPT = (
 _PROGRESS_SEND_MAX_TIMEOUT_SECONDS = 5.0
 _PROGRESS_SEND_MAX_RESERVE_SECONDS = 5.0
 _PROGRESS_SEND_MIN_REMAINING_SECONDS = 0.05
+_MAX_TOOL_EVENTS_PER_TURN = 200
 
 
 class RequestAbortedError(RuntimeError):
@@ -53,6 +54,55 @@ class PromptAttemptState:
     turn_tool_errors: list[str] = field(default_factory=list)
     turn_result: ParsedStreamEvent | None = None
     retry_without_effort: bool = False
+    first_text_at: float | None = None
+    thinking_chunks: list[str] = field(default_factory=list)
+    tool_events: list[dict[str, Any]] = field(default_factory=list)
+    tool_call_count: int = 0
+    tool_error_count: int = 0
+
+
+def _record_tool_event(
+    state: PromptAttemptState,
+    ev: ParsedStreamEvent,
+    *,
+    clock: Callable[[], float],
+    turn_started_at: float | None,
+) -> None:
+    elapsed_ms = (
+        max(0, int(round((clock() - turn_started_at) * 1000)))
+        if turn_started_at is not None
+        else None
+    )
+    detail = ev.tool_detail or ev.tool_error
+    kind_str = ev.kind.value
+    if ev.step_id:
+        for existing in reversed(state.tool_events):
+            if existing.get("step_id") == ev.step_id and existing.get("kind") == kind_str:
+                if existing.get("state") == ev.tool_state:
+                    if ev.tool_name and not existing.get("tool_name"):
+                        existing["tool_name"] = ev.tool_name
+                    if ev.mcp_server and not existing.get("mcp_server"):
+                        existing["mcp_server"] = ev.mcp_server
+                    if detail and len(detail) >= len(str(existing.get("detail") or "")):
+                        existing["detail"] = detail
+                    if elapsed_ms is not None:
+                        existing["elapsed_ms"] = elapsed_ms
+                    return
+                break
+
+    if len(state.tool_events) >= _MAX_TOOL_EVENTS_PER_TURN:
+        return
+    state.tool_events.append(
+        {
+            "step_id": ev.step_id,
+            "kind": kind_str,
+            "tool_name": ev.tool_name,
+            "mcp_server": ev.mcp_server,
+            "state": ev.tool_state,
+            "detail": detail,
+            "elapsed_ms": elapsed_ms,
+        }
+    )
 
 
 async def await_io(
@@ -160,6 +210,9 @@ async def stream_single_prompt(
     circuit_breaker: CircuitBreaker,
     drain_stderr_briefly: Callable[[Any], Awaitable[None]],
     on_progress_text: Callable[[str], Awaitable[bool]] | None = None,
+    turn_started_at: float | None = None,
+    capture_thinking: bool = False,
+    capture_tools: bool = False,
 ) -> AsyncGenerator[LLMResponse, None]:
     """Write one NDJSON user turn and yield streaming chunks until RESULT or retryable exit."""
     state.stderr_start_seq = active_handle.stderr_seq
@@ -219,6 +272,8 @@ async def stream_single_prompt(
 
     current_full_step_id: str | None = None
     current_full_step_text = ""
+    last_thinking_step_id: str | None = None
+    last_thinking_text = ""
     pending_step_segments: list[str] = []
     current_step_buf: list[str] = []
 
@@ -316,16 +371,44 @@ async def stream_single_prompt(
             if ev.conversation_id:
                 active_handle.agy_conversation_id = ev.conversation_id
         elif ev.kind in (StreamEventKind.TOOL_CALL, StreamEventKind.TOOL_ERROR):
+            if ev.kind == StreamEventKind.TOOL_CALL:
+                state.tool_call_count += 1
+            else:
+                state.tool_error_count += 1
+            if capture_tools:
+                _record_tool_event(state, ev, clock=clock, turn_started_at=turn_started_at)
             current_full_step_id = None
             current_full_step_text = ""
             await _flush_pre_tool_progress()
             if ev.kind == StreamEventKind.TOOL_ERROR and ev.tool_error:
                 state.turn_tool_errors.append(ev.tool_error)
-        elif ev.kind in (StreamEventKind.THINKING, StreamEventKind.OTHER):
+        elif ev.kind == StreamEventKind.THINKING:
+            current_full_step_id = None
+            current_full_step_text = ""
+            _seal_current_step()
+            if capture_thinking and ev.thinking_text:
+                if (
+                    ev.step_id
+                    and last_thinking_step_id is not None
+                    and ev.step_id != last_thinking_step_id
+                ):
+                    last_thinking_text = ""
+                if ev.step_id:
+                    last_thinking_step_id = ev.step_id
+                if last_thinking_text and ev.thinking_text.startswith(last_thinking_text):
+                    think_delta = ev.thinking_text[len(last_thinking_text) :]
+                else:
+                    think_delta = ev.thinking_text
+                last_thinking_text = ev.thinking_text
+                if think_delta:
+                    state.thinking_chunks.append(think_delta)
+        elif ev.kind == StreamEventKind.OTHER:
             current_full_step_id = None
             current_full_step_text = ""
             _seal_current_step()
         elif ev.kind == StreamEventKind.TEXT_DELTA and ev.text_delta:
+            if state.first_text_at is None:
+                state.first_text_at = clock()
             current_full_step_id = None
             current_full_step_text = ""
             state.streamed_chunks.append(ev.text_delta)
@@ -358,6 +441,8 @@ async def stream_single_prompt(
                 delta = ""
 
             if delta:
+                if state.first_text_at is None:
+                    state.first_text_at = clock()
                 current_full_step_text = ev.text_full
                 state.streamed_chunks.append(delta)
                 if on_progress_text is not None:
