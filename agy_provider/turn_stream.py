@@ -10,7 +10,7 @@ from typing import Any
 import astrbot.core.message.components as Comp
 from astrbot.api import logger
 from astrbot.core.message.message_event_result import MessageChain
-from astrbot.core.provider.entities import LLMResponse
+from astrbot.core.provider.entities import LLMResponse, TokenUsage
 
 from .cli_exec import CircuitBreaker
 from .config import AgyProviderError, PluginRuntimeConfig
@@ -53,6 +53,7 @@ class PromptAttemptState:
     post_progress_chunks: list[str] = field(default_factory=list)
     turn_tool_errors: list[str] = field(default_factory=list)
     turn_result: ParsedStreamEvent | None = None
+    prior_usage: TokenUsage | None = None
     retry_without_effort: bool = False
     first_text_at: float | None = None
     thinking_chunks: list[str] = field(default_factory=list)
@@ -475,6 +476,18 @@ async def stream_single_prompt(
             return
 
 
+def _merge_token_usage(base: TokenUsage | None, delta: TokenUsage) -> TokenUsage:
+    if base is None:
+        return delta
+    return TokenUsage(
+        input_other=int(getattr(base, "input_other", 0) or 0)
+        + int(getattr(delta, "input_other", 0) or 0),
+        input_cached=int(getattr(base, "input_cached", 0) or 0)
+        + int(getattr(delta, "input_cached", 0) or 0),
+        output=int(getattr(base, "output", 0) or 0) + int(getattr(delta, "output", 0) or 0),
+    )
+
+
 def finalize_turn_success(
     *,
     active_handle: Any,
@@ -482,15 +495,20 @@ def finalize_turn_success(
     final_text: str,
     incoming_fps: tuple[str, ...],
     clock: Callable[[], float],
+    prior_usage: TokenUsage | None = None,
+    on_usage: Callable[[TokenUsage], None] | None = None,
 ) -> LLMResponse:
     """Commit turn usage/fingerprints onto active_handle and return terminal LLMResponse."""
-    usage = active_handle.usage_tracker.record(turn_result.usage)
-    if usage.input_cached > 0:
+    attempt_usage = active_handle.usage_tracker.record(turn_result.usage)
+    if on_usage is not None:
+        on_usage(attempt_usage)
+    response_usage = _merge_token_usage(prior_usage, attempt_usage)
+    if response_usage.input_cached > 0:
         logger.debug(
             "[agy] turn cached_tokens=%d input_other=%d output=%d",
-            usage.input_cached,
-            usage.input_other,
-            usage.output,
+            response_usage.input_cached,
+            response_usage.input_other,
+            response_usage.output,
         )
     active_handle.num_turns = (
         turn_result.num_turns if turn_result.num_turns is not None else active_handle.num_turns + 1
@@ -502,7 +520,7 @@ def finalize_turn_success(
         result_chain=MessageChain([Comp.Plain(final_text)]),
         is_chunk=False,
         id=active_handle.agy_conversation_id or None,
-        usage=usage,
+        usage=response_usage,
     )
 
 
@@ -519,7 +537,7 @@ def evaluate_turn_result(
     empty_retry_used: int,
     clock: Callable[[], float],
     circuit_breaker: CircuitBreaker,
-    on_usage: Callable[[Any], None] | None = None,
+    on_usage: Callable[[TokenUsage], None] | None = None,
 ) -> LLMResponse | None:
     """Process a terminal RESULT event: return final LLMResponse, None to retry, or raise."""
     turn_result = attempt_state.turn_result
@@ -527,14 +545,16 @@ def evaluate_turn_result(
     if turn_result.conversation_id:
         active_handle.agy_conversation_id = turn_result.conversation_id
 
-    def _record_failed_usage() -> None:
+    def _record_attempt_usage() -> TokenUsage | None:
         if turn_result.usage:
-            failed_usage = active_handle.usage_tracker.record(turn_result.usage)
+            attempt_usage = active_handle.usage_tracker.record(turn_result.usage)
             if on_usage is not None:
-                on_usage(failed_usage)
+                on_usage(attempt_usage)
+            return attempt_usage
+        return None
 
     if turn_result.status != "SUCCESS":
-        _record_failed_usage()
+        _record_attempt_usage()
         stderr_delta = active_handle.stderr_delta_since(attempt_state.stderr_start_seq)
         err_text = turn_result.error or turn_result.status or "agy error"
         attempt_state.retry_without_effort = handle_cli_failure(
@@ -568,13 +588,15 @@ def evaluate_turn_result(
             final_text=final_text,
             incoming_fps=incoming_fps,
             clock=clock,
+            prior_usage=attempt_state.prior_usage,
+            on_usage=on_usage,
         )
 
     # Empty SUCCESS response: check Ask denial BEFORE empty retry
     stderr_delta = active_handle.stderr_delta_since(attempt_state.stderr_start_seq)
     ask_detail = detect_headless_ask_denial(attempt_state.turn_tool_errors, stderr_delta)
     if ask_detail is not None:
-        _record_failed_usage()
+        _record_attempt_usage()
         raise AgyProviderError(f"agy 工具权限在 headless 模式下被拒绝: {ask_detail}")
 
     can_retry_empty = (
@@ -586,6 +608,9 @@ def evaluate_turn_result(
         and empty_retry_used == 0
     )
     if can_retry_empty:
+        recorded = _record_attempt_usage()
+        if recorded is not None:
+            attempt_state.prior_usage = _merge_token_usage(attempt_state.prior_usage, recorded)
         return None
 
     if attempt_state.sent_progress_segments:
@@ -595,7 +620,9 @@ def evaluate_turn_result(
             final_text="（已完成工具查询，但未生成进一步回复）",
             incoming_fps=incoming_fps,
             clock=clock,
+            prior_usage=attempt_state.prior_usage,
+            on_usage=on_usage,
         )
 
-    _record_failed_usage()
+    _record_attempt_usage()
     raise AgyProviderError("agy 未返回有效文本内容")

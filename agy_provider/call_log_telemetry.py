@@ -266,7 +266,12 @@ class TurnTelemetryCollector:
             output=prev_out + output,
         )
 
-    def mark_success(self, final_response: Any) -> None:
+    def mark_success(
+        self,
+        final_response: Any,
+        *,
+        usage_already_recorded: bool = False,
+    ) -> None:
         """Record successful completion and capture final response text, usage, and handle state."""
         self.turn_completed = True
         self.status_finalized = True
@@ -274,7 +279,8 @@ class TurnTelemetryCollector:
         self.terminal_error_kind = ""
         self.terminal_error_message = ""
         self.terminal_final_text = final_response.completion_text
-        self.add_usage(final_response.usage)
+        if not usage_already_recorded:
+            self.add_usage(final_response.usage)
         self.snapshot_handle()
 
     def mark_cancelled(self, exc: BaseException) -> None:

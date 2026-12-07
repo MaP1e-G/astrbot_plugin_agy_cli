@@ -1958,3 +1958,214 @@ async def test_dead_warm_process_reports_process_dead_cold_reason(
     assert records[2]["cold_reason"] == "no_warm_session"
     assert spawned[1][2].terminated is True
     await pool.close_all()
+
+
+async def test_empty_reply_retry_preserves_usage_across_timeout_failure_and_success(
+    tmp_path: Path, fake_process_factory: Any
+) -> None:
+    make_factory, _ = fake_process_factory
+    records: list[dict[str, Any]] = []
+
+    # (b) Empty reply attempt 1 (in=12, out=3) -> retry times out -> preserves attempt-1 usage
+    pool_timeout, _, _ = _make_telemetry_pool(
+        tmp_path / "empty_timeout",
+        make_factory(
+            lambda _c, _k: FakeAgyProcess(
+                scripted_turns=[
+                    [
+                        {"event": "init", "conversation_id": "cid-to"},
+                        {
+                            "event": "result",
+                            "result": {
+                                "status": "SUCCESS",
+                                "conversation_id": "cid-to",
+                                "response": "",
+                                "usage": {"input_tokens": 12, "output_tokens": 3},
+                            },
+                        },
+                    ]
+                ]
+            )
+        ),
+        recorder=records.append,
+    )
+    with pytest.raises(AgyProviderError):
+        await pool_timeout.run_turn(
+            provider_id="p1",
+            provider_config={"id": "p1", "timeout": 0.05},
+            session_id="s-empty-to",
+            prompt="hello",
+        )
+    assert len(records) == 1
+    assert records[0]["status"] == "timeout"
+    assert records[0]["error_kind"] == "timeout"
+    assert records[0]["empty_retry_used"] == 1
+    assert records[0]["input_tokens"] == 12
+    assert records[0]["cached_tokens"] == 0
+    assert records[0]["output_tokens"] == 3
+    assert records[0]["total_tokens"] == 15
+    await pool_timeout.close_all()
+
+    # (c) Empty reply attempt 1 (in=12, out=3) -> retry returns FAILED without usage
+    records.clear()
+    pool_fail, _, _ = _make_telemetry_pool(
+        tmp_path / "empty_fail",
+        make_factory(
+            lambda _c, _k: FakeAgyProcess(
+                scripted_turns=[
+                    [
+                        {"event": "init", "conversation_id": "cid-fail"},
+                        {
+                            "event": "result",
+                            "result": {
+                                "status": "SUCCESS",
+                                "conversation_id": "cid-fail",
+                                "response": "",
+                                "usage": {"input_tokens": 12, "output_tokens": 3},
+                            },
+                        },
+                    ],
+                    [
+                        {
+                            "event": "result",
+                            "result": {
+                                "status": "FAILED",
+                                "conversation_id": "cid-fail",
+                                "error": "backend failed without usage",
+                            },
+                        }
+                    ],
+                ]
+            )
+        ),
+        recorder=records.append,
+    )
+    with pytest.raises(AgyProviderError):
+        await pool_fail.run_turn(
+            provider_id="p1",
+            provider_config={"id": "p1"},
+            session_id="s-empty-fail",
+            prompt="hello",
+        )
+    assert len(records) == 1
+    assert records[0]["status"] == "error"
+    assert records[0]["empty_retry_used"] == 1
+    assert records[0]["input_tokens"] == 12
+    assert records[0]["cached_tokens"] == 0
+    assert records[0]["output_tokens"] == 3
+    assert records[0]["total_tokens"] == 15
+    await pool_fail.close_all()
+
+    # (d) Empty reply attempt 1 (cum in=12, out=3) -> retry succeeds (cum in=20, out=8)
+    # -> telemetry and LLMResponse.usage both report (20, 0, 8) without double-counting
+    records.clear()
+    pool_ok, _, _ = _make_telemetry_pool(
+        tmp_path / "empty_ok",
+        make_factory(
+            lambda _c, _k: FakeAgyProcess(
+                scripted_turns=[
+                    [
+                        {"event": "init", "conversation_id": "cid-ok"},
+                        {
+                            "event": "result",
+                            "result": {
+                                "status": "SUCCESS",
+                                "conversation_id": "cid-ok",
+                                "response": "",
+                                "usage": {"input_tokens": 12, "output_tokens": 3},
+                            },
+                        },
+                    ],
+                    _success_events("recovered", cid="cid-ok", in_tok=20, cached_tok=0, out_tok=8),
+                ]
+            )
+        ),
+        recorder=records.append,
+    )
+    resp_ok = await pool_ok.run_turn(
+        provider_id="p1",
+        provider_config={"id": "p1"},
+        session_id="s-empty-ok",
+        prompt="hello",
+    )
+    assert resp_ok.completion_text == "recovered"
+    assert resp_ok.usage is not None
+    assert resp_ok.usage.input_other == 20
+    assert resp_ok.usage.input_cached == 0
+    assert resp_ok.usage.output == 8
+    assert len(records) == 1
+    assert records[0]["status"] == "success"
+    assert records[0]["empty_retry_used"] == 1
+    assert records[0]["input_tokens"] == 20
+    assert records[0]["cached_tokens"] == 0
+    assert records[0]["output_tokens"] == 8
+    assert records[0]["total_tokens"] == 28
+    await pool_ok.close_all()
+
+    # (e) Warm session Turn 1 (10, 5) -> Turn 2 empty reply (cum 22, 8 -> delta 12, 3)
+    # -> Turn 2 retry succeeds (cum 30, 12 -> delta 8, 4) -> Turn 2 combined delta = (20, 7)
+    records.clear()
+    pool_warm, _, _ = _make_telemetry_pool(
+        tmp_path / "empty_warm_ok",
+        make_factory(
+            lambda _c, _k: FakeAgyProcess(
+                scripted_turns=[
+                    _success_events("turn1 ok", cid="cid-w-ok", in_tok=10, cached_tok=0, out_tok=5),
+                    [
+                        {
+                            "event": "result",
+                            "result": {
+                                "status": "SUCCESS",
+                                "conversation_id": "cid-w-ok",
+                                "response": "",
+                                "usage": {"input_tokens": 22, "output_tokens": 8},
+                            },
+                        }
+                    ],
+                    _success_events(
+                        "turn2 recovered", cid="cid-w-ok", in_tok=30, cached_tok=0, out_tok=12
+                    ),
+                ]
+            )
+        ),
+        recorder=records.append,
+    )
+    r1 = await pool_warm.run_turn(
+        provider_id="p1",
+        provider_config={"id": "p1"},
+        session_id="s-warm-empty",
+        conversation_id="c1",
+        prompt="turn 1",
+    )
+    assert r1.completion_text == "turn1 ok"
+    assert r1.usage is not None
+    assert r1.usage.input_other == 10
+    assert r1.usage.output == 5
+
+    r2 = await pool_warm.run_turn(
+        provider_id="p1",
+        provider_config={"id": "p1"},
+        session_id="s-warm-empty",
+        conversation_id="c1",
+        contexts=[
+            {"role": "user", "content": "turn 1"},
+            {"role": "assistant", "content": "turn1 ok"},
+            {"role": "user", "content": "turn 2"},
+        ],
+    )
+    assert r2.completion_text == "turn2 recovered"
+    assert r2.usage is not None
+    assert r2.usage.input_other == 20
+    assert r2.usage.input_cached == 0
+    assert r2.usage.output == 7
+    assert len(records) == 2
+    assert records[0]["status"] == "success"
+    assert records[0]["total_tokens"] == 15
+    assert records[1]["warm_hit"] is True
+    assert records[1]["status"] == "success"
+    assert records[1]["empty_retry_used"] == 1
+    assert records[1]["input_tokens"] == 20
+    assert records[1]["cached_tokens"] == 0
+    assert records[1]["output_tokens"] == 7
+    assert records[1]["total_tokens"] == 27
+    await pool_warm.close_all()

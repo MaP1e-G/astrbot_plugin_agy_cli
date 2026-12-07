@@ -1046,7 +1046,10 @@ class AgyProcessPool:
                                             on_usage=collector.add_usage,
                                         )
                                         if final_response is not None:
-                                            collector.mark_success(final_response)
+                                            collector.mark_success(
+                                                final_response,
+                                                usage_already_recorded=True,
+                                            )
                                             if pooled:
                                                 self._ensure_reaper_started(runtime_cfg)
                                             collector.emit_once()
@@ -1060,6 +1063,7 @@ class AgyProcessPool:
 
                                     if attempt_state.retry_without_effort:
                                         collector.effort_retried = True
+                                        attempt_state.prior_usage = None
                                         base_model, _ = strip_model_effort_suffix(effective_model)
                                         self._models_without_effort.add(
                                             base_model or DEFAULT_MODEL_EFFORT_SENTINEL
