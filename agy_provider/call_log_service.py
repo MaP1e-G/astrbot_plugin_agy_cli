@@ -143,6 +143,15 @@ class CallLogService:
                 return
 
             self._store = store
+            try:
+                await asyncio.to_thread(store.prune)
+            except Exception as exc:
+                logger.warning(
+                    "CallLogService failed to prune CallLogStore on startup at %s: %s",
+                    db_path,
+                    exc,
+                )
+
             queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=self._queue_maxsize)
             self._queue = queue
             self._loop = asyncio.get_running_loop()

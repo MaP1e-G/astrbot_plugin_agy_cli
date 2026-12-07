@@ -4,6 +4,7 @@ import asyncio
 import copy
 import json
 import socket
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ from astrbot.core.provider.register import provider_cls_map
 
 import main as main_mod
 from agy_provider.call_log_service import CallLogService, call_log_config_dict
+from agy_provider.call_log_store import CallLogStore
 from agy_provider.config import PluginRuntimeConfig
 from agy_provider.provider import RUNTIME_CONFIG_STORE, AgyCliProvider
 from agy_provider.runner import get_shared_call_log_recorder, set_shared_call_log_recorder
@@ -770,4 +772,102 @@ async def test_service_recorder_error_isolation_and_same_port_reconfigure(
         assert svc.store.list_calls()["total"] == 1
     finally:
         await svc.stop()
+        await asyncio.sleep(0)
+
+
+async def test_service_startup_prunes_immediately_when_retention_shrinks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = tmp_path / "prune_data"
+    port = _find_free_port()
+    base_now = time.time()
+
+    # Phase 1: Write 70 records (25 five days old, 45 one minute old) under max_records=100
+    svc1 = CallLogService()
+    cfg1 = PluginRuntimeConfig.from_mapping(
+        {
+            "call_log_enabled": True,
+            "call_log_port": port,
+            "call_log_max_records": 100,
+            "call_log_retention_days": 14,
+        }
+    )
+    try:
+        await svc1.start(cfg1, data_dir=data_dir, providers_getter=list)
+        for i in range(25):
+            svc1.enqueue(
+                {
+                    "id": f"old-{i:02d}",
+                    "created_at": base_now - 5 * 86400 + i,
+                    "prompt_preview": f"old-{i:02d}",
+                }
+            )
+        for i in range(45):
+            svc1.enqueue(
+                {
+                    "id": f"fresh-{i:02d}",
+                    "created_at": base_now - 60 + i,
+                    "prompt_preview": f"fresh-{i:02d}",
+                }
+            )
+        await svc1.flush(timeout=2.0)
+        assert svc1.store is not None
+        assert svc1.store.list_calls()["total"] == 70
+    finally:
+        await svc1.stop()
+
+    # Phase 2: Restart with smaller max_records=50 -> prunes immediately on startup with 0 writes
+    svc2 = CallLogService()
+    cfg2 = PluginRuntimeConfig.from_mapping(
+        {
+            "call_log_enabled": True,
+            "call_log_port": port,
+            "call_log_max_records": 50,
+            "call_log_retention_days": 14,
+        }
+    )
+    try:
+        await svc2.start(cfg2, data_dir=data_dir, providers_getter=list)
+        assert svc2.store is not None
+        res2 = svc2.store.list_calls(limit=100)
+        assert res2["total"] == 50
+        ids2 = [item["id"] for item in res2["items"]]
+        assert "old-00" not in ids2
+        assert "old-24" in ids2
+        assert "fresh-44" in ids2
+    finally:
+        await svc2.stop()
+
+    # Phase 3: Restart with retention_days=1 -> remaining 5-day-old rows pruned on startup
+    svc3 = CallLogService()
+    cfg3 = PluginRuntimeConfig.from_mapping(
+        {
+            "call_log_enabled": True,
+            "call_log_port": port,
+            "call_log_max_records": 50,
+            "call_log_retention_days": 1,
+        }
+    )
+    try:
+        await svc3.start(cfg3, data_dir=data_dir, providers_getter=list)
+        assert svc3.store is not None
+        res3 = svc3.store.list_calls(limit=100)
+        assert res3["total"] == 45
+        assert all(item["id"].startswith("fresh-") for item in res3["items"])
+    finally:
+        await svc3.stop()
+
+    # Phase 4: Startup prune failure must warn and never prevent service from starting
+    monkeypatch.setattr(
+        CallLogStore,
+        "prune",
+        lambda _self, *, now=None: (_ for _ in ()).throw(RuntimeError("simulated prune error")),
+    )
+    svc4 = CallLogService()
+    try:
+        await svc4.start(cfg3, data_dir=data_dir, providers_getter=list)
+        assert svc4.running is True
+        assert svc4.store is not None
+    finally:
+        await svc4.stop()
         await asyncio.sleep(0)

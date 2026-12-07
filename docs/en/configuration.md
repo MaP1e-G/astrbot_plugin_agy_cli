@@ -71,7 +71,7 @@
 > - **Master switch & sub-toggles**: When `call_log_enabled` is `false`, none of the sub-toggles collect or persist data. When `call_log_enabled` is `true`, each sub-toggle lets you selectively exclude sensitive or bulky payloads while keeping lightweight telemetry counters.
 > - **Loopback-only (`127.0.0.1`) & privacy**: The Web viewer binds strictly to `127.0.0.1`, accepts read-only `GET`/`HEAD` requests only, enforces `Host` header validation against DNS rebinding, and omits wildcard CORS (`Access-Control-Allow-Origin: *`). Because prompts and responses are stored unredacted for local debugging when enabled, never expose this port to untrusted networks via reverse proxies.
 > - **Fault isolation & hot reload**: Port conflicts log a warning and report `web failed` in `/agy status` without blocking plugin initialization or chat turns; plugin reload/unload cleanly releases both the TCP port and SQLite file handles.
-> - **No warm-process invalidation**: Changing any `call_log_*` setting is excluded from `compute_config_sig()`, so toggling logging or changing the port never invalidates or restarts existing warm `agy` processes. |
+> - **Config signature isolation & plugin reload**: `call_log_*` settings are excluded from `compute_config_sig()` (so in-process config updates do not invalidate warm-session fingerprints); however, saving plugin settings in the AstrBot WebUI triggers a full plugin reload (`Main.terminate()` -> `Main.initialize()`), which recreates managed Provider instances and their warm process pools.
 
 ---
 

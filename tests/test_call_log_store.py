@@ -24,6 +24,7 @@ def _make_record(
     provider_id: str = "agy_cli",
     model: str = "gemini-4-neon",
     session_id: str = "sess_1",
+    conversation_id: str = "conv_1",
     agy_conversation_id: str = "cid_1",
     warm_hit: bool = False,
     cold_reason: str = "no_warm_session",
@@ -48,7 +49,7 @@ def _make_record(
         cli_model=model,
         cli_effort="high",
         session_id=session_id,
-        conversation_id="conv_1",
+        conversation_id=conversation_id,
         agy_conversation_id=agy_conversation_id,
         pid=4321,
         is_stream=ttft_ms is not None,
@@ -215,6 +216,7 @@ def test_list_calls_excludes_heavy_columns_and_supports_filters_and_escaped_sear
                 provider_id="prov_a",
                 model="gemini-4-neon",
                 session_id="s_alpha",
+                conversation_id="astrbot_conv_101",
                 agy_conversation_id="agy_111",
                 warm_hit=False,
                 status="success",
@@ -229,6 +231,7 @@ def test_list_calls_excludes_heavy_columns_and_supports_filters_and_escaped_sear
                 provider_id="prov_b",
                 model="claude-sonnet",
                 session_id="s_beta",
+                conversation_id="astrbot_conv_202",
                 agy_conversation_id="agy_222",
                 warm_hit=True,
                 status="error",
@@ -244,6 +247,7 @@ def test_list_calls_excludes_heavy_columns_and_supports_filters_and_escaped_sear
                 provider_id="prov_a",
                 model="gemini-4-neon",
                 session_id="s_alpha",
+                conversation_id="astrbot_conv_303",
                 agy_conversation_id="agy_333",
                 warm_hit=True,
                 status="success",
@@ -292,11 +296,28 @@ def test_list_calls_excludes_heavy_columns_and_supports_filters_and_escaped_sear
 
         # Case-insensitive keyword search across columns + wildcard escaping
         assert [i["id"] for i in store.list_calls(q="AGY_222")["items"]] == ["c2"]
+        assert [i["id"] for i in store.list_calls(q="ASTRBOT_CONV_202")["items"]] == ["c2"]
+        assert [i["id"] for i in store.list_calls(q="C3")["items"]] == ["c3"]
         assert [i["id"] for i in store.list_calls(q="100%")["items"]] == ["c1"]
         assert [i["id"] for i in store.list_calls(q="foo_bar")["items"]] == ["c2"]
         assert [i["id"] for i in store.list_calls(q="c:\\temp")["items"]] == ["c3"]
         # Pure wildcard literal must not act as match-all wildcard
         assert store.list_calls(q="___")["total"] == 0
+
+        # Dedicated UUID-like Call ID and AstrBot conversation_id search
+        store.append(
+            _make_record(
+                "call-9f3a-deadbeef",
+                created_at=400.0,
+                conversation_id="astrbot-session-uuid-7890",
+            )
+        )
+        assert [i["id"] for i in store.list_calls(q="9F3A-DEADBEEF")["items"]] == [
+            "call-9f3a-deadbeef"
+        ]
+        assert [i["id"] for i in store.list_calls(q="session-uuid-7890")["items"]] == [
+            "call-9f3a-deadbeef"
+        ]
     finally:
         store.close()
 
@@ -528,3 +549,37 @@ def test_thread_safety_and_idempotent_close(tmp_path: Path) -> None:
     # On Windows, WAL handles must be fully released so db file can be removed cleanly
     db_path.unlink()
     assert not db_path.exists()
+
+
+def test_safe_json_dumps_large_list_truncation_is_exact_and_valid_utf8() -> None:
+    items = [{"idx": i, "text": f"条目-{i:04d}-" + ("x" * 24)} for i in range(3000)]
+    max_bytes = 16 * 1024
+
+    dumped = safe_json_dumps(items, max_bytes=max_bytes)
+    assert dumped is not None
+    encoded = dumped.encode("utf-8")
+    assert len(encoded) <= max_bytes
+
+    parsed = json.loads(dumped)
+    assert isinstance(parsed, list)
+    assert 0 < len(parsed) < len(items)
+    assert parsed == items[: len(parsed)]
+
+    # Tight accounting: adding the next element would exceed max_bytes
+    with_next = json.dumps(
+        items[: len(parsed) + 1], ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
+    assert len(with_next) > max_bytes
+
+    # Tuple input with multi-byte UTF-8 and small max_bytes
+    tuple_dumped = safe_json_dumps(("你好世界", "第二项", "第三项"), max_bytes=25)
+    assert tuple_dumped is not None
+    assert len(tuple_dumped.encode("utf-8")) <= 25
+    assert json.loads(tuple_dumped) == ["你好世界"]
+
+    # Smallest valid array bound and surrogate safety inside oversized list
+    assert safe_json_dumps(["too_long_item"], max_bytes=2) == "[]"
+    surrogate_dumped = safe_json_dumps(["ok\ud800", "x" * 100], max_bytes=50)
+    assert surrogate_dumped is not None
+    assert len(surrogate_dumped.encode("utf-8")) <= 50
+    assert json.loads(surrogate_dumped) == ["ok?"]

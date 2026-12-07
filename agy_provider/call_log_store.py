@@ -129,9 +129,11 @@ _DETAIL_COLUMNS: tuple[str, ...] = (
 )
 
 _SEARCH_COLUMNS: tuple[str, ...] = (
+    "id",
     "model",
     "provider_id",
     "session_id",
+    "conversation_id",
     "agy_conversation_id",
     "prompt_preview",
     "response_preview",
@@ -175,23 +177,24 @@ def safe_json_dumps(
         return encoded
 
     if isinstance(value, (list, tuple)):
-        kept: list[Any] = []
+        kept_chunks: list[str] = []
+        current_bytes = 2  # Account for opening "[" and closing "]"
         for item in value:
-            candidate = [*kept, item]
-            candidate_json = _sanitize_utf8(
+            elem_json = _sanitize_utf8(
                 json.dumps(
-                    candidate,
+                    item,
                     ensure_ascii=False,
                     separators=(",", ":"),
                     default=_json_default,
                 )
             )
-            if len(candidate_json.encode("utf-8")) > max_bytes - 128:
+            elem_bytes = len(elem_json.encode("utf-8"))
+            sep_bytes = 1 if kept_chunks else 0
+            if current_bytes + sep_bytes + elem_bytes > max_bytes:
                 break
-            kept.append(item)
-        return _sanitize_utf8(
-            json.dumps(kept, ensure_ascii=False, separators=(",", ":"), default=_json_default)
-        )
+            kept_chunks.append(elem_json)
+            current_bytes += sep_bytes + elem_bytes
+        return "[" + ",".join(kept_chunks) + "]"
 
     if isinstance(value, Mapping):
         summary: dict[str, Any] = {
