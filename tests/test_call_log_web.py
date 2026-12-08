@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
@@ -1038,6 +1039,548 @@ const flushMicrotasks = async () => {
             **os.environ,
             "UI_MAIN_SCRIPT": main_script,
             "UI_DOM_IDS": json.dumps(dom_ids),
+        },
+    )
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+
+
+class _UiHtmlExtractor(HTMLParser):
+    """Extract elements with id / data-i18n* / data-window / option tags for Node vm tests."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.nodes: list[dict[str, Any]] = []
+        self._stack: list[dict[str, Any]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr_map = {k: (v or "") for k, v in attrs}
+        parent_select_id = ""
+        for ancestor in reversed(self._stack):
+            if ancestor["tag"] == "select" and ancestor["id"]:
+                parent_select_id = ancestor["id"]
+                break
+
+        record = {
+            "tag": tag.lower(),
+            "id": attr_map.get("id", ""),
+            "attrs": attr_map,
+            "parent_select_id": parent_select_id,
+            "text": "",
+        }
+        is_interesting = bool(
+            record["id"]
+            or tag.lower() == "option"
+            or any(k.startswith("data-i18n") or k == "data-window" for k in attr_map)
+        )
+        if is_interesting:
+            self.nodes.append(record)
+        self._stack.append(record)
+
+    def handle_data(self, data: str) -> None:
+        if self._stack:
+            self._stack[-1]["text"] += data
+
+    def handle_endtag(self, tag: str) -> None:
+        tag_l = tag.lower()
+        for idx in range(len(self._stack) - 1, -1, -1):
+            if self._stack[idx]["tag"] == tag_l:
+                del self._stack[idx:]
+                break
+
+
+def test_ui_i18n_dictionary_parity_and_language_toggle() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node executable not available")
+
+    html = _UI_HTML_PATH.read_text(encoding="utf-8")
+    scripts = _extract_ui_scripts()
+    assert len(scripts) == 2
+    head_script, main_script = scripts
+
+    parser = _UiHtmlExtractor()
+    parser.feed(html)
+    parser.close()
+
+    html_i18n_keys: set[str] = set()
+    for node_info in parser.nodes:
+        for attr_name, attr_val in node_info["attrs"].items():
+            if attr_name.startswith("data-i18n") and attr_val:
+                html_i18n_keys.add(attr_val)
+    assert html_i18n_keys
+
+    harness = r"""
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+
+const headScript = process.env.UI_HEAD_SCRIPT;
+const mainScript = process.env.UI_MAIN_SCRIPT;
+const htmlNodes = JSON.parse(process.env.UI_HTML_NODES);
+const htmlI18nKeys = JSON.parse(process.env.UI_HTML_I18N_KEYS);
+
+class FakeNode {
+  constructor(tag) {
+    this.tagName = String(tag || "div").toUpperCase();
+    this.children = [];
+    this.attributes = {};
+    this.dataset = {};
+    this.listeners = {};
+    this.value = "";
+    this.hidden = false;
+    this.disabled = false;
+    this.options = [];
+    this.style = {};
+    this._textContent = "";
+    this._classes = new Set();
+    const self = this;
+    this.classList = {
+      add(...cls) { for (const c of cls) if (c) self._classes.add(c); },
+      remove(...cls) { for (const c of cls) self._classes.delete(c); },
+      contains(c) { return self._classes.has(c); },
+      toggle(c, force) {
+        if (force === undefined) {
+          if (self._classes.has(c)) { self._classes.delete(c); return false; }
+          self._classes.add(c); return true;
+        }
+        if (force) self._classes.add(c); else self._classes.delete(c);
+        return Boolean(force);
+      },
+    };
+  }
+  get className() { return Array.from(this._classes).join(" "); }
+  set className(val) {
+    this._classes = new Set(String(val || "").split(/\s+/).filter(Boolean));
+  }
+  get firstChild() { return this.children[0] || null; }
+  get textContent() { return this._textContent; }
+  set textContent(v) { this._textContent = String(v ?? ""); }
+  appendChild(child) {
+    this.children.push(child);
+    if (this.tagName === "SELECT" && child.tagName === "OPTION") {
+      this.options.push(child);
+    }
+    return child;
+  }
+  removeChild(child) {
+    const idx = this.children.indexOf(child);
+    if (idx >= 0) this.children.splice(idx, 1);
+    if (this.tagName === "SELECT") {
+      const oIdx = this.options.indexOf(child);
+      if (oIdx >= 0) this.options.splice(oIdx, 1);
+    }
+    return child;
+  }
+  setAttribute(k, v) {
+    this.attributes[k] = String(v);
+    if (k === "value") this.value = String(v);
+  }
+  getAttribute(k) {
+    return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null;
+  }
+  addEventListener(type, fn) {
+    (this.listeners[type] ||= []).push(fn);
+  }
+  dispatch(type, ev = {}) {
+    for (const fn of this.listeners[type] || []) {
+      fn({ target: this, preventDefault() {}, stopPropagation() {}, ...ev });
+    }
+  }
+  querySelectorAll(sel) {
+    const out = [];
+    const attrMatch = sel.match(/^\[([^\]]+)\]$/);
+    const walk = (node) => {
+      for (const ch of node.children) {
+        if (attrMatch) {
+          if (ch.getAttribute(attrMatch[1]) !== null) out.push(ch);
+        } else if (ch.tagName.toLowerCase() === sel.toLowerCase()) {
+          out.push(ch);
+        }
+        walk(ch);
+      }
+    };
+    walk(this);
+    return out;
+  }
+}
+
+function collectAllText(node) {
+  const parts = [];
+  if (node._textContent) parts.push(node._textContent);
+  for (const ch of node.children) {
+    parts.push(collectAllText(ch));
+  }
+  return parts.filter(Boolean).join(" | ");
+}
+
+function createEnv({ navigatorLanguage = "en-US", initialStorage = {} } = {}) {
+  const storage = { ...initialStorage };
+  const byId = new Map();
+  const allStaticNodes = [];
+  const docRoot = new FakeNode("html");
+  const body = new FakeNode("body");
+
+  for (const spec of htmlNodes) {
+    const node = new FakeNode(spec.tag);
+    for (const [k, v] of Object.entries(spec.attrs)) {
+      if (k === "class") {
+        node.className = v;
+      } else {
+        node.setAttribute(k, v);
+      }
+      if (k.startsWith("data-")) {
+        const camel = k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+        node.dataset[camel] = v;
+      }
+    }
+    if (spec.text && spec.text.trim()) {
+      node.textContent = spec.text.trim();
+    }
+    if (spec.id) {
+      byId.set(spec.id, node);
+    }
+    if (spec.tag === "option" && spec.parent_select_id && byId.has(spec.parent_select_id)) {
+      const selectEl = byId.get(spec.parent_select_id);
+      selectEl.appendChild(node);
+      if (Object.prototype.hasOwnProperty.call(spec.attrs, "selected")) {
+        selectEl.value = node.value;
+      }
+    }
+    allStaticNodes.push(node);
+  }
+
+  const docListeners = {};
+  const fakeDocument = {
+    hidden: false,
+    title: "",
+    documentElement: docRoot,
+    body,
+    getElementById(id) { return byId.get(id) || null; },
+    querySelectorAll(sel) {
+      const attrMatch = sel.match(/^\[([^\]]+)\]$/);
+      if (attrMatch) {
+        return allStaticNodes.filter((n) => n.getAttribute(attrMatch[1]) !== null);
+      }
+      return [];
+    },
+    createElement(tag) { return new FakeNode(tag); },
+    createElementNS(_ns, tag) { return new FakeNode(tag); },
+    createTextNode(txt) {
+      const n = new FakeNode("#text");
+      n.textContent = txt;
+      return n;
+    },
+    addEventListener(type, fn) { (docListeners[type] ||= []).push(fn); },
+    dispatch(type, ev = {}) { for (const fn of docListeners[type] || []) fn(ev); },
+  };
+
+  const fetchLog = [];
+  function fakeFetch(url, opts = {}) {
+    const entry = { url, signal: opts.signal, settled: false };
+    fetchLog.push(entry);
+    return new Promise((resolve) => {
+      entry.resolveJson = (data) => {
+        if (entry.settled) return;
+        entry.settled = true;
+        resolve({ ok: true, status: 200, async json() { return data; } });
+      };
+    });
+  }
+
+  const context = {
+    document: fakeDocument,
+    Node: FakeNode,
+    localStorage: {
+      getItem(k) { return Object.prototype.hasOwnProperty.call(storage, k) ? storage[k] : null; },
+      setItem(k, v) { storage[k] = String(v); },
+    },
+    navigator: { language: navigatorLanguage },
+    fetch: fakeFetch,
+    AbortController,
+    URLSearchParams,
+    setInterval() { return 1; },
+    clearInterval() {},
+    setTimeout() { return 1; },
+    clearTimeout() {},
+    Date,
+    Math,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Set,
+    Map,
+    Promise,
+    Error,
+    JSON,
+    encodeURIComponent,
+    console,
+  };
+  vm.createContext(context);
+  vm.runInContext(headScript, context);
+  vm.runInContext(mainScript, context);
+  return { context, doc: fakeDocument, byId, storage, fetchLog, allStaticNodes };
+}
+
+const flushMicrotasks = async () => {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+};
+
+(async () => {
+  // 1. Dictionary parity & HTML data-i18n coverage
+  const zhBoot = createEnv({ navigatorLanguage: "zh-CN" });
+  const I18N = zhBoot.context.__AGY_CALL_LOG_I18N__;
+  assert.ok(I18N && I18N.zh && I18N.en, "I18N.zh and I18N.en must exist");
+  const zhKeys = Object.keys(I18N.zh).sort();
+  const enKeys = Object.keys(I18N.en).sort();
+  assert.deepEqual(zhKeys, enKeys, "I18N.zh and I18N.en must have identical key sets");
+  for (const key of zhKeys) {
+    assert.equal(typeof I18N.zh[key], "string");
+    assert.equal(typeof I18N.en[key], "string");
+    assert.ok(I18N.zh[key].trim().length > 0, `zh key ${key} must be non-empty`);
+    assert.ok(I18N.en[key].trim().length > 0, `en key ${key} must be non-empty`);
+  }
+  for (const htmlKey of htmlI18nKeys) {
+    assert.ok(
+      Object.prototype.hasOwnProperty.call(I18N.zh, htmlKey),
+      `missing zh key for ${htmlKey}`
+    );
+    assert.ok(
+      Object.prototype.hasOwnProperty.call(I18N.en, htmlKey),
+      `missing en key for ${htmlKey}`
+    );
+  }
+
+  // 2. Boot with navigator.language = "zh-CN" -> Chinese UI
+  assert.equal(zhBoot.doc.documentElement.lang, "zh-CN");
+  assert.equal(zhBoot.doc.documentElement.getAttribute("data-lang"), "zh");
+  assert.equal(zhBoot.doc.title, I18N.zh.page_title);
+  assert.equal(zhBoot.byId.get("lang-btn").textContent, "EN");
+  assert.equal(zhBoot.byId.get("filter-reset").textContent, "重置");
+  assert.equal(
+    zhBoot.byId.get("filter-q").getAttribute("placeholder"),
+    I18N.zh.filter_q_placeholder
+  );
+  assert.equal(zhBoot.byId.get("filter-status").options[0].textContent, "全部状态");
+  assert.equal(zhBoot.byId.get("live-label").textContent, "实时");
+
+  // 3. Saved localStorage overrides navigator.language
+  const overrideBoot = createEnv({
+    navigatorLanguage: "en-US",
+    initialStorage: { agy_call_log_lang: "zh" },
+  });
+  assert.equal(overrideBoot.doc.documentElement.lang, "zh-CN");
+  assert.equal(overrideBoot.byId.get("lang-btn").textContent, "EN");
+
+  // 4. Boot with navigator.language = "en-US" -> English UI + live toggle without extra fetch
+  const enBoot = createEnv({ navigatorLanguage: "en-US" });
+  assert.equal(enBoot.doc.documentElement.lang, "en");
+  assert.equal(enBoot.doc.documentElement.getAttribute("data-lang"), "en");
+  assert.equal(enBoot.doc.title, I18N.en.page_title);
+  assert.equal(enBoot.byId.get("lang-btn").textContent, "中文");
+  assert.equal(enBoot.byId.get("filter-reset").textContent, "Reset");
+  assert.equal(enBoot.byId.get("live-label").textContent, "Live");
+
+  assert.equal(enBoot.fetchLog.length, 2);
+  enBoot.fetchLog[0].resolveJson({
+    started_at: "2026-12-08T00:00:00Z",
+    summary: {
+      total_calls: 2,
+      all_time_calls: 10,
+      success_count: 1,
+      error_count: 1,
+      timeout_count: 0,
+      aborted_count: 0,
+      warm_hit_count: 1,
+      cold_start_count: 1,
+      total_input_tokens: 300,
+      total_cached_tokens: 50,
+      total_output_tokens: 80,
+      total_tokens: 430,
+      avg_latency_ms: 500,
+      avg_ttft_ms: 110,
+      latest_seq: 10,
+    },
+    providers: [
+      {
+        id: "agy_cli",
+        model: "gemini-2.5-pro",
+        pool: {
+          warm_count: 1,
+          warm_sessions: [
+            {
+              session_tail: "***aaa",
+              pid: 1234,
+              agy_cid_prefix: "agy-cid-",
+              num_turns: 2,
+              idle_seconds: 3.5,
+              alive: true,
+            },
+          ],
+          circuit_breaker: {
+            open: true,
+            remaining_seconds: 12.3,
+            reason: "rate_limited",
+          },
+        },
+      },
+    ],
+  });
+  enBoot.fetchLog[1].resolveJson({
+    items: [
+      {
+        id: "call-001",
+        created_at: Date.now() / 1000 - 30,
+        created_at_iso: "2026-12-08T01:00:00Z",
+        provider_id: "agy_cli",
+        model: "gemini-2.5-pro",
+        status: "error",
+        warm_hit: false,
+        cold_reason: "prefix_mismatch",
+        is_stream: true,
+        is_stateless: true,
+        input_tokens: 100,
+        cached_tokens: 10,
+        output_tokens: 20,
+        total_tokens: 130,
+        latency_ms: 420,
+        ttft_ms: 120,
+        tool_call_count: 2,
+        tool_error_count: 1,
+        error_message: "boom",
+      },
+    ],
+    total: 1,
+    limit: 50,
+    offset: 0,
+    filters: { models: ["gemini-2.5-pro"], providers: ["agy_cli"] },
+  });
+  await flushMicrotasks();
+
+  // Open detail drawer for row 0
+  const firstRow = enBoot.byId.get("calls-tbody").children[0];
+  assert.ok(firstRow, "table row should be rendered");
+  firstRow.dispatch("click");
+  assert.equal(enBoot.fetchLog.length, 3);
+  enBoot.fetchLog[2].resolveJson({
+    item: {
+      id: "call-001",
+      created_at_iso: "2026-12-08T01:00:00Z",
+      provider_id: "agy_cli",
+      model: "gemini-2.5-pro",
+      cli_model: "gemini-2.5-pro",
+      cli_effort: "high",
+      session_id: "sess-1",
+      conversation_id: "conv-1",
+      agy_conversation_id: "agy-1",
+      pid: 1234,
+      num_turns: 1,
+      warm_hit: false,
+      cold_reason: "prefix_mismatch",
+      is_stream: true,
+      is_stateless: true,
+      empty_retry_used: 0,
+      effort_retried: false,
+      context_message_count: 2,
+      sent_message_count: 1,
+      image_count: 0,
+      latency_ms: 420,
+      ttft_ms: 120,
+      input_tokens: 100,
+      cached_tokens: 10,
+      output_tokens: 20,
+      total_tokens: 130,
+      prompt_chars: 5,
+      response_chars: 0,
+      stdin_prompt: "hello",
+      final_response: null,
+      progress_segments: ["checking..."],
+      thinking_text: null,
+      tool_call_count: 2,
+      tool_error_count: 1,
+      tool_events: [],
+      stderr_lines: ["err line"],
+      status: "error",
+      error_kind: "cli_error",
+      error_message: "boom",
+      recorded_flags: {
+        prompt: true,
+        response: true,
+        tools: true,
+        thinking: false,
+        raw_contexts: false,
+      },
+    },
+  });
+  await flushMicrotasks();
+
+  assert.ok(enBoot.byId.get("m-total-sub").textContent.includes("All-time:"));
+  assert.ok(enBoot.byId.get("pool-summary-note").textContent.includes("1 provider(s)"));
+  assert.ok(collectAllText(enBoot.byId.get("calls-tbody")).includes("prefix_mismatch"));
+  assert.ok(enBoot.byId.get("pagination-info").textContent.includes("Showing"));
+  assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("Metadata"));
+  assert.ok(
+    collectAllText(enBoot.byId.get("drawer-body")).includes("Not recorded (disabled in config)")
+  );
+
+  const fetchCountBeforeToggle = enBoot.fetchLog.length;
+
+  // Toggle EN -> ZH via #lang-btn click: ZERO extra fetch() calls!
+  enBoot.byId.get("lang-btn").dispatch("click");
+  assert.equal(enBoot.fetchLog.length, fetchCountBeforeToggle, "toggling language must not fetch");
+  assert.equal(enBoot.storage.agy_call_log_lang, "zh");
+  assert.equal(enBoot.doc.documentElement.lang, "zh-CN");
+  assert.equal(enBoot.doc.documentElement.getAttribute("data-lang"), "zh");
+  assert.equal(enBoot.doc.title, I18N.zh.page_title);
+  assert.equal(enBoot.byId.get("lang-btn").textContent, "EN");
+  assert.equal(enBoot.byId.get("filter-model").options[0].textContent, "全部模型");
+  assert.equal(enBoot.byId.get("filter-provider").options[0].textContent, "全部服务商");
+  assert.equal(enBoot.byId.get("live-label").textContent, "实时");
+  assert.ok(enBoot.byId.get("server-info").textContent.includes("启动于"));
+  assert.ok(enBoot.byId.get("m-total-sub").textContent.includes("历史累计:"));
+  assert.ok(enBoot.byId.get("pool-summary-note").textContent.includes("个服务商"));
+  assert.ok(collectAllText(enBoot.byId.get("pool-grid")).includes("熔断"));
+  assert.ok(collectAllText(enBoot.byId.get("calls-tbody")).includes("冷启动"));
+  assert.ok(collectAllText(enBoot.byId.get("calls-tbody")).includes("上下文前缀不匹配"));
+  assert.ok(enBoot.byId.get("pagination-info").textContent.includes("显示第"));
+  assert.ok(enBoot.byId.get("page-indicator").textContent.includes("第 1 / 1 页"));
+  const drawerZhText = collectAllText(enBoot.byId.get("drawer-body"));
+  assert.ok(drawerZhText.includes("元数据"));
+  assert.ok(drawerZhText.includes("发送 Prompt"));
+  assert.ok(drawerZhText.includes("工具与 MCP 调用轨迹"));
+  assert.ok(drawerZhText.includes("冷启动 (上下文前缀不匹配)"));
+  assert.ok(drawerZhText.includes("未开启该项记录"));
+
+  // Toggle ZH -> EN via #lang-btn click: still ZERO extra fetch() calls!
+  enBoot.byId.get("lang-btn").dispatch("click");
+  assert.equal(
+    enBoot.fetchLog.length,
+    fetchCountBeforeToggle,
+    "toggling back to EN must not fetch"
+  );
+  assert.equal(enBoot.storage.agy_call_log_lang, "en");
+  assert.equal(enBoot.doc.documentElement.lang, "en");
+  assert.equal(enBoot.byId.get("lang-btn").textContent, "中文");
+  assert.equal(enBoot.byId.get("filter-model").options[0].textContent, "All Models");
+  assert.equal(enBoot.byId.get("filter-provider").options[0].textContent, "All Providers");
+  assert.ok(enBoot.byId.get("m-total-sub").textContent.includes("All-time:"));
+  assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("Metadata"));
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+
+    proc = subprocess.run(
+        [node, "-e", harness],
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "UI_HEAD_SCRIPT": head_script,
+            "UI_MAIN_SCRIPT": main_script,
+            "UI_HTML_NODES": json.dumps(parser.nodes),
+            "UI_HTML_I18N_KEYS": json.dumps(sorted(html_i18n_keys)),
         },
     )
     assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"

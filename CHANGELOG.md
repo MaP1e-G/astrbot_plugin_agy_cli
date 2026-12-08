@@ -14,7 +14,7 @@
 - **本地调用日志与轻量运维观测页（Call Logs Viewer）**：
   - **总开关与精细子开关**：新增 9 项 `call_log_*` 插件配置（总开关 `call_log_enabled` 默认关闭，关闭时不创建数据库、不监听端口且热路径零额外采集；支持分别开关 `stdin` Prompt、模型回复与过渡句、工具/MCP 轨迹与 `stderr`、`thinking` 思考内容以及原始 `contexts` 快照采集）。修改任何 `call_log_*` 配置均不计入 `compute_config_sig()`，不会使现有暖进程池失效。
   - **SQLite WAL 异步持久化与自动清理**：通过非阻塞有界异步队列将每次 CLI 调用（覆盖成功、超时、中止、错误与冷/暖启动原因 `cold_reason`、TTFT、Token 统计）写入 `<plugin_data_dir>/logs/call_logs.db`，支持按 `call_log_max_records`（默认 `2000`）与 `call_log_retention_days`（默认 `14` 天）自动清理旧记录；热重载或卸载时干净释放文件句柄与监听端口。
-  - **本机只读 OpenRouter 风格 Web 观测页**：内置零外部依赖单文件 SPA（默认 `http://127.0.0.1:18765/`），硬编码绑定 `127.0.0.1` 并仅允许 `GET`/`HEAD` 只读接口（含 `Host` 防 DNS Rebinding 校验与安全响应头），提供汇总指标条、自动刷新（`3s`/`5s`/`10s`/暂停）、运行态只读进程池与熔断器状态、多维筛选搜索及右侧详情抽屉。
+  - **本机只读 OpenRouter 风格 Web 观测页**：内置零外部依赖单文件 SPA（默认 `http://127.0.0.1:18765/`），硬编码绑定 `127.0.0.1` 并仅允许 `GET`/`HEAD` 只读接口（含 `Host` 防 DNS Rebinding 校验与安全响应头），支持中/英双语切换（按浏览器语言自动识别并持久化）与深浅主题切换，提供汇总指标条、自动刷新（`3s`/`5s`/`10s`/暂停）、运行态只读进程池与熔断器状态、多维筛选搜索及右侧详情抽屉。
   - **`/agy status` 输出联动**：头部状态行新增 `call_log:` 展示当前禁用状态或本机观测页 URL。
 
 ### 后续规划（Roadmap）

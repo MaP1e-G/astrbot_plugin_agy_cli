@@ -6,16 +6,36 @@
 <title>AGY Call Logs — Local Activity Viewer</title>
 <script>
 (function () {
+  var theme = "dark";
   try {
-    var saved = localStorage.getItem("agy_call_log_theme");
-    if (saved === "light" || saved === "dark") {
-      document.documentElement.setAttribute("data-theme", saved);
-    } else {
-      document.documentElement.setAttribute("data-theme", "dark");
+    var savedTheme = localStorage.getItem("agy_call_log_theme");
+    if (savedTheme === "light" || savedTheme === "dark") {
+      theme = savedTheme;
     }
-  } catch (_err) {
-    document.documentElement.setAttribute("data-theme", "dark");
+  } catch (_err) {}
+  document.documentElement.setAttribute("data-theme", theme);
+
+  var lang = "en";
+  try {
+    var savedLang = localStorage.getItem("agy_call_log_lang");
+    if (savedLang === "zh" || savedLang === "en") {
+      lang = savedLang;
+    } else {
+      lang = ((typeof navigator !== "undefined" && navigator.language) || "").toLowerCase().startsWith("zh")
+        ? "zh"
+        : "en";
+    }
+  } catch (_err2) {
+    try {
+      lang = ((typeof navigator !== "undefined" && navigator.language) || "").toLowerCase().startsWith("zh")
+        ? "zh"
+        : "en";
+    } catch (_err3) {
+      lang = "en";
+    }
   }
+  document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+  document.documentElement.setAttribute("data-lang", lang);
 })();
 </script>
 <style>
@@ -978,44 +998,44 @@
       </div>
       <div>
         <h1 class="brand-title">
-          <span>AGY Call Logs</span>
-          <span class="readonly-pill mono">127.0.0.1 · Read-Only</span>
+          <span data-i18n="brand_title">AGY Call Logs</span>
+          <span class="readonly-pill mono" data-i18n="readonly_pill">127.0.0.1 · Read-Only</span>
         </h1>
         <div class="brand-sub">
-          <span id="server-info">Connecting...</span>
+          <span id="server-info" data-i18n="server_connecting">Connecting...</span>
         </div>
       </div>
     </div>
 
     <div class="topbar-controls">
-      <div class="live-pill" id="live-pill" title="Connection status">
+      <div class="live-pill" id="live-pill" title="Connection status" data-i18n-title="live_title">
         <span class="live-dot" id="live-dot"></span>
         <span id="live-label">Live</span>
       </div>
 
-      <div class="seg-group" role="group" aria-label="Time window">
-        <button type="button" class="seg-btn active" data-window="24h">24h</button>
-        <button type="button" class="seg-btn" data-window="7d">7d</button>
-        <button type="button" class="seg-btn" data-window="all">All</button>
+      <div class="seg-group" role="group" aria-label="Time window" data-i18n-aria="window_group_aria">
+        <button type="button" class="seg-btn active" data-window="24h" data-i18n="window_24h">24h</button>
+        <button type="button" class="seg-btn" data-window="7d" data-i18n="window_7d">7d</button>
+        <button type="button" class="seg-btn" data-window="all" data-i18n="window_all">All</button>
       </div>
 
-      <select id="refresh-select" class="ctrl-select" aria-label="Auto refresh interval">
-        <option value="3000" selected>Auto: 3s</option>
-        <option value="5000">Auto: 5s</option>
-        <option value="10000">Auto: 10s</option>
-        <option value="0">Auto: Off</option>
+      <select id="refresh-select" class="ctrl-select" aria-label="Auto refresh interval" data-i18n-aria="refresh_select_aria">
+        <option value="3000" selected data-i18n="refresh_3s">Auto: 3s</option>
+        <option value="5000" data-i18n="refresh_5s">Auto: 5s</option>
+        <option value="10000" data-i18n="refresh_10s">Auto: 10s</option>
+        <option value="0" data-i18n="refresh_off">Auto: Off</option>
       </select>
 
-      <button type="button" id="refresh-btn" class="btn" title="Refresh now">
+      <button type="button" id="refresh-btn" class="btn" title="Refresh now" data-i18n-title="refresh_btn_title">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <polyline points="23 4 23 10 17 10"></polyline>
           <polyline points="1 20 1 14 7 14"></polyline>
           <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
         </svg>
-        <span>Refresh</span>
+        <span data-i18n="refresh_btn">Refresh</span>
       </button>
 
-      <button type="button" id="theme-btn" class="btn btn-icon" title="Toggle theme" aria-label="Toggle theme">
+      <button type="button" id="theme-btn" class="btn btn-icon" title="Toggle theme" aria-label="Toggle theme" data-i18n-title="theme_btn_title" data-i18n-aria="theme_btn_title">
         <svg id="theme-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="5"></circle>
           <line x1="12" y1="1" x2="12" y2="3"></line>
@@ -1028,109 +1048,111 @@
           <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
         </svg>
       </button>
+
+      <button type="button" id="lang-btn" class="btn" title="Switch language" aria-label="Switch language">中文</button>
     </div>
   </header>
 
   <!-- Summary Metrics Strip -->
-  <section class="metrics-grid" aria-label="Summary metrics">
+  <section class="metrics-grid" aria-label="Summary metrics" data-i18n-aria="metrics_aria">
     <div class="metric-card">
-      <div class="metric-label">Total Calls</div>
+      <div class="metric-label" data-i18n="metric_total_calls">Total Calls</div>
       <div class="metric-value num" id="m-total-calls">—</div>
       <div class="metric-sub num" id="m-total-sub">—</div>
     </div>
     <div class="metric-card">
-      <div class="metric-label">Success Rate</div>
+      <div class="metric-label" data-i18n="metric_success_rate">Success Rate</div>
       <div class="metric-value num" id="m-success-rate">—</div>
       <div class="metric-sub num" id="m-success-sub">—</div>
     </div>
     <div class="metric-card">
-      <div class="metric-label">Warm Hit Rate</div>
+      <div class="metric-label" data-i18n="metric_warm_rate">Warm Hit Rate</div>
       <div class="metric-value num" id="m-warm-rate">—</div>
       <div class="metric-sub num" id="m-warm-sub">—</div>
     </div>
     <div class="metric-card">
-      <div class="metric-label">Total Tokens</div>
+      <div class="metric-label" data-i18n="metric_tokens">Total Tokens</div>
       <div class="metric-value num" id="m-tokens">—</div>
       <div class="metric-sub num" id="m-tokens-sub">—</div>
     </div>
     <div class="metric-card">
-      <div class="metric-label">Avg Latency / TTFT</div>
+      <div class="metric-label" data-i18n="metric_latency">Avg Latency / TTFT</div>
       <div class="metric-value num" id="m-latency">—</div>
       <div class="metric-sub num" id="m-latency-sub">—</div>
     </div>
   </section>
 
   <!-- Runtime Pool & Circuit Breaker Strip -->
-  <section class="pool-section" aria-label="Runtime process pool and circuit breakers">
+  <section class="pool-section" aria-label="Runtime process pool and circuit breakers" data-i18n-aria="pool_aria">
     <div class="section-head">
-      <span class="section-title">Runtime Pool &amp; Circuit Breakers (Read-Only)</span>
+      <span class="section-title" data-i18n="pool_title">Runtime Pool &amp; Circuit Breakers (Read-Only)</span>
       <span class="sub-text" id="pool-summary-note"></span>
     </div>
     <div class="pool-grid" id="pool-grid"></div>
   </section>
 
   <!-- Filter Bar -->
-  <section class="filter-bar" aria-label="Activity filters">
+  <section class="filter-bar" aria-label="Activity filters" data-i18n-aria="filters_aria">
     <div class="search-wrap">
       <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <circle cx="11" cy="11" r="8"></circle>
         <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
       </svg>
-      <input id="filter-q" type="text" class="ctrl-input search-input" placeholder="Search prompt, response, error, session, call ID..." aria-label="Search logs">
-      <button id="filter-q-clear" type="button" class="search-clear" title="Clear search" aria-label="Clear search">&times;</button>
+      <input id="filter-q" type="text" class="ctrl-input search-input" placeholder="Search prompt, response, error, session, call ID..." aria-label="Search logs" data-i18n-placeholder="filter_q_placeholder" data-i18n-aria="filter_q_aria">
+      <button id="filter-q-clear" type="button" class="search-clear" title="Clear search" aria-label="Clear search" data-i18n-title="filter_q_clear_title" data-i18n-aria="filter_q_clear_title">&times;</button>
     </div>
 
-    <select id="filter-status" class="ctrl-select" aria-label="Filter by status">
-      <option value="">All Status</option>
-      <option value="success">success</option>
-      <option value="error">error</option>
-      <option value="timeout">timeout</option>
-      <option value="aborted">aborted</option>
+    <select id="filter-status" class="ctrl-select" aria-label="Filter by status" data-i18n-aria="filter_status_aria">
+      <option value="" data-i18n="filter_status_all">All Status</option>
+      <option value="success" data-i18n="status_success">success</option>
+      <option value="error" data-i18n="status_error">error</option>
+      <option value="timeout" data-i18n="status_timeout">timeout</option>
+      <option value="aborted" data-i18n="status_aborted">aborted</option>
     </select>
 
-    <select id="filter-model" class="ctrl-select" aria-label="Filter by model">
-      <option value="">All Models</option>
+    <select id="filter-model" class="ctrl-select" aria-label="Filter by model" data-i18n-aria="filter_model_aria">
+      <option value="" data-i18n="filter_model_all">All Models</option>
     </select>
 
-    <select id="filter-provider" class="ctrl-select" aria-label="Filter by provider">
-      <option value="">All Providers</option>
+    <select id="filter-provider" class="ctrl-select" aria-label="Filter by provider" data-i18n-aria="filter_provider_aria">
+      <option value="" data-i18n="filter_provider_all">All Providers</option>
     </select>
 
-    <select id="filter-warm" class="ctrl-select" aria-label="Filter by warm or cold">
-      <option value="">Warm &amp; Cold</option>
-      <option value="warm">Warm Hit</option>
-      <option value="cold">Cold Start</option>
+    <select id="filter-warm" class="ctrl-select" aria-label="Filter by warm or cold" data-i18n-aria="filter_warm_aria">
+      <option value="" data-i18n="filter_warm_all">Warm &amp; Cold</option>
+      <option value="warm" data-i18n="filter_warm_warm">Warm Hit</option>
+      <option value="cold" data-i18n="filter_warm_cold">Cold Start</option>
     </select>
 
-    <button id="filter-reset" type="button" class="btn">Reset</button>
+    <button id="filter-reset" type="button" class="btn" data-i18n="filter_reset">Reset</button>
   </section>
 
   <!-- Activity Table -->
-  <section class="table-card" aria-label="Call activity log">
+  <section class="table-card" aria-label="Call activity log" data-i18n-aria="table_aria">
     <div class="table-scroll">
       <table class="activity-table">
         <thead>
           <tr>
-            <th class="col-time">Time</th>
-            <th class="col-model">Model / Provider</th>
-            <th class="col-status">Status</th>
-            <th class="col-mode">Session / Mode</th>
-            <th class="col-tokens" title="Tokens (In+Cache / Out)">Tokens (In / Out)</th>
-            <th class="col-latency">Latency / TTFT</th>
-            <th class="col-tools">Tools</th>
-            <th class="col-preview">Prompt / Error Preview</th>
+            <th class="col-time" data-i18n="th_time">Time</th>
+            <th class="col-model" data-i18n="th_model">Model / Provider</th>
+            <th class="col-status" data-i18n="th_status">Status</th>
+            <th class="col-mode" data-i18n="th_mode">Session / Mode</th>
+            <th class="col-tokens" title="Tokens (In+Cache / Out)" data-i18n="th_tokens" data-i18n-title="th_tokens_title">Tokens (In / Out)</th>
+            <th class="col-latency" data-i18n="th_latency">Latency / TTFT</th>
+            <th class="col-tools" data-i18n="th_tools">Tools</th>
+            <th class="col-preview" data-i18n="th_preview">Prompt / Error Preview</th>
           </tr>
         </thead>
         <tbody id="calls-tbody"></tbody>
       </table>
     </div>
-    <div id="table-empty" class="empty-state" hidden>No call logs match the current filters.</div>
+    <div id="table-empty" class="empty-state" hidden data-i18n="table_empty">No call logs match the current filters.</div>
     <div class="table-footer">
-      <span class="num" id="pagination-info">0 records</span>
+      <span class="num" id="pagination-info" data-i18n="pagination_initial">0 records</span>
       <div class="pager">
-        <button type="button" id="prev-page" class="btn" disabled>Prev</button>
-        <span class="num" id="page-indicator">Page 1</span>
-        <button type="button" id="next-page" class="btn" disabled>Next</button>
+        <button type="button" id="prev-page" class="btn" disabled data-i18n="pager_prev">Prev</button>
+        <span class="num" id="page-indicator" data-i18n="page_initial">Page 1</span>
+        <button type="button" id="next-page" class="btn" disabled data-i18n="pager_next">Next</button>
       </div>
     </div>
   </section>
@@ -1138,16 +1160,16 @@
 
 <!-- Detail Drawer -->
 <div id="drawer-backdrop" class="drawer-backdrop" aria-hidden="true"></div>
-<aside id="detail-drawer" class="drawer" role="dialog" aria-modal="true" aria-label="Call log details">
+<aside id="detail-drawer" class="drawer" role="dialog" aria-modal="true" aria-label="Call log details" data-i18n-aria="drawer_aria">
   <div class="drawer-head">
     <div class="drawer-title-group">
       <div class="drawer-title-row" id="drawer-title-row"></div>
       <div class="sub-text mono num" id="drawer-subtitle"></div>
     </div>
     <div class="drawer-actions">
-      <button type="button" id="drawer-prev" class="btn btn-icon" title="Previous row (Up Arrow)" aria-label="Previous call">&uarr;</button>
-      <button type="button" id="drawer-next" class="btn btn-icon" title="Next row (Down Arrow)" aria-label="Next call">&darr;</button>
-      <button type="button" id="drawer-close" class="btn btn-icon" title="Close (Esc)" aria-label="Close drawer">&times;</button>
+      <button type="button" id="drawer-prev" class="btn btn-icon" title="Previous row (Up Arrow)" aria-label="Previous call" data-i18n-title="drawer_prev_title" data-i18n-aria="drawer_prev_aria">&uarr;</button>
+      <button type="button" id="drawer-next" class="btn btn-icon" title="Next row (Down Arrow)" aria-label="Next call" data-i18n-title="drawer_next_title" data-i18n-aria="drawer_next_aria">&darr;</button>
+      <button type="button" id="drawer-close" class="btn btn-icon" title="Close (Esc)" aria-label="Close drawer" data-i18n-title="drawer_close_title" data-i18n-aria="drawer_close_aria">&times;</button>
     </div>
   </div>
   <div class="drawer-body" id="drawer-body"></div>
@@ -1159,7 +1181,395 @@
 
   const PAGE_LIMIT = 50;
 
+  const I18N = {
+    zh: {
+      page_title: "AGY 调用日志 — 本机活动观测台",
+      brand_title: "AGY 调用日志",
+      readonly_pill: "127.0.0.1 · 只读",
+      server_connecting: "连接中...",
+      server_connected: "启动于 {started} · 更新于 {time}",
+      server_error: "连接异常: {error}",
+      live_title: "连接状态",
+      live_live: "实时",
+      live_paused: "已暂停",
+      live_manual: "手动",
+      live_offline: "离线",
+      window_group_aria: "时间窗口",
+      window_24h: "24小时",
+      window_7d: "7天",
+      window_all: "全部",
+      refresh_select_aria: "自动刷新间隔",
+      refresh_3s: "自动: 3秒",
+      refresh_5s: "自动: 5秒",
+      refresh_10s: "自动: 10秒",
+      refresh_off: "自动: 关闭",
+      refresh_btn: "刷新",
+      refresh_btn_title: "立即刷新",
+      theme_btn_title: "切换主题",
+      lang_btn_text: "EN",
+      lang_btn_title: "切换为英文",
+      metrics_aria: "汇总指标",
+      metric_total_calls: "总调用数",
+      metric_total_sub: "历史累计: {allTime} · 序号 #{seq}",
+      metric_success_rate: "成功率",
+      metric_success_sub: "{errors} 错误 · {timeouts} 超时 · {aborted} 中止",
+      metric_warm_rate: "暖命中率",
+      metric_warm_sub: "{warm} 暖命中 · {cold} 冷启动",
+      metric_tokens: "总 Token 消耗",
+      metric_tokens_sub: "输入 {in} · 缓存 {cache} · 输出 {out}",
+      metric_latency: "平均耗时 / TTFT",
+      metric_latency_sub: "平均 TTFT: {ttft}",
+      pool_aria: "运行态进程池与熔断器",
+      pool_title: "运行态进程池与熔断器（只读）",
+      pool_empty_note: "0 个活跃服务商",
+      pool_empty_body: "暂无受管的 AGY 服务商。",
+      pool_summary_note: "{providers} 个服务商 · {warm} 个暖会话 · {breakers} 个熔断开启",
+      pool_warm_badge: "{count} 暖会话",
+      pool_cb_open: "熔断 · {sec}秒",
+      pool_cb_open_title: "熔断器已开启",
+      pool_cb_closed: "正常",
+      pool_cb_reason: "原因: {reason}",
+      pool_sessions_hide: "▾ 收起暖会话 ({count})",
+      pool_sessions_show: "▸ 展开暖会话 ({count})",
+      pool_session_alive: "存活",
+      pool_session_dead: "已退出",
+      pool_session_turns: "轮次:{turns}",
+      pool_session_idle: "空闲:{idle}s",
+      filters_aria: "日志筛选",
+      filter_q_placeholder: "搜索 Prompt、回复、错误、会话或调用 ID...",
+      filter_q_aria: "搜索日志",
+      filter_q_clear_title: "清空搜索",
+      filter_status_aria: "按状态筛选",
+      filter_status_all: "全部状态",
+      status_success: "成功",
+      status_error: "错误",
+      status_timeout: "超时",
+      status_aborted: "中止",
+      status_unknown: "未知",
+      filter_model_aria: "按模型筛选",
+      filter_model_all: "全部模型",
+      filter_provider_aria: "按服务商筛选",
+      filter_provider_all: "全部服务商",
+      filter_warm_aria: "按冷暖启动筛选",
+      filter_warm_all: "冷暖全部",
+      filter_warm_warm: "暖命中",
+      filter_warm_cold: "冷启动",
+      filter_reset: "重置",
+      table_aria: "调用活动日志",
+      th_time: "时间",
+      th_model: "模型 / 服务商",
+      th_status: "状态",
+      th_mode: "会话 / 模式",
+      th_tokens: "Token (输入 / 输出)",
+      th_tokens_title: "Token (输入+缓存 / 输出)",
+      th_latency: "耗时 / TTFT",
+      th_tools: "工具",
+      th_preview: "Prompt / 错误预览",
+      rel_just_now: "刚刚",
+      rel_sec_ago: "{n}秒前",
+      rel_min_ago: "{n}分前",
+      rel_hr_ago: "{n}小时前",
+      rel_day_ago: "{n}天前",
+      badge_warm: "暖命中",
+      badge_cold: "冷启动",
+      badge_stream: "流式",
+      badge_sync: "同步",
+      badge_stateless: "无状态",
+      cold_reason_stateless: "无状态调用",
+      cold_reason_no_warm_session: "无可用暖会话",
+      cold_reason_process_dead: "进程已退出",
+      cold_reason_max_turns_reached: "已达最大轮次",
+      cold_reason_config_changed: "配置已变更",
+      cold_reason_conversation_changed: "会话已切换",
+      cold_reason_system_prompt_changed: "系统提示词变更",
+      cold_reason_prefix_mismatch: "上下文前缀不匹配",
+      tokens_total: "总计 {total}",
+      ttft_label: "TTFT {val}",
+      tools_err_badge: "{n} 错",
+      table_empty: "没有符合当前筛选条件的调用记录。",
+      pagination_initial: "0 条记录",
+      pagination_info: "显示第 {start}–{end} 条，共 {total} 条",
+      page_initial: "第 1 页",
+      page_indicator: "第 {cur} / {total} 页",
+      pager_prev: "上一页",
+      pager_next: "下一页",
+      drawer_aria: "调用详情",
+      drawer_prev_title: "上一条 (上方向键)",
+      drawer_prev_aria: "上一条调用",
+      drawer_next_title: "下一条 (下方向键)",
+      drawer_next_aria: "下一条调用",
+      drawer_close_title: "关闭 (Esc)",
+      drawer_close_aria: "关闭详情抽屉",
+      drawer_loading: "正在加载调用详情...",
+      drawer_not_found: "未找到该调用记录。",
+      drawer_load_error: "加载调用详情失败: {error}",
+      copy_btn: "复制",
+      copy_copied: "已复制",
+      copy_failed: "复制失败",
+      detail_err_stderr_title: "错误与 stderr",
+      detail_stderr_title: "stderr",
+      detail_stderr_lines: "{n} 行",
+      detail_tools_disabled_stderr: "未开启该项记录 (call_log_record_tools=false)",
+      detail_disabled_notice: "未开启该项记录",
+      detail_meta_title: "元数据",
+      meta_call_id: "调用 ID",
+      meta_timestamp: "时间戳",
+      meta_provider: "服务商",
+      meta_model_effort: "模型 / CLI 推理强度",
+      meta_model_effort_val: "{model} (cli: {cliModel}, 强度: {effort})",
+      meta_effort_default: "默认",
+      meta_session_id: "会话 ID",
+      meta_astrbot_cid: "AstrBot 会话 CID",
+      meta_agy_cid: "agy_cid",
+      meta_pid_turns: "PID / 轮次",
+      meta_pid_turns_val: "pid={pid} · 轮次={turns}",
+      meta_warm_cold: "冷暖启动",
+      meta_warm_hit: "暖命中",
+      meta_cold_start: "冷启动",
+      meta_cold_start_reason: "冷启动 ({reason})",
+      meta_stream_stateless: "流式 / 状态模式",
+      meta_stream_val: "流式",
+      meta_sync_val: "同步",
+      meta_stateless_val: "无状态",
+      meta_stateful_val: "有状态",
+      meta_retries: "重试状态",
+      meta_retries_val: "空响应重试={empty} · 强度回退={effort}",
+      bool_true: "是",
+      bool_false: "否",
+      meta_messages_images: "消息数 / 图片数",
+      meta_messages_images_val: "上下文={ctx} · 发送={sent} · 图片={img}",
+      meta_latency_ttft: "耗时 / TTFT",
+      meta_tokens: "Token 统计",
+      meta_tokens_val: "输入={in}, 缓存={cached}, 输出={out}, 总计={total}",
+      detail_prompt_title: "发送 Prompt ({chars} 字符)",
+      detail_prompt_empty: "(空 Prompt)",
+      detail_prompt_none: "未采集到 Prompt 内容",
+      detail_resp_title: "最终回复与过渡句 ({chars} 字符)",
+      detail_progress_seg: "工具前过渡句 #{idx}",
+      detail_resp_empty: "(空回复)",
+      detail_resp_none: "未采集到回复内容",
+      detail_tools_title: "工具与 MCP 调用轨迹",
+      detail_tools_calls: "{n} 次调用",
+      detail_tools_errors: "{n} 次错误",
+      detail_tools_empty: "本轮未记录到工具或 MCP 调用。",
+      detail_thinking_title: "思考过程",
+      detail_thinking_empty: "未记录到思考过程文本。",
+      detail_raw_title: "原始 AstrBot 上下文",
+      detail_raw_empty: "未记录到原始上下文快照。",
+    },
+    en: {
+      page_title: "AGY Call Logs — Local Activity Viewer",
+      brand_title: "AGY Call Logs",
+      readonly_pill: "127.0.0.1 · Read-Only",
+      server_connecting: "Connecting...",
+      server_connected: "Started {started} · Updated {time}",
+      server_error: "Connection error: {error}",
+      live_title: "Connection status",
+      live_live: "Live",
+      live_paused: "Paused",
+      live_manual: "Manual",
+      live_offline: "Offline",
+      window_group_aria: "Time window",
+      window_24h: "24h",
+      window_7d: "7d",
+      window_all: "All",
+      refresh_select_aria: "Auto refresh interval",
+      refresh_3s: "Auto: 3s",
+      refresh_5s: "Auto: 5s",
+      refresh_10s: "Auto: 10s",
+      refresh_off: "Auto: Off",
+      refresh_btn: "Refresh",
+      refresh_btn_title: "Refresh now",
+      theme_btn_title: "Toggle theme",
+      lang_btn_text: "中文",
+      lang_btn_title: "Switch to Chinese",
+      metrics_aria: "Summary metrics",
+      metric_total_calls: "Total Calls",
+      metric_total_sub: "All-time: {allTime} · Seq #{seq}",
+      metric_success_rate: "Success Rate",
+      metric_success_sub: "{errors} err · {timeouts} timeout · {aborted} aborted",
+      metric_warm_rate: "Warm Hit Rate",
+      metric_warm_sub: "{warm} warm · {cold} cold",
+      metric_tokens: "Total Tokens",
+      metric_tokens_sub: "In {in} · Cache {cache} · Out {out}",
+      metric_latency: "Avg Latency / TTFT",
+      metric_latency_sub: "Avg TTFT: {ttft}",
+      pool_aria: "Runtime process pool and circuit breakers",
+      pool_title: "Runtime Pool & Circuit Breakers (Read-Only)",
+      pool_empty_note: "0 active providers",
+      pool_empty_body: "No managed AGY providers registered.",
+      pool_summary_note: "{providers} provider(s) · {warm} warm · {breakers} breaker(s) open",
+      pool_warm_badge: "{count} warm",
+      pool_cb_open: "OPEN · {sec}s",
+      pool_cb_open_title: "Circuit breaker OPEN",
+      pool_cb_closed: "CLOSED",
+      pool_cb_reason: "Reason: {reason}",
+      pool_sessions_hide: "▾ Hide warm sessions ({count})",
+      pool_sessions_show: "▸ Show warm sessions ({count})",
+      pool_session_alive: "alive",
+      pool_session_dead: "dead",
+      pool_session_turns: "turns:{turns}",
+      pool_session_idle: "idle:{idle}s",
+      filters_aria: "Activity filters",
+      filter_q_placeholder: "Search prompt, response, error, session, call ID...",
+      filter_q_aria: "Search logs",
+      filter_q_clear_title: "Clear search",
+      filter_status_aria: "Filter by status",
+      filter_status_all: "All Status",
+      status_success: "success",
+      status_error: "error",
+      status_timeout: "timeout",
+      status_aborted: "aborted",
+      status_unknown: "unknown",
+      filter_model_aria: "Filter by model",
+      filter_model_all: "All Models",
+      filter_provider_aria: "Filter by provider",
+      filter_provider_all: "All Providers",
+      filter_warm_aria: "Filter by warm or cold",
+      filter_warm_all: "Warm & Cold",
+      filter_warm_warm: "Warm Hit",
+      filter_warm_cold: "Cold Start",
+      filter_reset: "Reset",
+      table_aria: "Call activity log",
+      th_time: "Time",
+      th_model: "Model / Provider",
+      th_status: "Status",
+      th_mode: "Session / Mode",
+      th_tokens: "Tokens (In / Out)",
+      th_tokens_title: "Tokens (In+Cache / Out)",
+      th_latency: "Latency / TTFT",
+      th_tools: "Tools",
+      th_preview: "Prompt / Error Preview",
+      rel_just_now: "just now",
+      rel_sec_ago: "{n}s ago",
+      rel_min_ago: "{n}m ago",
+      rel_hr_ago: "{n}h ago",
+      rel_day_ago: "{n}d ago",
+      badge_warm: "WARM",
+      badge_cold: "COLD",
+      badge_stream: "STREAM",
+      badge_sync: "SYNC",
+      badge_stateless: "stateless",
+      cold_reason_stateless: "stateless",
+      cold_reason_no_warm_session: "no_warm_session",
+      cold_reason_process_dead: "process_dead",
+      cold_reason_max_turns_reached: "max_turns_reached",
+      cold_reason_config_changed: "config_changed",
+      cold_reason_conversation_changed: "conversation_changed",
+      cold_reason_system_prompt_changed: "system_prompt_changed",
+      cold_reason_prefix_mismatch: "prefix_mismatch",
+      tokens_total: "total {total}",
+      ttft_label: "TTFT {val}",
+      tools_err_badge: "{n} err",
+      table_empty: "No call logs match the current filters.",
+      pagination_initial: "0 records",
+      pagination_info: "Showing {start}–{end} of {total}",
+      page_initial: "Page 1",
+      page_indicator: "Page {cur} / {total}",
+      pager_prev: "Prev",
+      pager_next: "Next",
+      drawer_aria: "Call log details",
+      drawer_prev_title: "Previous row (Up Arrow)",
+      drawer_prev_aria: "Previous call",
+      drawer_next_title: "Next row (Down Arrow)",
+      drawer_next_aria: "Next call",
+      drawer_close_title: "Close (Esc)",
+      drawer_close_aria: "Close drawer",
+      drawer_loading: "Loading call details...",
+      drawer_not_found: "Record not found.",
+      drawer_load_error: "Failed to load call detail: {error}",
+      copy_btn: "Copy",
+      copy_copied: "Copied",
+      copy_failed: "Failed",
+      detail_err_stderr_title: "Error & stderr",
+      detail_stderr_title: "stderr",
+      detail_stderr_lines: "{n} lines",
+      detail_tools_disabled_stderr: "Not recorded (call_log_record_tools=false)",
+      detail_disabled_notice: "Not recorded (disabled in config)",
+      detail_meta_title: "Metadata",
+      meta_call_id: "Call ID",
+      meta_timestamp: "Timestamp",
+      meta_provider: "Provider",
+      meta_model_effort: "Model / CLI Effort",
+      meta_model_effort_val: "{model} (cli: {cliModel}, effort: {effort})",
+      meta_effort_default: "default",
+      meta_session_id: "Session ID",
+      meta_astrbot_cid: "AstrBot CID",
+      meta_agy_cid: "agy_cid",
+      meta_pid_turns: "PID / Turns",
+      meta_pid_turns_val: "pid={pid} · turns={turns}",
+      meta_warm_cold: "Warm / Cold",
+      meta_warm_hit: "Warm Hit",
+      meta_cold_start: "Cold Start",
+      meta_cold_start_reason: "Cold Start ({reason})",
+      meta_stream_stateless: "Stream / Stateless",
+      meta_stream_val: "Stream",
+      meta_sync_val: "Sync",
+      meta_stateless_val: "Stateless",
+      meta_stateful_val: "Stateful",
+      meta_retries: "Retries",
+      meta_retries_val: "empty_retry={empty} · effort_retried={effort}",
+      bool_true: "true",
+      bool_false: "false",
+      meta_messages_images: "Messages / Images",
+      meta_messages_images_val: "ctx={ctx} · sent={sent} · img={img}",
+      meta_latency_ttft: "Latency / TTFT",
+      meta_tokens: "Tokens",
+      meta_tokens_val: "in={in}, cached={cached}, out={out}, total={total}",
+      detail_prompt_title: "Stdin Prompt ({chars} chars)",
+      detail_prompt_empty: "(empty prompt)",
+      detail_prompt_none: "No prompt captured",
+      detail_resp_title: "Final Response & Progress ({chars} chars)",
+      detail_progress_seg: "Pre-tool Progress Segment #{idx}",
+      detail_resp_empty: "(empty response)",
+      detail_resp_none: "No response captured",
+      detail_tools_title: "Tools & MCP Trace",
+      detail_tools_calls: "{n} calls",
+      detail_tools_errors: "{n} errors",
+      detail_tools_empty: "No tool or MCP calls recorded in this turn.",
+      detail_thinking_title: "Thinking / Reasoning",
+      detail_thinking_empty: "No thinking / reasoning text recorded.",
+      detail_raw_title: "Raw AstrBot Contexts",
+      detail_raw_empty: "No raw contexts recorded.",
+    },
+  };
+
+  if (typeof globalThis === "object" && globalThis) {
+    globalThis.__AGY_CALL_LOG_I18N__ = I18N;
+  }
+
+  const COLD_REASON_KEYS = {
+    stateless: "cold_reason_stateless",
+    no_warm_session: "cold_reason_no_warm_session",
+    process_dead: "cold_reason_process_dead",
+    max_turns_reached: "cold_reason_max_turns_reached",
+    config_changed: "cold_reason_config_changed",
+    conversation_changed: "cold_reason_conversation_changed",
+    system_prompt_changed: "cold_reason_system_prompt_changed",
+    prefix_mismatch: "cold_reason_prefix_mismatch",
+  };
+
+  const STATUS_KEYS = {
+    success: "status_success",
+    error: "status_error",
+    timeout: "status_timeout",
+    aborted: "status_aborted",
+    unknown: "status_unknown",
+  };
+
+  function detectInitialLang() {
+    const attrLang = document.documentElement.getAttribute("data-lang");
+    if (attrLang === "zh" || attrLang === "en") return attrLang;
+    try {
+      const saved = localStorage.getItem("agy_call_log_lang");
+      if (saved === "zh" || saved === "en") return saved;
+    } catch (_err) {}
+    const navLang = (typeof navigator !== "undefined" && navigator.language) ? navigator.language : "";
+    return String(navLang).toLowerCase().startsWith("zh") ? "zh" : "en";
+  }
+
   const state = {
+    lang: "en",
     window: "24h",
     refreshMs: 3000,
     offset: 0,
@@ -1174,6 +1584,13 @@
     },
     selectedCallId: null,
     selectedDetail: null,
+    drawerState: "closed",
+    drawerError: "",
+    lastStatusData: null,
+    lastCallsData: null,
+    liveMode: "live",
+    liveKey: "live_live",
+    serverInfoState: { kind: "connecting", startedAt: "", timeStr: "", errorMsg: "" },
     expandedProviders: new Set(),
     timerId: null,
     statusAbort: null,
@@ -1184,6 +1601,31 @@
     searchDebounceId: null,
     lastUpdatedAt: null,
   };
+
+  function t(key, vars) {
+    const dict = I18N[state.lang] || I18N.en;
+    let text = Object.prototype.hasOwnProperty.call(dict, key)
+      ? dict[key]
+      : (Object.prototype.hasOwnProperty.call(I18N.en, key) ? I18N.en[key] : key);
+    if (vars && typeof vars === "object") {
+      for (const [vk, vv] of Object.entries(vars)) {
+        text = text.split(`{${vk}}`).join(String(vv ?? ""));
+      }
+    }
+    return text;
+  }
+
+  function formatStatusLabel(status) {
+    const norm = String(status || "unknown").toLowerCase();
+    const key = STATUS_KEYS[norm];
+    return key ? t(key) : String(status || t("status_unknown"));
+  }
+
+  function formatColdReason(reason) {
+    const raw = String(reason || "");
+    const key = COLD_REASON_KEYS[raw];
+    return key ? t(key) : raw;
+  }
 
   // Strict DOM helpers (never use innerHTML for untrusted data)
   function h(tag, attrs, ...children) {
@@ -1273,14 +1715,14 @@
     const tsMs = parseTimestampMs(epochSec, isoStr);
     if (Number.isNaN(tsMs)) return isoStr || "—";
     const diffSec = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
-    if (diffSec < 5) return "just now";
-    if (diffSec < 60) return `${diffSec}s ago`;
+    if (diffSec < 5) return t("rel_just_now");
+    if (diffSec < 60) return t("rel_sec_ago", { n: diffSec });
     const diffMin = Math.floor(diffSec / 60);
-    if (diffMin < 60) return `${diffMin}m ago`;
+    if (diffMin < 60) return t("rel_min_ago", { n: diffMin });
     const diffHr = Math.floor(diffMin / 60);
-    if (diffHr < 24) return `${diffHr}h ago`;
+    if (diffHr < 24) return t("rel_hr_ago", { n: diffHr });
     const diffDay = Math.floor(diffHr / 24);
-    return `${diffDay}d ago`;
+    return t("rel_day_ago", { n: diffDay });
   }
 
   function statusBadgeClass(status) {
@@ -1293,8 +1735,8 @@
     }
   }
 
-  function makeCopyButton(textValue, label = "Copy") {
-    const btn = h("button", { type: "button", className: "btn copy-btn", text: label });
+  function makeCopyButton(textValue, labelKey = "copy_btn") {
+    const btn = h("button", { type: "button", className: "btn copy-btn", text: t(labelKey) });
     btn.addEventListener("click", async (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -1312,11 +1754,11 @@
           document.execCommand("copy");
           document.body.removeChild(ta);
         }
-        btn.textContent = "Copied";
-        setTimeout(() => { btn.textContent = label; }, 1400);
+        btn.textContent = t("copy_copied");
+        setTimeout(() => { btn.textContent = t(labelKey); }, 1400);
       } catch (_err) {
-        btn.textContent = "Failed";
-        setTimeout(() => { btn.textContent = label; }, 1400);
+        btn.textContent = t("copy_failed");
+        setTimeout(() => { btn.textContent = t(labelKey); }, 1400);
       }
     });
     return btn;
@@ -1330,6 +1772,7 @@
     refreshSelect: document.getElementById("refresh-select"),
     refreshBtn: document.getElementById("refresh-btn"),
     themeBtn: document.getElementById("theme-btn"),
+    langBtn: document.getElementById("lang-btn"),
     windowBtns: Array.from(document.querySelectorAll("[data-window]")),
     mTotalCalls: document.getElementById("m-total-calls"),
     mTotalSub: document.getElementById("m-total-sub"),
@@ -1406,10 +1849,30 @@
     applyTheme(cur === "dark" ? "light" : "dark");
   });
 
-  // Connection badge
-  function setLiveState(mode, text) {
-    dom.liveDot.className = "live-dot" + (mode === "live" ? "" : ` ${mode}`);
-    dom.liveLabel.textContent = text;
+  // Connection badge & server info
+  function renderLiveState() {
+    dom.liveDot.className = "live-dot" + (state.liveMode === "live" ? "" : ` ${state.liveMode}`);
+    dom.liveLabel.textContent = t(state.liveKey);
+  }
+
+  function setLiveState(mode, key) {
+    state.liveMode = mode;
+    state.liveKey = key;
+    renderLiveState();
+  }
+
+  function renderServerInfo() {
+    const info = state.serverInfoState;
+    if (info.kind === "connected") {
+      dom.serverInfo.textContent = t("server_connected", {
+        started: info.startedAt || "—",
+        time: info.timeStr || "—",
+      });
+    } else if (info.kind === "error") {
+      dom.serverInfo.textContent = t("server_error", { error: info.errorMsg || "" });
+    } else {
+      dom.serverInfo.textContent = t("server_connecting");
+    }
   }
 
   // Rendering: Summary
@@ -1425,7 +1888,10 @@
     const coldStarts = Number(s.cold_start_count || 0);
 
     dom.mTotalCalls.textContent = formatInt(total);
-    dom.mTotalSub.textContent = `All-time: ${formatInt(allTime)} · Seq #${formatInt(s.latest_seq || 0)}`;
+    dom.mTotalSub.textContent = t("metric_total_sub", {
+      allTime: formatInt(allTime),
+      seq: formatInt(s.latest_seq || 0),
+    });
 
     if (total > 0) {
       const succPct = ((success / total) * 100).toFixed(1);
@@ -1433,7 +1899,11 @@
     } else {
       dom.mSuccessRate.textContent = "—";
     }
-    dom.mSuccessSub.textContent = `${formatInt(errors)} err · ${formatInt(timeouts)} timeout · ${formatInt(aborted)} aborted`;
+    dom.mSuccessSub.textContent = t("metric_success_sub", {
+      errors: formatInt(errors),
+      timeouts: formatInt(timeouts),
+      aborted: formatInt(aborted),
+    });
 
     if (total > 0) {
       const warmPct = ((warmHits / total) * 100).toFixed(1);
@@ -1441,13 +1911,22 @@
     } else {
       dom.mWarmRate.textContent = "—";
     }
-    dom.mWarmSub.textContent = `${formatInt(warmHits)} warm · ${formatInt(coldStarts)} cold`;
+    dom.mWarmSub.textContent = t("metric_warm_sub", {
+      warm: formatInt(warmHits),
+      cold: formatInt(coldStarts),
+    });
 
     dom.mTokens.textContent = formatCompact(s.total_tokens || 0);
-    dom.mTokensSub.textContent = `In ${formatCompact(s.total_input_tokens || 0)} · Cache ${formatCompact(s.total_cached_tokens || 0)} · Out ${formatCompact(s.total_output_tokens || 0)}`;
+    dom.mTokensSub.textContent = t("metric_tokens_sub", {
+      in: formatCompact(s.total_input_tokens || 0),
+      cache: formatCompact(s.total_cached_tokens || 0),
+      out: formatCompact(s.total_output_tokens || 0),
+    });
 
     dom.mLatency.textContent = total > 0 ? formatMs(s.avg_latency_ms) : "—";
-    dom.mLatencySub.textContent = total > 0 ? `Avg TTFT: ${formatMs(s.avg_ttft_ms)}` : "Avg TTFT: —";
+    dom.mLatencySub.textContent = t("metric_latency_sub", {
+      ttft: total > 0 ? formatMs(s.avg_ttft_ms) : "—",
+    });
   }
 
   // Rendering: Runtime Pool & Circuit Breakers (strictly read-only)
@@ -1455,9 +1934,9 @@
     clearNode(dom.poolGrid);
     const list = Array.isArray(providers) ? providers : [];
     if (list.length === 0) {
-      dom.poolSummaryNote.textContent = "0 active providers";
+      dom.poolSummaryNote.textContent = t("pool_empty_note");
       dom.poolGrid.appendChild(
-        h("div", { className: "sub-text", text: "No managed AGY providers registered." })
+        h("div", { className: "sub-text", text: t("pool_empty_body") })
       );
       return;
     }
@@ -1480,15 +1959,15 @@
       const cbBadge = cbOpen
         ? h("span", {
             className: "badge badge-red num",
-            title: cb.reason ? String(cb.reason) : "Circuit breaker OPEN",
-            text: `OPEN · ${Number(cb.remaining_seconds || 0).toFixed(1)}s`,
+            title: cb.reason ? String(cb.reason) : t("pool_cb_open_title"),
+            text: t("pool_cb_open", { sec: Number(cb.remaining_seconds || 0).toFixed(1) }),
           })
-        : h("span", { className: "badge badge-green", text: "CLOSED" });
+        : h("span", { className: "badge badge-green", text: t("pool_cb_closed") });
 
       const badges = h(
         "div",
         { className: "provider-badges" },
-        h("span", { className: "badge badge-cyan num", text: `${warmCount} warm` }),
+        h("span", { className: "badge badge-cyan num", text: t("pool_warm_badge", { count: warmCount }) }),
         cbBadge
       );
 
@@ -1508,7 +1987,7 @@
 
       if (cbOpen && cb.reason) {
         cardChildren.push(
-          h("div", { className: "sub-text", style: "color: var(--red);", text: `Reason: ${cb.reason}` })
+          h("div", { className: "sub-text", style: "color: var(--red);", text: t("pool_cb_reason", { reason: cb.reason }) })
         );
       }
 
@@ -1518,8 +1997,8 @@
           type: "button",
           className: "sessions-toggle",
           text: isExpanded
-            ? `▾ Hide warm sessions (${warmSessions.length})`
-            : `▸ Show warm sessions (${warmSessions.length})`,
+            ? t("pool_sessions_hide", { count: warmSessions.length })
+            : t("pool_sessions_show", { count: warmSessions.length }),
           onClick: () => {
             if (state.expandedProviders.has(pid)) {
               state.expandedProviders.delete(pid);
@@ -1543,13 +2022,13 @@
               { className: "session-row mono num" },
               h("span", {
                 className: alive ? "badge badge-green" : "badge badge-red",
-                text: alive ? "alive" : "dead",
+                text: alive ? t("pool_session_alive") : t("pool_session_dead"),
               }),
               h("span", { text: `sess:${tail}` }),
               h("span", { text: `pid:${ws.pid ?? 0}` }),
               h("span", { text: `cid:${cid}` }),
-              h("span", { text: `turns:${turns}` }),
-              h("span", { text: `idle:${idle}s` })
+              h("span", { text: t("pool_session_turns", { turns }) }),
+              h("span", { text: t("pool_session_idle", { idle }) })
             );
           });
           cardChildren.push(h("div", { className: "sessions-list" }, rows));
@@ -1559,7 +2038,11 @@
       dom.poolGrid.appendChild(h("div", { className: "provider-card" }, cardChildren));
     }
 
-    dom.poolSummaryNote.textContent = `${list.length} provider(s) · ${totalWarm} warm · ${openBreakers} breaker(s) open`;
+    dom.poolSummaryNote.textContent = t("pool_summary_note", {
+      providers: list.length,
+      warm: totalWarm,
+      breakers: openBreakers,
+    });
   }
 
   // Rendering: Filter options
@@ -1574,6 +2057,9 @@
       existingValues.length === nextValues.length &&
       existingValues.every((v, idx) => v === nextValues[idx]);
     if (unchanged) {
+      if (selectEl.options[0]) {
+        selectEl.options[0].textContent = defaultLabel;
+      }
       selectEl.value = currentVal || "";
       return;
     }
@@ -1586,12 +2072,12 @@
   }
 
   // Rendering: Activity Table
-  function renderCallsTable(data, clampDepth = 0) {
+  function renderCallsTable(data, clampDepth = 0, { allowFetch = true } = {}) {
     const items = Array.isArray(data?.items) ? data.items : [];
     const total = Number(data?.total || 0);
     if (total > 0 && state.offset >= total) {
       const clampedOffset = Math.floor((total - 1) / PAGE_LIMIT) * PAGE_LIMIT;
-      if (clampDepth < 2 && clampedOffset !== state.offset) {
+      if (allowFetch && clampDepth < 2 && clampedOffset !== state.offset) {
         state.offset = clampedOffset;
         refreshAll({ clampDepth: clampDepth + 1 });
         return;
@@ -1602,10 +2088,10 @@
     state.total = total;
 
     const filtersMeta = data?.filters || {};
-    syncSelectOptions(dom.filterModel, "All Models", filtersMeta.models, state.filters.model);
+    syncSelectOptions(dom.filterModel, t("filter_model_all"), filtersMeta.models, state.filters.model);
     syncSelectOptions(
       dom.filterProvider,
-      "All Providers",
+      t("filter_provider_all"),
       filtersMeta.providers,
       state.filters.provider_id
     );
@@ -1659,24 +2145,30 @@
 
         // 3. Status
         tr.appendChild(
-          h("td", null, h("span", { className: statusBadgeClass(item.status), text: item.status || "unknown" }))
+          h("td", null, h("span", { className: statusBadgeClass(item.status), text: formatStatusLabel(item.status) }))
         );
 
         // 4. Warm/Cold + cold_reason + Stream/Sync
         const isWarm = Boolean(item.warm_hit);
         const warmBadge = isWarm
-          ? h("span", { className: "badge badge-green", text: "WARM" })
-          : h("span", { className: "badge badge-amber", text: "COLD" });
+          ? h("span", { className: "badge badge-green", text: t("badge_warm") })
+          : h("span", { className: "badge badge-amber", text: t("badge_cold") });
         const streamBadge = h("span", {
           className: item.is_stream ? "badge badge-purple" : "badge badge-neutral",
-          text: item.is_stream ? "STREAM" : "SYNC",
+          text: item.is_stream ? t("badge_stream") : t("badge_sync"),
         });
         const modeExtras = [];
         if (!isWarm && item.cold_reason) {
-          modeExtras.push(h("span", { className: "sub-text mono", text: item.cold_reason }));
+          modeExtras.push(
+            h("span", {
+              className: "sub-text mono",
+              title: item.cold_reason,
+              text: formatColdReason(item.cold_reason),
+            })
+          );
         }
         if (item.is_stateless) {
-          modeExtras.push(h("span", { className: "badge badge-neutral", text: "stateless" }));
+          modeExtras.push(h("span", { className: "badge badge-neutral", text: t("badge_stateless") }));
         }
         tr.appendChild(
           h(
@@ -1701,7 +2193,7 @@
             "td",
             { className: "mono num" },
             h("div", { text: `${inPart} / ${formatCompact(outTok)}` }),
-            h("div", { className: "sub-text", text: `total ${formatCompact(item.total_tokens || 0)}` })
+            h("div", { className: "sub-text", text: t("tokens_total", { total: formatCompact(item.total_tokens || 0) }) })
           )
         );
 
@@ -1713,7 +2205,9 @@
             h("div", { text: formatMs(item.latency_ms) }),
             h("div", {
               className: "sub-text",
-              text: item.ttft_ms !== null && item.ttft_ms !== undefined ? `TTFT ${formatMs(item.ttft_ms)}` : "TTFT —",
+              text: t("ttft_label", {
+                val: item.ttft_ms !== null && item.ttft_ms !== undefined ? formatMs(item.ttft_ms) : "—",
+              }),
             })
           )
         );
@@ -1729,7 +2223,7 @@
               "div",
               { className: "cell-inline" },
               h("span", { className: "mono", text: String(toolCount) }),
-              toolErrs > 0 ? h("span", { className: "badge badge-red", text: `${toolErrs} err` }) : null
+              toolErrs > 0 ? h("span", { className: "badge badge-red", text: t("tools_err_badge", { n: toolErrs }) }) : null
             )
           )
         );
@@ -1760,8 +2254,15 @@
     const endIdx = items.length === 0 ? 0 : Math.min(total, state.offset + items.length);
     const totalPages = Math.max(1, Math.ceil(total / PAGE_LIMIT));
     const currentPage = Math.min(totalPages, Math.floor(state.offset / PAGE_LIMIT) + 1);
-    dom.paginationInfo.textContent = `Showing ${formatInt(startIdx)}–${formatInt(endIdx)} of ${formatInt(total)}`;
-    dom.pageIndicator.textContent = `Page ${currentPage} / ${totalPages}`;
+    dom.paginationInfo.textContent = t("pagination_info", {
+      start: formatInt(startIdx),
+      end: formatInt(endIdx),
+      total: formatInt(total),
+    });
+    dom.pageIndicator.textContent = t("page_indicator", {
+      cur: currentPage,
+      total: totalPages,
+    });
     dom.prevPage.disabled = state.offset <= 0;
     dom.nextPage.disabled = state.offset + items.length >= total;
     updateDrawerStepButtons();
@@ -1772,10 +2273,10 @@
     return h("div", { className: "muted-notice", text });
   }
 
-  function makeMetaItem(label, valueNodeOrText) {
+  function makeMetaItem(label, valueNodeOrText, titleText) {
     const valNode = valueNodeOrText instanceof Node
       ? valueNodeOrText
-      : h("span", { text: valueNodeOrText || "—" });
+      : h("span", { text: valueNodeOrText || "—", title: titleText || undefined });
     return h(
       "div",
       { className: "meta-item" },
@@ -1786,12 +2287,14 @@
 
   function renderDetailDrawer(detail) {
     state.selectedDetail = detail;
+    state.drawerState = detail ? "detail" : "not_found";
+    state.drawerError = "";
     clearNode(dom.drawerTitleRow);
     clearNode(dom.drawerBody);
 
     if (!detail) {
       dom.drawerSubtitle.textContent = "";
-      dom.drawerBody.appendChild(h("div", { className: "empty-state", text: "Record not found." }));
+      dom.drawerBody.appendChild(h("div", { className: "empty-state", text: t("drawer_not_found") }));
       return;
     }
 
@@ -1800,7 +2303,7 @@
       : {};
 
     dom.drawerTitleRow.appendChild(
-      h("span", { className: statusBadgeClass(detail.status), text: detail.status || "unknown" })
+      h("span", { className: statusBadgeClass(detail.status), text: formatStatusLabel(detail.status) })
     );
     dom.drawerTitleRow.appendChild(
       h("span", { className: "drawer-model mono", text: detail.model || detail.cli_model || "—" })
@@ -1834,11 +2337,15 @@
         );
       }
       if (flags.tools === false && !detail.stderr_lines) {
-        errChildren.push(makeMutedNotice("未开启该项记录 (call_log_record_tools=false)"));
+        errChildren.push(makeMutedNotice(t("detail_tools_disabled_stderr")));
       } else if (hasStderr) {
         errChildren.push(
           h("div", { style: detail.error_kind || detail.error_message ? "margin-top: 8px;" : "" },
-            h("div", { className: "meta-label", style: "margin-bottom: 4px;", text: `stderr (${detail.stderr_lines.length} lines)` }),
+            h("div", {
+              className: "meta-label",
+              style: "margin-bottom: 4px;",
+              text: `${t("detail_stderr_title")} (${t("detail_stderr_lines", { n: detail.stderr_lines.length })})`,
+            }),
             h("pre", { className: "code-block", text: detail.stderr_lines.join("\n") })
           )
         );
@@ -1850,7 +2357,7 @@
           h(
             "div",
             { className: "detail-block-head" },
-            h("span", { text: "Error & stderr" }),
+            h("span", { text: t("detail_err_stderr_title") }),
             detail.error_kind ? h("span", { className: "badge badge-red mono", text: detail.error_kind }) : null
           ),
           h("div", { className: "detail-block-body" }, errChildren)
@@ -1864,8 +2371,8 @@
           h(
             "div",
             { className: "detail-block-head" },
-            h("span", { text: "stderr" }),
-            h("span", { className: "badge badge-neutral num", text: `${detail.stderr_lines.length} lines` })
+            h("span", { text: t("detail_stderr_title") }),
+            h("span", { className: "badge badge-neutral num", text: t("detail_stderr_lines", { n: detail.stderr_lines.length }) })
           ),
           h(
             "div",
@@ -1877,36 +2384,69 @@
     }
 
     // 2. Metadata Grid
-    const retriesText = `empty_retry=${Number(detail.empty_retry_used || 0)} · effort_retried=${Boolean(detail.effort_retried)}`;
-    const countsText = `ctx=${formatInt(detail.context_message_count || 0)} · sent=${formatInt(detail.sent_message_count || 0)} · img=${formatInt(detail.image_count || 0)}`;
+    const retriesText = t("meta_retries_val", {
+      empty: Number(detail.empty_retry_used || 0),
+      effort: detail.effort_retried ? t("bool_true") : t("bool_false"),
+    });
+    const countsText = t("meta_messages_images_val", {
+      ctx: formatInt(detail.context_message_count || 0),
+      sent: formatInt(detail.sent_message_count || 0),
+      img: formatInt(detail.image_count || 0),
+    });
     const warmText = detail.warm_hit
-      ? "Warm Hit"
-      : `Cold Start${detail.cold_reason ? ` (${detail.cold_reason})` : ""}`;
+      ? t("meta_warm_hit")
+      : (detail.cold_reason
+          ? t("meta_cold_start_reason", { reason: formatColdReason(detail.cold_reason) })
+          : t("meta_cold_start"));
 
     const metaGrid = h(
       "div",
       { className: "meta-grid" },
-      makeMetaItem("Call ID", h("span", { className: "cell-inline" }, h("span", { text: detail.id || "—" }), makeCopyButton(detail.id || ""))),
-      makeMetaItem("Timestamp", detail.created_at_iso || "—"),
-      makeMetaItem("Provider", detail.provider_id || "—"),
-      makeMetaItem("Model / CLI Effort", `${detail.model || "—"} (cli: ${detail.cli_model || "—"}, effort: ${detail.cli_effort || "default"})`),
-      makeMetaItem("Session ID", detail.session_id || "—"),
-      makeMetaItem("AstrBot CID", detail.conversation_id || "—"),
-      makeMetaItem("agy_cid", detail.agy_conversation_id || "—"),
-      makeMetaItem("PID / Turns", `pid=${detail.pid ?? 0} · turns=${detail.num_turns ?? 0}`),
-      makeMetaItem("Warm / Cold", warmText),
-      makeMetaItem("Stream / Stateless", `${detail.is_stream ? "Stream" : "Sync"} · ${detail.is_stateless ? "Stateless" : "Stateful"}`),
-      makeMetaItem("Retries", retriesText),
-      makeMetaItem("Messages / Images", countsText),
-      makeMetaItem("Latency / TTFT", `${formatMs(detail.latency_ms)} · TTFT ${formatMs(detail.ttft_ms)}`),
-      makeMetaItem("Tokens", `in=${formatInt(detail.input_tokens || 0)}, cached=${formatInt(detail.cached_tokens || 0)}, out=${formatInt(detail.output_tokens || 0)}, total=${formatInt(detail.total_tokens || 0)}`)
+      makeMetaItem(
+        t("meta_call_id"),
+        h("span", { className: "cell-inline" }, h("span", { text: detail.id || "—" }), makeCopyButton(detail.id || ""))
+      ),
+      makeMetaItem(t("meta_timestamp"), detail.created_at_iso || "—"),
+      makeMetaItem(t("meta_provider"), detail.provider_id || "—"),
+      makeMetaItem(
+        t("meta_model_effort"),
+        t("meta_model_effort_val", {
+          model: detail.model || "—",
+          cliModel: detail.cli_model || "—",
+          effort: detail.cli_effort || t("meta_effort_default"),
+        })
+      ),
+      makeMetaItem(t("meta_session_id"), detail.session_id || "—"),
+      makeMetaItem(t("meta_astrbot_cid"), detail.conversation_id || "—"),
+      makeMetaItem(t("meta_agy_cid"), detail.agy_conversation_id || "—"),
+      makeMetaItem(
+        t("meta_pid_turns"),
+        t("meta_pid_turns_val", { pid: detail.pid ?? 0, turns: detail.num_turns ?? 0 })
+      ),
+      makeMetaItem(t("meta_warm_cold"), warmText, !detail.warm_hit && detail.cold_reason ? detail.cold_reason : undefined),
+      makeMetaItem(
+        t("meta_stream_stateless"),
+        `${detail.is_stream ? t("meta_stream_val") : t("meta_sync_val")} · ${detail.is_stateless ? t("meta_stateless_val") : t("meta_stateful_val")}`
+      ),
+      makeMetaItem(t("meta_retries"), retriesText),
+      makeMetaItem(t("meta_messages_images"), countsText),
+      makeMetaItem(t("meta_latency_ttft"), `${formatMs(detail.latency_ms)} · TTFT ${formatMs(detail.ttft_ms)}`),
+      makeMetaItem(
+        t("meta_tokens"),
+        t("meta_tokens_val", {
+          in: formatInt(detail.input_tokens || 0),
+          cached: formatInt(detail.cached_tokens || 0),
+          out: formatInt(detail.output_tokens || 0),
+          total: formatInt(detail.total_tokens || 0),
+        })
+      )
     );
 
     dom.drawerBody.appendChild(
       h(
         "div",
         { className: "detail-block" },
-        h("div", { className: "detail-block-head" }, h("span", { text: "Metadata" })),
+        h("div", { className: "detail-block-head" }, h("span", { text: t("detail_meta_title") })),
         h("div", { className: "detail-block-body" }, metaGrid)
       )
     );
@@ -1915,10 +2455,10 @@
     const promptDisabled = flags.prompt === false;
     const promptText = detail.stdin_prompt;
     const promptBody = promptDisabled
-      ? makeMutedNotice("未开启该项记录")
+      ? makeMutedNotice(t("detail_disabled_notice"))
       : (promptText !== null && promptText !== undefined
-          ? h("pre", { className: "code-block", text: promptText || "(empty prompt)" })
-          : makeMutedNotice("No prompt captured"));
+          ? h("pre", { className: "code-block", text: promptText || t("detail_prompt_empty") })
+          : makeMutedNotice(t("detail_prompt_none")));
 
     dom.drawerBody.appendChild(
       h(
@@ -1927,7 +2467,11 @@
         h(
           "div",
           { className: "detail-block-head" },
-          h("span", { text: `Stdin Prompt (${formatInt(detail.prompt_chars ?? (promptText ? promptText.length : 0))} chars)` }),
+          h("span", {
+            text: t("detail_prompt_title", {
+              chars: formatInt(detail.prompt_chars ?? (promptText ? promptText.length : 0)),
+            }),
+          }),
           !promptDisabled && promptText ? makeCopyButton(promptText) : null
         ),
         h("div", { className: "detail-block-body" }, promptBody)
@@ -1938,7 +2482,7 @@
     const respDisabled = flags.response === false;
     const respChildren = [];
     if (respDisabled) {
-      respChildren.push(makeMutedNotice("未开启该项记录"));
+      respChildren.push(makeMutedNotice(t("detail_disabled_notice")));
     } else {
       const segs = Array.isArray(detail.progress_segments) ? detail.progress_segments : [];
       if (segs.length > 0) {
@@ -1947,7 +2491,7 @@
             h(
               "div",
               { className: "progress-seg" },
-              h("div", { className: "progress-seg-label", text: `Pre-tool Progress Segment #${idx + 1}` }),
+              h("div", { className: "progress-seg-label", text: t("detail_progress_seg", { idx: idx + 1 }) }),
               h("pre", { className: "code-block", text: String(seg) })
             )
           );
@@ -1955,10 +2499,10 @@
       }
       if (detail.final_response !== null && detail.final_response !== undefined) {
         respChildren.push(
-          h("pre", { className: "code-block", text: detail.final_response || "(empty response)" })
+          h("pre", { className: "code-block", text: detail.final_response || t("detail_resp_empty") })
         );
       } else {
-        respChildren.push(makeMutedNotice("No response captured"));
+        respChildren.push(makeMutedNotice(t("detail_resp_none")));
       }
     }
 
@@ -1969,7 +2513,7 @@
         h(
           "div",
           { className: "detail-block-head" },
-          h("span", { text: `Final Response & Progress (${formatInt(detail.response_chars ?? 0)} chars)` }),
+          h("span", { text: t("detail_resp_title", { chars: formatInt(detail.response_chars ?? 0) }) }),
           !respDisabled && detail.final_response ? makeCopyButton(detail.final_response) : null
         ),
         h("div", { className: "detail-block-body" }, respChildren)
@@ -1981,9 +2525,9 @@
     const toolEvents = Array.isArray(detail.tool_events) ? detail.tool_events : [];
     let toolsBody;
     if (toolsDisabled) {
-      toolsBody = makeMutedNotice("未开启该项记录");
+      toolsBody = makeMutedNotice(t("detail_disabled_notice"));
     } else if (toolEvents.length === 0) {
-      toolsBody = h("div", { className: "sub-text", text: "No tool or MCP calls recorded in this turn." });
+      toolsBody = h("div", { className: "sub-text", text: t("detail_tools_empty") });
     } else {
       toolsBody = h(
         "div",
@@ -2027,13 +2571,19 @@
         h(
           "div",
           { className: "detail-block-head" },
-          h("span", { text: "Tools & MCP Trace" }),
+          h("span", { text: t("detail_tools_title") }),
           h(
             "span",
             { className: "cell-inline" },
-            h("span", { className: "badge badge-neutral num", text: `${formatInt(detail.tool_call_count || 0)} calls` }),
+            h("span", {
+              className: "badge badge-neutral num",
+              text: t("detail_tools_calls", { n: formatInt(detail.tool_call_count || 0) }),
+            }),
             Number(detail.tool_error_count || 0) > 0
-              ? h("span", { className: "badge badge-red num", text: `${formatInt(detail.tool_error_count)} errors` })
+              ? h("span", {
+                  className: "badge badge-red num",
+                  text: t("detail_tools_errors", { n: formatInt(detail.tool_error_count) }),
+                })
               : null
           )
         ),
@@ -2044,10 +2594,10 @@
     // 6. Thinking / Reasoning (collapsible)
     const thinkingDisabled = flags.thinking === false;
     const thinkingBody = thinkingDisabled
-      ? makeMutedNotice("未开启该项记录")
+      ? makeMutedNotice(t("detail_disabled_notice"))
       : (detail.thinking_text
           ? h("pre", { className: "code-block", text: detail.thinking_text })
-          : h("div", { className: "sub-text", text: "No thinking / reasoning text recorded." }));
+          : h("div", { className: "sub-text", text: t("detail_thinking_empty") }));
 
     dom.drawerBody.appendChild(
       h(
@@ -2056,7 +2606,7 @@
         h(
           "summary",
           { className: "detail-block-head" },
-          h("span", { className: "summary-chevron", text: "Thinking / Reasoning" }),
+          h("span", { className: "summary-chevron", text: t("detail_thinking_title") }),
           !thinkingDisabled && detail.thinking_text ? makeCopyButton(detail.thinking_text) : null
         ),
         h("div", { className: "detail-block-body" }, thinkingBody)
@@ -2068,12 +2618,12 @@
     let rawBody;
     let rawJsonText = "";
     if (rawDisabled) {
-      rawBody = makeMutedNotice("未开启该项记录");
+      rawBody = makeMutedNotice(t("detail_disabled_notice"));
     } else if (detail.raw_contexts) {
       rawJsonText = JSON.stringify(detail.raw_contexts, null, 2);
       rawBody = h("pre", { className: "code-block", text: rawJsonText });
     } else {
-      rawBody = h("div", { className: "sub-text", text: "No raw contexts recorded." });
+      rawBody = h("div", { className: "sub-text", text: t("detail_raw_empty") });
     }
 
     dom.drawerBody.appendChild(
@@ -2083,7 +2633,7 @@
         h(
           "summary",
           { className: "detail-block-head" },
-          h("span", { className: "summary-chevron", text: "Raw AstrBot Contexts" }),
+          h("span", { className: "summary-chevron", text: t("detail_raw_title") }),
           rawJsonText ? makeCopyButton(rawJsonText) : null
         ),
         h("div", { className: "detail-block-body" }, rawBody)
@@ -2113,6 +2663,9 @@
   async function openDetail(callId) {
     if (!callId) return;
     state.selectedCallId = callId;
+    state.selectedDetail = null;
+    state.drawerState = "loading";
+    state.drawerError = "";
     highlightSelectedRow();
     dom.drawerBackdrop.classList.add("open");
     dom.drawer.classList.add("open");
@@ -2122,7 +2675,7 @@
     state.detailAbort = controller;
 
     clearNode(dom.drawerBody);
-    dom.drawerBody.appendChild(h("div", { className: "sub-text", text: "Loading call details..." }));
+    dom.drawerBody.appendChild(h("div", { className: "sub-text", text: t("drawer_loading") }));
 
     try {
       const resp = await fetch(`/api/calls/${encodeURIComponent(callId)}`, {
@@ -2138,9 +2691,11 @@
       }
     } catch (err) {
       if (err && err.name === "AbortError") return;
+      state.drawerState = "error";
+      state.drawerError = err.message || String(err);
       clearNode(dom.drawerBody);
       dom.drawerBody.appendChild(
-        h("div", { className: "muted-notice", text: `Failed to load call detail: ${err.message || err}` })
+        h("div", { className: "muted-notice", text: t("drawer_load_error", { error: state.drawerError }) })
       );
     }
   }
@@ -2149,6 +2704,8 @@
     if (state.detailAbort) state.detailAbort.abort();
     state.selectedCallId = null;
     state.selectedDetail = null;
+    state.drawerState = "closed";
+    state.drawerError = "";
     dom.drawerBackdrop.classList.remove("open");
     dom.drawer.classList.remove("open");
     highlightSelectedRow();
@@ -2218,6 +2775,9 @@
 
       if (reqSeq !== state.refreshSeq) return;
 
+      state.lastStatusData = statusData;
+      state.lastCallsData = callsData;
+
       renderSummary(statusData.summary);
       renderProviders(statusData.providers);
       renderCallsTable(callsData, clampDepth);
@@ -2226,17 +2786,29 @@
 
       state.lastUpdatedAt = new Date();
       const timeStr = state.lastUpdatedAt.toTimeString().slice(0, 8);
-      dom.serverInfo.textContent = `Started ${statusData.started_at || "—"} · Updated ${timeStr}`;
+      state.serverInfoState = {
+        kind: "connected",
+        startedAt: statusData.started_at || "—",
+        timeStr,
+        errorMsg: "",
+      };
+      renderServerInfo();
 
       if (document.hidden || state.refreshMs === 0) {
-        setLiveState("paused", state.refreshMs === 0 ? "Manual" : "Paused");
+        setLiveState("paused", state.refreshMs === 0 ? "live_manual" : "live_paused");
       } else {
-        setLiveState("live", "Live");
+        setLiveState("live", "live_live");
       }
     } catch (err) {
       if ((err && err.name === "AbortError") || reqSeq !== state.refreshSeq) return;
-      setLiveState("error", "Offline");
-      dom.serverInfo.textContent = `Connection error: ${err.message || err}`;
+      setLiveState("error", "live_offline");
+      state.serverInfoState = {
+        kind: "error",
+        startedAt: "",
+        timeStr: "",
+        errorMsg: err.message || String(err),
+      };
+      renderServerInfo();
     } finally {
       if (reqSeq === state.refreshSeq) {
         state.refreshInFlight = false;
@@ -2253,15 +2825,92 @@
       state.timerId = null;
     }
     if (document.hidden || state.refreshMs <= 0) {
-      setLiveState("paused", document.hidden ? "Paused" : "Manual");
+      setLiveState("paused", document.hidden ? "live_paused" : "live_manual");
       return;
     }
-    setLiveState("live", "Live");
+    setLiveState("live", "live_live");
     state.timerId = setInterval(() => {
       if (!document.hidden) {
         refreshAll({ auto: true });
       }
     }, state.refreshMs);
+  }
+
+  function applyStaticI18n() {
+    document.title = t("page_title");
+    for (const el of document.querySelectorAll("[data-i18n]")) {
+      const key = el.getAttribute("data-i18n");
+      if (key) el.textContent = t(key);
+    }
+    for (const el of document.querySelectorAll("[data-i18n-placeholder]")) {
+      const key = el.getAttribute("data-i18n-placeholder");
+      if (key) el.setAttribute("placeholder", t(key));
+    }
+    for (const el of document.querySelectorAll("[data-i18n-title]")) {
+      const key = el.getAttribute("data-i18n-title");
+      if (key) el.setAttribute("title", t(key));
+    }
+    for (const el of document.querySelectorAll("[data-i18n-aria]")) {
+      const key = el.getAttribute("data-i18n-aria");
+      if (key) el.setAttribute("aria-label", t(key));
+    }
+    if (dom.langBtn) {
+      dom.langBtn.textContent = t("lang_btn_text");
+      dom.langBtn.setAttribute("title", t("lang_btn_title"));
+      dom.langBtn.setAttribute("aria-label", t("lang_btn_title"));
+    }
+  }
+
+  function rerenderCachedState() {
+    renderServerInfo();
+    renderLiveState();
+    if (state.lastStatusData) {
+      renderSummary(state.lastStatusData.summary);
+      renderProviders(state.lastStatusData.providers);
+    }
+    if (state.lastCallsData) {
+      renderCallsTable(state.lastCallsData, 0, { allowFetch: false });
+    } else {
+      dom.paginationInfo.textContent = t("pagination_initial");
+      dom.pageIndicator.textContent = t("page_initial");
+    }
+    if (dom.drawer.classList.contains("open")) {
+      if (state.drawerState === "detail" && state.selectedDetail) {
+        renderDetailDrawer(state.selectedDetail);
+      } else if (state.drawerState === "not_found") {
+        renderDetailDrawer(null);
+      } else if (state.drawerState === "loading") {
+        clearNode(dom.drawerBody);
+        dom.drawerBody.appendChild(h("div", { className: "sub-text", text: t("drawer_loading") }));
+      } else if (state.drawerState === "error") {
+        clearNode(dom.drawerBody);
+        dom.drawerBody.appendChild(
+          h("div", { className: "muted-notice", text: t("drawer_load_error", { error: state.drawerError || "" }) })
+        );
+      }
+    }
+  }
+
+  function applyLanguage(lang, { persist = false, rerender = true } = {}) {
+    const nextLang = lang === "zh" ? "zh" : "en";
+    state.lang = nextLang;
+    document.documentElement.lang = nextLang === "zh" ? "zh-CN" : "en";
+    document.documentElement.setAttribute("data-lang", nextLang);
+    if (persist) {
+      try {
+        localStorage.setItem("agy_call_log_lang", nextLang);
+      } catch (_err) {}
+    }
+    applyStaticI18n();
+    if (rerender) {
+      rerenderCachedState();
+    }
+  }
+
+  if (dom.langBtn) {
+    dom.langBtn.addEventListener("click", () => {
+      applyLanguage(state.lang === "zh" ? "en" : "zh", { persist: true, rerender: true });
+    });
   }
 
   // Event wiring
@@ -2392,6 +3041,8 @@
   });
 
   // Boot
+  applyLanguage(detectInitialLang(), { persist: false, rerender: false });
+  renderServerInfo();
   refreshAll();
   resetPollingTimer();
 })();
