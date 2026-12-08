@@ -8,7 +8,7 @@
 
 ---
 
-## 1. Plugin-Level Global Settings (All 18 Keys)
+## 1. Plugin-Level Global Settings (All 27 Keys)
 
 ### Runtime & Model Defaults
 
@@ -52,6 +52,26 @@
 | `media_cache_max_files` | `int` | `400` | Max cached image files retained per cache scope (minimum `1`), evicted oldest-`mtime`-first. |
 | `media_cache_max_bytes_mb` | `int` | `300` | Max disk budget in MiB for cached media (minimum `1`), evicted oldest-`mtime`-first. |
 | `send_pre_tool_progress` | `bool` | `true` | **Immediate pre-tool progress push**. Active only when AstrBot streaming is **off** and AstrBot reply content safety (`content_safety.also_use_in_response`) is **off**. Pushes up to 2 pre-tool lead-ins per turn, honors host `reply_with_quote`, and deduplicates them from the final answer. |
+
+### Local Call Logs & Viewer (`call_log_*`)
+
+| Key | Type | Default | Valid Range / Fallback | Description |
+|---|---|---|---|---|
+| `call_log_enabled` | `bool` | `false` | boolean | **Master switch**: when enabled, asynchronously persists `agy` CLI call details to `<plugin_data_dir>/logs/call_logs.db` (SQLite WAL) and starts the local read-only Web viewer. When disabled, **no database file is created/written and no port is bound**, with zero hot-path overhead. |
+| `call_log_port` | `int` | `18765` | `1024..65535` (invalid falls back to `18765`) | Listening port for the local Web viewer. Bind address is hardcoded to `127.0.0.1` and never exposed on `0.0.0.0`. |
+| `call_log_record_prompt` | `bool` | `true` | boolean | Sub-toggle (effective when `call_log_enabled=true`): records the exact full `agy stdin` prompt (unredacted) and a single-line preview. When `false`, prompt text is not stored (`stdin_prompt=None`, empty preview), keeping only character counts. |
+| `call_log_record_response` | `bool` | `true` | boolean | Sub-toggle (effective when `call_log_enabled=true`): records the final response text, pre-tool progress segments, and a preview. When `false`, response text is not stored, keeping only character counts. |
+| `call_log_record_tools` | `bool` | `true` | boolean | Sub-toggle (effective when `call_log_enabled=true`): records internal tool/MCP call traces (tool name, MCP server, state, argument/error detail, elapsed time) and `stderr` lines. When `false`, trace details and `stderr` are omitted while lightweight counters (`tool_call_count` / `tool_error_count`) are still kept. |
+| `call_log_record_thinking` | `bool` | `true` | boolean | Sub-toggle (effective when `call_log_enabled=true`): records `thinking` / `reasoning` text emitted in the model stream. When `false`, thinking text is not persisted. |
+| `call_log_record_raw_contexts` | `bool` | `false` | boolean | Sub-toggle (effective when `call_log_enabled=true`): additionally stores the normalized AstrBot `system_prompt` and full `messages` snapshot (images stored as metadata/truncated URL summaries without multi-MB base64 blobs). Disabled by default to save disk space. |
+| `call_log_max_records` | `int` | `2000` | `>= 50` (invalid falls back to `2000`) | Maximum number of call log records retained in SQLite; oldest records are pruned automatically once exceeded. |
+| `call_log_retention_days` | `int` | `14` | `>= 0` (invalid falls back to `14`; `0` disables age-based expiry) | Maximum retention age in days before old records are pruned automatically; `0` prunes strictly by `call_log_max_records`. |
+
+> **Behavior, Privacy & Warm-Pool Notes**:
+> - **Master switch & sub-toggles**: When `call_log_enabled` is `false`, none of the sub-toggles collect or persist data. When `call_log_enabled` is `true`, each sub-toggle lets you selectively exclude sensitive or bulky payloads while keeping lightweight telemetry counters.
+> - **Loopback-only (`127.0.0.1`) & privacy**: The Web viewer binds strictly to `127.0.0.1`, accepts read-only `GET`/`HEAD` requests only, enforces `Host` header validation against DNS rebinding, and omits wildcard CORS (`Access-Control-Allow-Origin: *`). Because prompts and responses are stored unredacted for local debugging when enabled, never expose this port to untrusted networks via reverse proxies.
+> - **Fault isolation & hot reload**: Port conflicts log a warning and report `web failed` in `/agy status` without blocking plugin initialization or chat turns; plugin reload/unload cleanly releases both the TCP port and SQLite file handles.
+> - **Config signature isolation & plugin reload**: `call_log_*` settings are excluded from `compute_config_sig()` (so in-process config updates do not invalidate warm-session fingerprints); however, saving plugin settings in the AstrBot WebUI triggers a full plugin reload (`Main.terminate()` -> `Main.initialize()`), which recreates managed Provider instances and their warm process pools.
 
 ---
 

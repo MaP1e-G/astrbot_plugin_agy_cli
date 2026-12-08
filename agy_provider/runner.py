@@ -16,6 +16,13 @@ from typing import Any
 from astrbot.api import logger
 from astrbot.core.provider.entities import LLMResponse
 
+from .call_log_telemetry import (
+    CallLogRecorder,
+    CallLogRecorderProtocol,
+    TurnTelemetryCollector,
+    get_shared_call_log_recorder,
+    set_shared_call_log_recorder,
+)
 from .cli_exec import (
     CircuitBreaker,
     build_cli_args,
@@ -72,14 +79,18 @@ from .turn_stream import (
 
 __all__ = [
     "AgyProcessPool",
+    "CallLogRecorder",
+    "CallLogRecorderProtocol",
     "CircuitBreaker",
     "KillProcessTreeFn",
     "ProcessFactoryFn",
     "SessionHandle",
     "build_cli_args",
     "build_subprocess_env",
+    "get_shared_call_log_recorder",
     "kill_process_tree",
     "resolve_agy_command",
+    "set_shared_call_log_recorder",
 ]
 
 ProcessFactoryFn = Callable[..., Awaitable[Any]]
@@ -158,6 +169,7 @@ class AgyProcessPool:
         idle_reap_poll_max_seconds: float = 5.0,
         settings_max_files: int = 128,
         settings_max_age_seconds: float = 86400.0,
+        call_log_recorder: CallLogRecorder | None = None,
     ) -> None:
         self._config_store = config_store
         self._data_dir = data_dir
@@ -170,6 +182,7 @@ class AgyProcessPool:
         self._idle_reap_poll_max_seconds = max(0.01, float(idle_reap_poll_max_seconds))
         self._settings_max_files = max(1, int(settings_max_files))
         self._settings_max_age_seconds = max(0.0, float(settings_max_age_seconds))
+        self._call_log_recorder = call_log_recorder
 
         self.circuit_breaker = CircuitBreaker(clock=self._clock)
         self._warm_pool: OrderedDict[tuple[str, str], SessionHandle] = OrderedDict()
@@ -667,8 +680,13 @@ class AgyProcessPool:
                         expired_warm = self._warm_pool.pop(warm_key)
                     else:
                         existing_warm = cand
+        warm_snapshot: WarmSessionSnapshot | None = None
         if expired_warm is not None:
+            if not expired_warm.alive:
+                warm_snapshot = expired_warm.to_snapshot()
             await self._close_handle(expired_warm, force=False)
+        elif existing_warm is not None:
+            warm_snapshot = existing_warm.to_snapshot()
 
         plan = plan_context_sync(
             payload,
@@ -676,7 +694,7 @@ class AgyProcessPool:
             conversation_id=conversation_id,
             current_config_sig=config_sig,
             max_turns_per_session=runtime_cfg.max_turns_per_session,
-            warm_session=existing_warm.to_snapshot() if existing_warm else None,
+            warm_session=warm_snapshot,
             persist=persist,
         )
 
@@ -762,307 +780,364 @@ class AgyProcessPool:
         abort_signal: asyncio.Event | None = None,
         persist: bool = True,
         on_progress_text: Callable[[str], Awaitable[bool]] | None = None,
+        is_stream: bool = False,
     ) -> AsyncGenerator[LLMResponse, None]:
         """Execute one chat turn, yielding streaming chunks and a unique terminal response."""
-        if self._terminated or self._closing:
-            raise AgyProviderError("agy 进程池已关闭")
-
         runtime_cfg = self._config_store.get()
         is_stateless = (not session_id) or (persist is False)
         warm_key = None if is_stateless else (provider_id, str(session_id))
         turn_epoch = self._pool_epoch
-        media_scope = compute_media_scope(
-            session_id,
-            conversation_id,
-            ephemeral_token=uuid.uuid4().hex[:16] if is_stateless else None,
-        )
-
-        # 1. Pre-flight circuit breaker (stdin == 0)
-        self.circuit_breaker.check()
-
-        # 2. Resolve executable, options, and context payload
-        opts = resolve_effective_provider_options(provider_config, runtime_cfg)
-        agy_cmd = resolve_agy_command(runtime_cfg.executable)
         effective_model = (model or "").strip() or str(provider_config.get("model") or "").strip()
-        custom_extra = provider_config.get("custom_extra_body")
-        extra_map = custom_extra if isinstance(custom_extra, Mapping) else None
 
-        payload = build_sync_payload(
-            prompt=prompt,
-            image_urls=image_urls,
-            contexts=contexts,
-            system_prompt=system_prompt,
-            extra_user_content_parts=extra_user_content_parts,
+        attempt_state = PromptAttemptState()
+        collector = TurnTelemetryCollector(
+            runtime_cfg=runtime_cfg,
+            clock=self._clock,
+            provider_id=provider_id,
+            effective_model=effective_model,
+            session_id=session_id,
+            conversation_id=conversation_id,
+            is_stream=is_stream,
+            is_stateless=is_stateless,
+            pool_recorder=self._call_log_recorder,
+            attempt_state=attempt_state,
         )
+        active_handle: SessionHandle | None = None
 
-        self._in_flight_turns += 1
-        self._in_flight_drained.clear()
-        ephemeral_media_dir: Path | None = None
-        ephemeral_settings_path: Path | None = None
         try:
-            async with self._acquire_session_lock(warm_key):
-                if self._terminated or self._closing or turn_epoch != self._pool_epoch:
-                    raise AgyProviderError("agy 进程池正在关闭或已重置")
+            if self._terminated or self._closing:
+                raise AgyProviderError("agy 进程池已关闭")
+
+            media_scope = compute_media_scope(
+                session_id,
+                conversation_id,
+                ephemeral_token=uuid.uuid4().hex[:16] if is_stateless else None,
+            )
+
+            # 1. Pre-flight circuit breaker (stdin == 0)
+            try:
                 self.circuit_breaker.check()
-                try:
-                    if is_stateless and is_valid_media_scope(media_scope):
-                        ephemeral_media_dir = self._data_dir / "media_sessions" / media_scope
-                    setup_task: asyncio.Task[_TurnSecuritySetup] = asyncio.create_task(
-                        asyncio.to_thread(
-                            self._prepare_security_setup,
-                            runtime_cfg,
-                            enable_url_read=opts.enable_url_read,
-                            enabled_mcp_servers=opts.enabled_mcp_servers,
-                            media_scope=media_scope,
-                        )
-                    )
+            except AgyProviderError as exc:
+                collector.mark_circuit_breaker_error(exc)
+                raise
+
+            # 2. Resolve executable, options, and context payload
+            opts = resolve_effective_provider_options(provider_config, runtime_cfg)
+            agy_cmd = resolve_agy_command(runtime_cfg.executable)
+            custom_extra = provider_config.get("custom_extra_body")
+            extra_map = custom_extra if isinstance(custom_extra, Mapping) else None
+
+            payload = build_sync_payload(
+                prompt=prompt,
+                image_urls=image_urls,
+                contexts=contexts,
+                system_prompt=system_prompt,
+                extra_user_content_parts=extra_user_content_parts,
+            )
+            collector.payload = payload
+
+            self._in_flight_turns += 1
+            self._in_flight_drained.clear()
+            ephemeral_media_dir: Path | None = None
+            ephemeral_settings_path: Path | None = None
+            try:
+                async with self._acquire_session_lock(warm_key):
+                    if self._terminated or self._closing or turn_epoch != self._pool_epoch:
+                        raise AgyProviderError("agy 进程池正在关闭或已重置")
                     try:
-                        setup = await asyncio.shield(setup_task)
-                    except asyncio.CancelledError:
-                        if is_stateless:
-                            while not setup_task.done():
-                                try:
-                                    await asyncio.shield(setup_task)
-                                except asyncio.CancelledError:
-                                    continue
-                                except BaseException:
-                                    break
-                            if not setup_task.cancelled() and setup_task.exception() is None:
-                                cancelled_setup = setup_task.result()
-                                ephemeral_media_dir = cancelled_setup.media_cache_dir
-                                ephemeral_settings_path = cancelled_setup.settings_path
+                        self.circuit_breaker.check()
+                    except AgyProviderError as exc:
+                        collector.mark_circuit_breaker_error(exc)
                         raise
-                    if is_stateless:
-                        ephemeral_media_dir = setup.media_cache_dir
-                        ephemeral_settings_path = setup.settings_path
-                    else:
-                        with contextlib.suppress(OSError):
-                            await asyncio.to_thread(
-                                prune_settings_files,
-                                setup.settings_path.parent,
-                                protected_paths=self._collect_protected_settings_paths(
-                                    setup.settings_path
-                                ),
-                                max_files=self._settings_max_files,
-                                max_age_seconds=self._settings_max_age_seconds,
+                    try:
+                        if is_stateless and is_valid_media_scope(media_scope):
+                            ephemeral_media_dir = self._data_dir / "media_sessions" / media_scope
+                        setup_task: asyncio.Task[_TurnSecuritySetup] = asyncio.create_task(
+                            asyncio.to_thread(
+                                self._prepare_security_setup,
+                                runtime_cfg,
+                                enable_url_read=opts.enable_url_read,
+                                enabled_mcp_servers=opts.enabled_mcp_servers,
+                                media_scope=media_scope,
                             )
-                except AgyProviderError:
-                    if warm_key is not None:
-                        await self._discard_warm_session(warm_key, force=True)
-                    raise
-
-                semaphore = self._get_semaphore(runtime_cfg)
-                self._active_requests += 1
-                try:
-                    async with semaphore:
-                        if self._closing or turn_epoch != self._pool_epoch:
-                            raise AgyProviderError("agy 进程池正在关闭或已重置")
-                        active_handle: SessionHandle | None = None
-                        turn_completed = False
-                        reused = False
-                        pooled = False
-                        effort_retried = False
-                        attempt_state = PromptAttemptState()
-
+                        )
                         try:
-                            while True:
-                                resolved = resolve_cli_model_and_effort(
-                                    effective_model,
-                                    default_effort=(
-                                        "" if effort_retried else runtime_cfg.default_effort
-                                    ),
-                                    custom_extra_body=extra_map,
-                                    models_without_effort=self._models_without_effort,
-                                )
-                                config_sig = compute_config_sig(
-                                    effective_model=effective_model,
-                                    cli_model=resolved.cli_model,
-                                    cli_effort=resolved.cli_effort,
-                                    proxy=opts.proxy,
-                                    agent=opts.agent,
-                                    sandbox=runtime_cfg.sandbox,
-                                    disable_slash_commands=runtime_cfg.disable_slash_commands,
-                                    settings_hash=setup.settings_hash,
-                                    mcp_sources_hash=setup.mcp_sources_hash,
-                                )
-
-                                (
-                                    active_handle,
-                                    plan,
-                                    reused,
-                                    pooled,
-                                ) = await self._acquire_or_spawn_handle(
-                                    warm_key=warm_key,
-                                    turn_epoch=turn_epoch,
-                                    payload=payload,
-                                    session_id=session_id,
-                                    conversation_id=conversation_id,
-                                    persist=persist,
-                                    runtime_cfg=runtime_cfg,
-                                    opts=opts,
-                                    agy_cmd=agy_cmd,
-                                    setup=setup,
-                                    resolved=resolved,
-                                    config_sig=config_sig,
-                                )
-
-                                media_cache = MediaCacheManager(
-                                    setup.media_cache_dir,
-                                    max_files=runtime_cfg.media_cache_max_files,
-                                    max_bytes_mb=runtime_cfg.media_cache_max_bytes_mb,
-                                    prune_root=setup.media_sessions_root,
-                                    use_abs_read_path=True,
-                                    protected_dirs=self._collect_protected_media_dirs(
-                                        setup.media_cache_dir
-                                    ),
-                                    empty_dir_grace_seconds=max(
-                                        float(runtime_cfg.idle_ttl_seconds), 3600.0
-                                    ),
-                                )
-                                supports_image = "image" in clamp_modalities(
-                                    provider_config.get("modalities")
-                                )
-                                rendered_prompt = await render_prompt_for_agy(
-                                    plan,
-                                    media_cache,
-                                    proxy=opts.proxy,
-                                    max_forward_images=(
-                                        MAX_FORWARD_IMAGES_PER_TURN if supports_image else 0
-                                    ),
-                                    allowed_original_image_dir=(
-                                        get_default_astrbot_temp_dir() if supports_image else None
-                                    ),
-                                )
-
-                                try:
-                                    await asyncio.to_thread(
-                                        validate_clean_workspace, setup.workspace_dir
-                                    )
-                                except AgyProviderError:
-                                    await self._dispose_handle(
-                                        warm_key if pooled else None, active_handle, force=True
-                                    )
-                                    active_handle = None
-                                    raise
-
-                                if abort_signal is not None and abort_signal.is_set():
-                                    raise RequestAbortedError("agy 请求已中止")
-
-                                active_handle.last_used_at = self._clock()
-                                deadline = self._clock() + opts.timeout
-                                empty_retry_used = 0
-                                current_prompt = rendered_prompt
-
-                                while True:
-                                    async for chunk in stream_single_prompt(
-                                        active_handle=active_handle,
-                                        prompt_text=current_prompt,
-                                        deadline=deadline,
-                                        abort_signal=abort_signal,
-                                        runtime_cfg=runtime_cfg,
-                                        effort_retried=effort_retried,
-                                        from_global_default=resolved.from_global_default,
-                                        state=attempt_state,
-                                        clock=self._clock,
-                                        is_closing=lambda: self._closing,
-                                        shutdown_event=self._shutdown_event,
-                                        circuit_breaker=self.circuit_breaker,
-                                        drain_stderr_briefly=self._drain_stderr_briefly,
-                                        on_progress_text=on_progress_text,
-                                    ):
-                                        yield chunk
-
-                                    if attempt_state.retry_without_effort:
+                            setup = await asyncio.shield(setup_task)
+                        except asyncio.CancelledError:
+                            if is_stateless:
+                                while not setup_task.done():
+                                    try:
+                                        await asyncio.shield(setup_task)
+                                    except asyncio.CancelledError:
+                                        continue
+                                    except BaseException:
                                         break
-
-                                    final_response = evaluate_turn_result(
-                                        active_handle=active_handle,
-                                        attempt_state=attempt_state,
-                                        incoming_fps=payload.incoming_fps,
-                                        runtime_cfg=runtime_cfg,
-                                        is_stateless=is_stateless,
-                                        effort_retried=effort_retried,
-                                        from_global_default=resolved.from_global_default,
-                                        request_max_retries=request_max_retries,
-                                        empty_retry_used=empty_retry_used,
-                                        clock=self._clock,
-                                        circuit_breaker=self.circuit_breaker,
-                                    )
-                                    if final_response is not None:
-                                        turn_completed = True
-                                        if pooled:
-                                            self._ensure_reaper_started(runtime_cfg)
-                                        yield final_response
-                                        return
-                                    if attempt_state.retry_without_effort:
-                                        break
-
-                                    empty_retry_used += 1
-                                    current_prompt = EMPTY_REPLY_FOLLOWUP_PROMPT
-
-                                if attempt_state.retry_without_effort:
-                                    effort_retried = True
-                                    base_model, _ = strip_model_effort_suffix(effective_model)
-                                    self._models_without_effort.add(
-                                        base_model or DEFAULT_MODEL_EFFORT_SENTINEL
-                                    )
-                                    await self._dispose_handle(
-                                        warm_key if pooled else None, active_handle, force=True
-                                    )
-                                    active_handle = None
-                                    continue
-                                break
-
-                        except (asyncio.CancelledError, GeneratorExit):
+                                if not setup_task.cancelled() and setup_task.exception() is None:
+                                    cancelled_setup = setup_task.result()
+                                    ephemeral_media_dir = cancelled_setup.media_cache_dir
+                                    ephemeral_settings_path = cancelled_setup.settings_path
                             raise
-                        except Exception as exc:
-                            err_msg = str(exc) or type(exc).__name__
-                            if isinstance(exc, TimeoutError):
-                                err_msg = f"等待 agy 响应超时 ({opts.timeout:.0f}s)"
-                            if attempt_state.emitted_any_chunk:
-                                await self._dispose_handle(
-                                    warm_key if pooled else None, active_handle, force=True
+                        if is_stateless:
+                            ephemeral_media_dir = setup.media_cache_dir
+                            ephemeral_settings_path = setup.settings_path
+                        else:
+                            with contextlib.suppress(OSError):
+                                await asyncio.to_thread(
+                                    prune_settings_files,
+                                    setup.settings_path.parent,
+                                    protected_paths=self._collect_protected_settings_paths(
+                                        setup.settings_path
+                                    ),
+                                    max_files=self._settings_max_files,
+                                    max_age_seconds=self._settings_max_age_seconds,
                                 )
-                                active_handle = None
-                                turn_completed = True
-                                yield LLMResponse(
-                                    role="err",
-                                    completion_text=err_msg,
-                                    is_chunk=False,
-                                )
-                                return
-                            if isinstance(exc, AgyProviderError):
-                                raise
-                            raise AgyProviderError(err_msg) from exc
-                        finally:
-                            if active_handle is not None:
-                                await self._run_shielded(
-                                    self._cleanup_turn_handle(
-                                        warm_key,
-                                        active_handle,
-                                        is_stateless=is_stateless,
-                                        pooled=pooled,
-                                        turn_completed=turn_completed,
-                                        reused=reused,
+                    except AgyProviderError:
+                        if warm_key is not None:
+                            await self._discard_warm_session(warm_key, force=True)
+                        raise
+
+                    semaphore = self._get_semaphore(runtime_cfg)
+                    self._active_requests += 1
+                    try:
+                        async with semaphore:
+                            if self._closing or turn_epoch != self._pool_epoch:
+                                raise AgyProviderError("agy 进程池正在关闭或已重置")
+                            reused = False
+                            pooled = False
+
+                            try:
+                                while True:
+                                    resolved = resolve_cli_model_and_effort(
+                                        effective_model,
+                                        default_effort=(
+                                            ""
+                                            if collector.effort_retried
+                                            else runtime_cfg.default_effort
+                                        ),
+                                        custom_extra_body=extra_map,
+                                        models_without_effort=self._models_without_effort,
                                     )
+                                    collector.resolved = resolved
+                                    config_sig = compute_config_sig(
+                                        effective_model=effective_model,
+                                        cli_model=resolved.cli_model,
+                                        cli_effort=resolved.cli_effort,
+                                        proxy=opts.proxy,
+                                        agent=opts.agent,
+                                        sandbox=runtime_cfg.sandbox,
+                                        disable_slash_commands=runtime_cfg.disable_slash_commands,
+                                        settings_hash=setup.settings_hash,
+                                        mcp_sources_hash=setup.mcp_sources_hash,
+                                    )
+
+                                    (
+                                        active_handle,
+                                        plan,
+                                        reused,
+                                        pooled,
+                                    ) = await self._acquire_or_spawn_handle(
+                                        warm_key=warm_key,
+                                        turn_epoch=turn_epoch,
+                                        payload=payload,
+                                        session_id=session_id,
+                                        conversation_id=conversation_id,
+                                        persist=persist,
+                                        runtime_cfg=runtime_cfg,
+                                        opts=opts,
+                                        agy_cmd=agy_cmd,
+                                        setup=setup,
+                                        resolved=resolved,
+                                        config_sig=config_sig,
+                                    )
+                                    collector.bind_handle(active_handle, plan)
+
+                                    media_cache = MediaCacheManager(
+                                        setup.media_cache_dir,
+                                        max_files=runtime_cfg.media_cache_max_files,
+                                        max_bytes_mb=runtime_cfg.media_cache_max_bytes_mb,
+                                        prune_root=setup.media_sessions_root,
+                                        use_abs_read_path=True,
+                                        protected_dirs=self._collect_protected_media_dirs(
+                                            setup.media_cache_dir
+                                        ),
+                                        empty_dir_grace_seconds=max(
+                                            float(runtime_cfg.idle_ttl_seconds), 3600.0
+                                        ),
+                                    )
+                                    supports_image = "image" in clamp_modalities(
+                                        provider_config.get("modalities")
+                                    )
+                                    rendered_prompt = await render_prompt_for_agy(
+                                        plan,
+                                        media_cache,
+                                        proxy=opts.proxy,
+                                        max_forward_images=(
+                                            MAX_FORWARD_IMAGES_PER_TURN if supports_image else 0
+                                        ),
+                                        allowed_original_image_dir=(
+                                            get_default_astrbot_temp_dir()
+                                            if supports_image
+                                            else None
+                                        ),
+                                    )
+
+                                    try:
+                                        await asyncio.to_thread(
+                                            validate_clean_workspace, setup.workspace_dir
+                                        )
+                                    except AgyProviderError:
+                                        collector.release_handle()
+                                        await self._dispose_handle(
+                                            warm_key if pooled else None, active_handle, force=True
+                                        )
+                                        active_handle = None
+                                        raise
+
+                                    if abort_signal is not None and abort_signal.is_set():
+                                        raise RequestAbortedError("agy 请求已中止")
+
+                                    active_handle.last_used_at = self._clock()
+                                    deadline = self._clock() + opts.timeout
+                                    collector.empty_retry_used = 0
+                                    current_prompt = rendered_prompt
+
+                                    while True:
+                                        async for chunk in stream_single_prompt(
+                                            active_handle=active_handle,
+                                            prompt_text=current_prompt,
+                                            deadline=deadline,
+                                            abort_signal=abort_signal,
+                                            runtime_cfg=runtime_cfg,
+                                            effort_retried=collector.effort_retried,
+                                            from_global_default=resolved.from_global_default,
+                                            state=attempt_state,
+                                            clock=self._clock,
+                                            is_closing=lambda: self._closing,
+                                            shutdown_event=self._shutdown_event,
+                                            circuit_breaker=self.circuit_breaker,
+                                            drain_stderr_briefly=self._drain_stderr_briefly,
+                                            on_progress_text=on_progress_text,
+                                            turn_started_at=collector.turn_started_at,
+                                            capture_thinking=collector.capture_thinking,
+                                            capture_tools=collector.capture_tools,
+                                            on_prompt_written=(
+                                                collector.mark_prompt_written
+                                                if collector.empty_retry_used == 0
+                                                else None
+                                            ),
+                                        ):
+                                            yield chunk
+
+                                        if attempt_state.retry_without_effort:
+                                            break
+
+                                        final_response = evaluate_turn_result(
+                                            active_handle=active_handle,
+                                            attempt_state=attempt_state,
+                                            incoming_fps=payload.incoming_fps,
+                                            runtime_cfg=runtime_cfg,
+                                            is_stateless=is_stateless,
+                                            effort_retried=collector.effort_retried,
+                                            from_global_default=resolved.from_global_default,
+                                            request_max_retries=request_max_retries,
+                                            empty_retry_used=collector.empty_retry_used,
+                                            clock=self._clock,
+                                            circuit_breaker=self.circuit_breaker,
+                                            on_usage=collector.add_usage,
+                                        )
+                                        if final_response is not None:
+                                            collector.mark_success(
+                                                final_response,
+                                                usage_already_recorded=True,
+                                            )
+                                            if pooled:
+                                                self._ensure_reaper_started(runtime_cfg)
+                                            collector.emit_once()
+                                            yield final_response
+                                            return
+                                        if attempt_state.retry_without_effort:
+                                            break
+
+                                        collector.empty_retry_used += 1
+                                        current_prompt = EMPTY_REPLY_FOLLOWUP_PROMPT
+
+                                    if attempt_state.retry_without_effort:
+                                        collector.effort_retried = True
+                                        attempt_state.prior_usage = None
+                                        base_model, _ = strip_model_effort_suffix(effective_model)
+                                        self._models_without_effort.add(
+                                            base_model or DEFAULT_MODEL_EFFORT_SENTINEL
+                                        )
+                                        collector.release_handle()
+                                        await self._dispose_handle(
+                                            warm_key if pooled else None, active_handle, force=True
+                                        )
+                                        active_handle = None
+                                        continue
+                                    break
+
+                            except (asyncio.CancelledError, GeneratorExit) as exc:
+                                collector.mark_cancelled(exc)
+                                raise
+                            except Exception as exc:
+                                err_msg = collector.mark_exception(
+                                    exc, timeout_seconds=opts.timeout
                                 )
-                finally:
-                    self._active_requests = max(0, self._active_requests - 1)
-        finally:
-            if ephemeral_settings_path is not None:
-                with contextlib.suppress(BaseException):
-                    ephemeral_settings_path.unlink(missing_ok=True)
-            if ephemeral_media_dir is not None:
-                with contextlib.suppress(BaseException):
-                    await self._run_shielded(
-                        asyncio.to_thread(shutil.rmtree, ephemeral_media_dir, True)
-                    )
-                if ephemeral_media_dir.exists():
+                                if attempt_state.emitted_any_chunk:
+                                    collector.release_handle()
+                                    await self._dispose_handle(
+                                        warm_key if pooled else None, active_handle, force=True
+                                    )
+                                    active_handle = None
+                                    collector.turn_completed = True
+                                    collector.emit_once()
+                                    yield LLMResponse(
+                                        role="err",
+                                        completion_text=err_msg,
+                                        is_chunk=False,
+                                    )
+                                    return
+                                if isinstance(exc, AgyProviderError):
+                                    raise
+                                raise AgyProviderError(err_msg) from exc
+                            finally:
+                                if active_handle is not None:
+                                    collector.snapshot_handle()
+                                    await self._run_shielded(
+                                        self._cleanup_turn_handle(
+                                            warm_key,
+                                            active_handle,
+                                            is_stateless=is_stateless,
+                                            pooled=pooled,
+                                            turn_completed=collector.turn_completed,
+                                            reused=reused,
+                                        )
+                                    )
+                    finally:
+                        self._active_requests = max(0, self._active_requests - 1)
+            finally:
+                if ephemeral_settings_path is not None:
                     with contextlib.suppress(BaseException):
-                        shutil.rmtree(ephemeral_media_dir, ignore_errors=True)
-            self._in_flight_turns = max(0, self._in_flight_turns - 1)
-            if self._in_flight_turns == 0:
-                self._in_flight_drained.set()
+                        ephemeral_settings_path.unlink(missing_ok=True)
+                if ephemeral_media_dir is not None:
+                    with contextlib.suppress(BaseException):
+                        await self._run_shielded(
+                            asyncio.to_thread(shutil.rmtree, ephemeral_media_dir, True)
+                        )
+                    if ephemeral_media_dir.exists():
+                        with contextlib.suppress(BaseException):
+                            shutil.rmtree(ephemeral_media_dir, ignore_errors=True)
+                self._in_flight_turns = max(0, self._in_flight_turns - 1)
+                if self._in_flight_turns == 0:
+                    self._in_flight_drained.set()
+        except (asyncio.CancelledError, GeneratorExit) as exc:
+            collector.mark_cancelled(exc)
+            raise
+        except Exception as exc:
+            collector.mark_exception(exc)
+            raise
+        finally:
+            collector.emit_once()
 
     async def run_turn(
         self,
@@ -1081,6 +1156,7 @@ class AgyProcessPool:
         abort_signal: asyncio.Event | None = None,
         persist: bool = True,
         on_progress_text: Callable[[str], Awaitable[bool]] | None = None,
+        is_stream: bool = False,
     ) -> LLMResponse:
         """Execute one non-streaming turn and return the final assistant LLMResponse."""
         final_resp: LLMResponse | None = None
@@ -1100,6 +1176,7 @@ class AgyProcessPool:
                 abort_signal=abort_signal,
                 persist=persist,
                 on_progress_text=on_progress_text,
+                is_stream=is_stream,
             )
         ) as stream:
             async for item in stream:

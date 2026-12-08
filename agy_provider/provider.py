@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -26,7 +27,7 @@ from .config import (
     prepare_provider_config,
     resolve_effective_provider_options,
 )
-from .runner import AgyProcessPool, ProcessFactoryFn
+from .runner import AgyProcessPool, CallLogRecorder, ProcessFactoryFn
 from .security import McpDiscoveryRoots
 
 RUNTIME_CONFIG_STORE = RuntimeConfigStore()
@@ -135,6 +136,7 @@ class AgyCliProvider(Provider):
         mcp_discovery_roots: McpDiscoveryRoots | None = None,
         temp_dir: Path | None = None,
         graceful_close_timeout: float = 2.0,
+        call_log_recorder: CallLogRecorder | None = None,
     ) -> None:
         safe_config = prepare_provider_config(provider_config)
         super().__init__(safe_config, provider_settings)
@@ -151,6 +153,7 @@ class AgyCliProvider(Provider):
             mcp_discovery_roots=mcp_discovery_roots,
             temp_dir=temp_dir,
             graceful_close_timeout=graceful_close_timeout,
+            call_log_recorder=call_log_recorder,
         )
 
     @property
@@ -319,6 +322,7 @@ class AgyCliProvider(Provider):
             abort_signal=abort_signal,
             persist=persist,
             on_progress_text=self._build_progress_sender(session_id, persist),
+            is_stream=False,
         )
 
     async def text_chat_stream(
@@ -343,23 +347,27 @@ class AgyCliProvider(Provider):
         provider_id = str(self.provider_config.get("id") or "agy_cli")
         effective_model = (model or "").strip() or self.get_model()
 
-        async for chunk in self._pool.stream_turn(
-            provider_id=provider_id,
-            provider_config=self.provider_config,
-            prompt=prompt,
-            session_id=session_id,
-            conversation_id=conversation_id,
-            image_urls=image_urls,
-            contexts=contexts,
-            system_prompt=system_prompt,
-            model=effective_model,
-            extra_user_content_parts=extra_user_content_parts,
-            request_max_retries=request_max_retries,
-            abort_signal=abort_signal,
-            persist=persist,
-            on_progress_text=None,
-        ):
-            yield chunk
+        async with contextlib.aclosing(
+            self._pool.stream_turn(
+                provider_id=provider_id,
+                provider_config=self.provider_config,
+                prompt=prompt,
+                session_id=session_id,
+                conversation_id=conversation_id,
+                image_urls=image_urls,
+                contexts=contexts,
+                system_prompt=system_prompt,
+                model=effective_model,
+                extra_user_content_parts=extra_user_content_parts,
+                request_max_retries=request_max_retries,
+                abort_signal=abort_signal,
+                persist=persist,
+                on_progress_text=None,
+                is_stream=True,
+            )
+        ) as stream:
+            async for chunk in stream:
+                yield chunk
 
     async def test(self, timeout: float = 45.0) -> None:
         """Verify live connectivity; explicitly raise AgyProviderError on error or empty reply."""

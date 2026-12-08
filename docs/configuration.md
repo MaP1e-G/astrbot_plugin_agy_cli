@@ -8,7 +8,7 @@
 
 ---
 
-## 1. 插件级全局配置（全部 18 项）
+## 1. 插件级全局配置（全部 27 项）
 
 ### 运行环境与模型参数
 
@@ -52,6 +52,26 @@
 | `media_cache_max_files` | `int` | `400` | 媒体缓存目录最多保留的图片文件数量（最小 `1`），超出后按 `mtime` 淘汰旧文件。 |
 | `media_cache_max_bytes_mb` | `int` | `300` | 媒体缓存目录最大磁盘占用上限（MiB，最小 `1`），超出后按 `mtime` 淘汰旧文件。 |
 | `send_pre_tool_progress` | `bool` | `true` | **工具前即时先发过渡句**。仅在**关闭 AstrBot 流式输出**且**未开启 AstrBot 回复内容审核（`content_safety.also_use_in_response`）**时生效；单轮最多先发 2 次，自动按宿主 `reply_with_quote` 决定是否引用原消息，并从最终答复中自动去重。 |
+
+### 本地调用日志与观测页（Call Logs Viewer）
+
+| 配置项 | 类型 | 默认值 | 校验范围 / 回退 | 说明 |
+|---|---|---|---|---|
+| `call_log_enabled` | `bool` | `false` | boolean | **总开关**：开启后异步落盘记录每次 `agy` CLI 调用详情（`<plugin_data_dir>/logs/call_logs.db`，SQLite WAL）并启动本机只读 Web 观测服务；关闭时**不创建/写入数据库，不监听任何端口**，热路径零额外采集开销。 |
+| `call_log_port` | `int` | `18765` | `1024..65535`（非法回退 `18765`） | 本机 Web 观测页监听端口。绑定地址硬编码为 `127.0.0.1`，绝不监听 `0.0.0.0`。 |
+| `call_log_record_prompt` | `bool` | `true` | boolean | 子开关（仅总开关开启时生效）：记录实际发送给 `agy stdin` 的完整 Prompt 原文（不打码）及单行摘要预览。关闭时不落盘 Prompt 原文（`stdin_prompt=None`、预览为空），仅保留字数统计。 |
+| `call_log_record_response` | `bool` | `true` | boolean | 子开关（仅总开关开启时生效）：记录模型最终回复正文、工具前过渡句及摘要预览。关闭时不落盘回复文本，仅保留字数统计。 |
+| `call_log_record_tools` | `bool` | `true` | boolean | 子开关（仅总开关开启时生效）：记录内部工具/MCP 调用轨迹（工具名、MCP server、状态、参数/报错摘要、耗时）与本轮 `stderr` 日志行。关闭时不落盘轨迹详情与 `stderr`，但仍保留轻量计数（工具调用次数与错误数）。 |
+| `call_log_record_thinking` | `bool` | `true` | boolean | 子开关（仅总开关开启时生效）：记录模型输出流中的 `thinking` / `reasoning` 文本。关闭时不落盘思考内容。 |
+| `call_log_record_raw_contexts` | `bool` | `false` | boolean | 子开关（仅总开关开启时生效）：额外记录 AstrBot 传入的规范化 `system_prompt` 与完整 `messages` 快照（图片仅存摘要与截断 URL，不存 base64 大对象）。默认关闭以节省磁盘空间。 |
+| `call_log_max_records` | `int` | `2000` | `>= 50`（非法回退 `2000`） | SQLite 日志库最多保留的记录条数，超出后按最新优先自动清理最旧记录。 |
+| `call_log_retention_days` | `int` | `14` | `>= 0`（非法回退 `14`；`0` 表示不按天数过期） | 日志最大保留天数，超出后自动清理过期记录；设为 `0` 时仅按 `call_log_max_records` 条数上限清理。 |
+
+> **运行行为、隐私与安全说明**：
+> - **总开关与子开关联动**：`call_log_enabled` 为 `false` 时，所有子开关均不触发数据采集或落盘；开启总开关后，可通过各子开关精细控制是否保存 Prompt/回复/工具/思考/原始上下文等敏感或大体积字段。
+> - **仅限本机只读访问（`127.0.0.1`）**：观测页与接口硬编码绑定 `127.0.0.1`，仅允许 `GET`/`HEAD` 只读请求，校验 `Host` 请求头防 DNS Rebinding，并禁用通配 CORS；由于开启后可能原样保存用户 Prompt 与模型回复（不打码），请勿将其通过反向代理直接暴露至公网或不可信局域网。
+> - **端口冲突与故障隔离**：若指定端口被占用，插件仅记录警告并在 `/agy status` 中提示 `web failed`，不会阻断插件启动或正常对话；热重载或关闭插件时会自动释放端口与 SQLite 文件句柄。
+> - **配置签名隔离与插件重载行为**：`call_log_*` 字段**不**计入 `compute_config_sig()`（因此运行期内存配置更新不会使暖会话的配置指纹失效）；但请注意，在 AstrBot WebUI 中保存插件配置会触发宿主执行完整插件重载（`Main.terminate()` → `Main.initialize()`），该过程会重建托管的 Provider 实例及其暖进程池。
 
 ---
 

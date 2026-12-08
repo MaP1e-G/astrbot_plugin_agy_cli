@@ -10,7 +10,7 @@ from typing import Any
 import astrbot.core.message.components as Comp
 from astrbot.api import logger
 from astrbot.core.message.message_event_result import MessageChain
-from astrbot.core.provider.entities import LLMResponse
+from astrbot.core.provider.entities import LLMResponse, TokenUsage
 
 from .cli_exec import CircuitBreaker
 from .config import AgyProviderError, PluginRuntimeConfig
@@ -35,6 +35,7 @@ EMPTY_REPLY_FOLLOWUP_PROMPT = (
 _PROGRESS_SEND_MAX_TIMEOUT_SECONDS = 5.0
 _PROGRESS_SEND_MAX_RESERVE_SECONDS = 5.0
 _PROGRESS_SEND_MIN_REMAINING_SECONDS = 0.05
+_MAX_TOOL_EVENTS_PER_TURN = 200
 
 
 class RequestAbortedError(RuntimeError):
@@ -52,7 +53,59 @@ class PromptAttemptState:
     post_progress_chunks: list[str] = field(default_factory=list)
     turn_tool_errors: list[str] = field(default_factory=list)
     turn_result: ParsedStreamEvent | None = None
+    prior_usage: TokenUsage | None = None
     retry_without_effort: bool = False
+    first_text_at: float | None = None
+    thinking_chunks: list[str] = field(default_factory=list)
+    tool_events: list[dict[str, Any]] = field(default_factory=list)
+    tool_call_count: int = 0
+    tool_error_count: int = 0
+    seen_tool_call_step_ids: set[str] = field(default_factory=set)
+    seen_tool_error_step_ids: set[str] = field(default_factory=set)
+
+
+def _record_tool_event(
+    state: PromptAttemptState,
+    ev: ParsedStreamEvent,
+    *,
+    clock: Callable[[], float],
+    turn_started_at: float | None,
+) -> None:
+    elapsed_ms = (
+        max(0, int(round((clock() - turn_started_at) * 1000)))
+        if turn_started_at is not None
+        else None
+    )
+    detail = ev.tool_detail or ev.tool_error
+    kind_str = ev.kind.value
+    if ev.step_id:
+        for existing in reversed(state.tool_events):
+            if existing.get("step_id") == ev.step_id and existing.get("kind") == kind_str:
+                if existing.get("state") == ev.tool_state:
+                    if ev.tool_name and not existing.get("tool_name"):
+                        existing["tool_name"] = ev.tool_name
+                    if ev.mcp_server and not existing.get("mcp_server"):
+                        existing["mcp_server"] = ev.mcp_server
+                    if detail and len(detail) >= len(str(existing.get("detail") or "")):
+                        existing["detail"] = detail
+                    if elapsed_ms is not None:
+                        existing["elapsed_ms"] = elapsed_ms
+                    return
+                break
+
+    if len(state.tool_events) >= _MAX_TOOL_EVENTS_PER_TURN:
+        return
+    state.tool_events.append(
+        {
+            "step_id": ev.step_id,
+            "kind": kind_str,
+            "tool_name": ev.tool_name,
+            "mcp_server": ev.mcp_server,
+            "state": ev.tool_state,
+            "detail": detail,
+            "elapsed_ms": elapsed_ms,
+        }
+    )
 
 
 async def await_io(
@@ -160,6 +213,10 @@ async def stream_single_prompt(
     circuit_breaker: CircuitBreaker,
     drain_stderr_briefly: Callable[[Any], Awaitable[None]],
     on_progress_text: Callable[[str], Awaitable[bool]] | None = None,
+    turn_started_at: float | None = None,
+    capture_thinking: bool = False,
+    capture_tools: bool = False,
+    on_prompt_written: Callable[[str], None] | None = None,
 ) -> AsyncGenerator[LLMResponse, None]:
     """Write one NDJSON user turn and yield streaming chunks until RESULT or retryable exit."""
     state.stderr_start_seq = active_handle.stderr_seq
@@ -187,6 +244,8 @@ async def stream_single_prompt(
 
     try:
         active_handle.proc.stdin.write(encode_user_message(prompt_text))
+        if on_prompt_written is not None:
+            on_prompt_written(prompt_text)
         await await_io(
             active_handle.proc.stdin.drain(),
             deadline=deadline,
@@ -219,6 +278,8 @@ async def stream_single_prompt(
 
     current_full_step_id: str | None = None
     current_full_step_text = ""
+    last_thinking_step_id: str | None = None
+    last_thinking_text = ""
     pending_step_segments: list[str] = []
     current_step_buf: list[str] = []
 
@@ -310,22 +371,60 @@ async def stream_single_prompt(
         parsed = parse_ndjson_line(raw_line)
         if parsed is None:
             continue
-        ev = parse_stream_event(parsed)
+        ev = parse_stream_event(parsed, include_tool_detail=capture_tools)
 
         if ev.kind == StreamEventKind.INIT:
             if ev.conversation_id:
                 active_handle.agy_conversation_id = ev.conversation_id
         elif ev.kind in (StreamEventKind.TOOL_CALL, StreamEventKind.TOOL_ERROR):
+            if ev.kind == StreamEventKind.TOOL_CALL:
+                if not ev.step_id or ev.step_id not in state.seen_tool_call_step_ids:
+                    if ev.step_id:
+                        state.seen_tool_call_step_ids.add(ev.step_id)
+                    state.tool_call_count += 1
+            else:
+                if not ev.step_id or ev.step_id not in state.seen_tool_error_step_ids:
+                    if ev.step_id:
+                        state.seen_tool_error_step_ids.add(ev.step_id)
+                    state.tool_error_count += 1
+            if capture_tools:
+                _record_tool_event(state, ev, clock=clock, turn_started_at=turn_started_at)
             current_full_step_id = None
             current_full_step_text = ""
             await _flush_pre_tool_progress()
             if ev.kind == StreamEventKind.TOOL_ERROR and ev.tool_error:
                 state.turn_tool_errors.append(ev.tool_error)
-        elif ev.kind in (StreamEventKind.THINKING, StreamEventKind.OTHER):
+        elif ev.kind == StreamEventKind.THINKING:
+            current_full_step_id = None
+            current_full_step_text = ""
+            _seal_current_step()
+            if capture_thinking and ev.thinking_text:
+                if (
+                    ev.step_id
+                    and last_thinking_step_id is not None
+                    and ev.step_id != last_thinking_step_id
+                ):
+                    last_thinking_text = ""
+                if ev.step_id:
+                    last_thinking_step_id = ev.step_id
+                if ev.thinking_is_delta:
+                    last_thinking_text += ev.thinking_text
+                    state.thinking_chunks.append(ev.thinking_text)
+                else:
+                    if last_thinking_text and ev.thinking_text.startswith(last_thinking_text):
+                        think_delta = ev.thinking_text[len(last_thinking_text) :]
+                    else:
+                        think_delta = ev.thinking_text
+                    last_thinking_text = ev.thinking_text
+                    if think_delta:
+                        state.thinking_chunks.append(think_delta)
+        elif ev.kind == StreamEventKind.OTHER:
             current_full_step_id = None
             current_full_step_text = ""
             _seal_current_step()
         elif ev.kind == StreamEventKind.TEXT_DELTA and ev.text_delta:
+            if state.first_text_at is None:
+                state.first_text_at = clock()
             current_full_step_id = None
             current_full_step_text = ""
             state.streamed_chunks.append(ev.text_delta)
@@ -358,6 +457,8 @@ async def stream_single_prompt(
                 delta = ""
 
             if delta:
+                if state.first_text_at is None:
+                    state.first_text_at = clock()
                 current_full_step_text = ev.text_full
                 state.streamed_chunks.append(delta)
                 if on_progress_text is not None:
@@ -375,6 +476,18 @@ async def stream_single_prompt(
             return
 
 
+def _merge_token_usage(base: TokenUsage | None, delta: TokenUsage) -> TokenUsage:
+    if base is None:
+        return delta
+    return TokenUsage(
+        input_other=int(getattr(base, "input_other", 0) or 0)
+        + int(getattr(delta, "input_other", 0) or 0),
+        input_cached=int(getattr(base, "input_cached", 0) or 0)
+        + int(getattr(delta, "input_cached", 0) or 0),
+        output=int(getattr(base, "output", 0) or 0) + int(getattr(delta, "output", 0) or 0),
+    )
+
+
 def finalize_turn_success(
     *,
     active_handle: Any,
@@ -382,15 +495,20 @@ def finalize_turn_success(
     final_text: str,
     incoming_fps: tuple[str, ...],
     clock: Callable[[], float],
+    prior_usage: TokenUsage | None = None,
+    on_usage: Callable[[TokenUsage], None] | None = None,
 ) -> LLMResponse:
     """Commit turn usage/fingerprints onto active_handle and return terminal LLMResponse."""
-    usage = active_handle.usage_tracker.record(turn_result.usage)
-    if usage.input_cached > 0:
+    attempt_usage = active_handle.usage_tracker.record(turn_result.usage)
+    if on_usage is not None:
+        on_usage(attempt_usage)
+    response_usage = _merge_token_usage(prior_usage, attempt_usage)
+    if response_usage.input_cached > 0:
         logger.debug(
             "[agy] turn cached_tokens=%d input_other=%d output=%d",
-            usage.input_cached,
-            usage.input_other,
-            usage.output,
+            response_usage.input_cached,
+            response_usage.input_other,
+            response_usage.output,
         )
     active_handle.num_turns = (
         turn_result.num_turns if turn_result.num_turns is not None else active_handle.num_turns + 1
@@ -402,7 +520,7 @@ def finalize_turn_success(
         result_chain=MessageChain([Comp.Plain(final_text)]),
         is_chunk=False,
         id=active_handle.agy_conversation_id or None,
-        usage=usage,
+        usage=response_usage,
     )
 
 
@@ -419,6 +537,7 @@ def evaluate_turn_result(
     empty_retry_used: int,
     clock: Callable[[], float],
     circuit_breaker: CircuitBreaker,
+    on_usage: Callable[[TokenUsage], None] | None = None,
 ) -> LLMResponse | None:
     """Process a terminal RESULT event: return final LLMResponse, None to retry, or raise."""
     turn_result = attempt_state.turn_result
@@ -426,7 +545,16 @@ def evaluate_turn_result(
     if turn_result.conversation_id:
         active_handle.agy_conversation_id = turn_result.conversation_id
 
+    def _record_attempt_usage() -> TokenUsage | None:
+        if turn_result.usage:
+            attempt_usage = active_handle.usage_tracker.record(turn_result.usage)
+            if on_usage is not None:
+                on_usage(attempt_usage)
+            return attempt_usage
+        return None
+
     if turn_result.status != "SUCCESS":
+        _record_attempt_usage()
         stderr_delta = active_handle.stderr_delta_since(attempt_state.stderr_start_seq)
         err_text = turn_result.error or turn_result.status or "agy error"
         attempt_state.retry_without_effort = handle_cli_failure(
@@ -460,12 +588,15 @@ def evaluate_turn_result(
             final_text=final_text,
             incoming_fps=incoming_fps,
             clock=clock,
+            prior_usage=attempt_state.prior_usage,
+            on_usage=on_usage,
         )
 
     # Empty SUCCESS response: check Ask denial BEFORE empty retry
     stderr_delta = active_handle.stderr_delta_since(attempt_state.stderr_start_seq)
     ask_detail = detect_headless_ask_denial(attempt_state.turn_tool_errors, stderr_delta)
     if ask_detail is not None:
+        _record_attempt_usage()
         raise AgyProviderError(f"agy 工具权限在 headless 模式下被拒绝: {ask_detail}")
 
     can_retry_empty = (
@@ -477,6 +608,9 @@ def evaluate_turn_result(
         and empty_retry_used == 0
     )
     if can_retry_empty:
+        recorded = _record_attempt_usage()
+        if recorded is not None:
+            attempt_state.prior_usage = _merge_token_usage(attempt_state.prior_usage, recorded)
         return None
 
     if attempt_state.sent_progress_segments:
@@ -486,6 +620,9 @@ def evaluate_turn_result(
             final_text="（已完成工具查询，但未生成进一步回复）",
             incoming_fps=incoming_fps,
             clock=clock,
+            prior_usage=attempt_state.prior_usage,
+            on_usage=on_usage,
         )
 
+    _record_attempt_usage()
     raise AgyProviderError("agy 未返回有效文本内容")

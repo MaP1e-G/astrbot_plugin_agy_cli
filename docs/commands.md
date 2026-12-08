@@ -12,7 +12,7 @@
 
 | 命令 | 权限 | 说明 |
 |---|---|---|
-| `/agy status` | 管理员 | 查看所有受管 `agy_cli_chat_completion` 实例的模型、有效模态、暖进程池详情、熔断器状态与 MCP 白名单。 |
+| `/agy status` | 管理员 | 查看所有受管 `agy_cli_chat_completion` 实例的模型、有效模态、暖进程池详情、熔断器状态、MCP 白名单与本地调用日志观测页状态。 |
 | `/agy reset`（等价于 `/agy reset all`） | 管理员 | 关闭所有受管实例的常驻暖进程并清空熔断器状态（下轮对话自动冷启动重建上下文）。 |
 | `/agy reset cb` | 管理员 | 仅清空熔断器冷却状态，**保留**现有常驻暖进程不断开。 |
 
@@ -25,6 +25,7 @@
 ```text
 Agy CLI Provider 状态 (受管实例: 1)
 enabled_mcp_servers: google_lens, memewiki
+call_log: http://127.0.0.1:18765/ (enabled)
 - [agy_cli/gemini-4-hydrogen-high] model=gemini-4-hydrogen-high modalities=['text', 'image'] warm=2 cb=CLOSED
   • USER_SESSION_EXAMPLE_0001 pid=18420 cid=9a7b3c12 turns=6 idle=42s
   • GROUP_SESSION_EXAMPLE_0002 pid=19104 cid=4f0e88d1 turns=3 idle=115s
@@ -34,6 +35,7 @@ enabled_mcp_servers: google_lens, memewiki
 
 - **受管实例**：当前已在 AstrBot 中启用并由本插件托管的 `agy_cli_chat_completion` Provider 数量。
 - **`enabled_mcp_servers`**：当前放行的 MCP 服务器白名单（空时显示 `(none)`）。
+- **`call_log`**：本地调用日志与只读 Web 观测页状态。默认关闭时显示 `call_log: disabled`；开启且监听成功时显示 `call_log: http://127.0.0.1:<port>/ (enabled)`；若端口冲突或存储初始化失败则显示 `call_log: enabled (web failed: <原因>)` 或 `call_log: enabled (store failed: <原因>)`（不影响正常对话）。
 - **`modalities`**：裁剪后的运行期有效模态列表（仅 `text` 或 `text` + `image`）。
 - **`warm`**：该实例下当前活跃的暖进程数量；下方逐行列出各会话尾号（`session_tail`）、子进程 `pid`、`agy` 会话 ID 前缀（`cid`）、已累计轮次（`turns`）及空闲秒数（`idle`）。
 - **`cb`**：熔断器状态，正常为 `CLOSED`；冷却中显示 `OPEN (<剩余秒数>s, <触发原因>)`。
