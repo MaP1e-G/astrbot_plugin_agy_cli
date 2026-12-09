@@ -26,7 +26,9 @@ if __package__:
         RUNTIME_CONFIG_STORE,
         AgyCliProvider,
         bind_active_llm_event,
+        bind_canonical_session,
         clear_active_llm_event,
+        clear_canonical_session,
     )
 else:
     from agy_provider import bridge_context
@@ -38,7 +40,9 @@ else:
         RUNTIME_CONFIG_STORE,
         AgyCliProvider,
         bind_active_llm_event,
+        bind_canonical_session,
         clear_active_llm_event,
+        clear_canonical_session,
     )
 
 
@@ -232,6 +236,7 @@ class Main(Star):
             except Exception as exc:
                 logger.warning("Failed to stop CallLogService during unload: %s", exc)
             clear_active_llm_event()
+            clear_canonical_session()
             bridge_context.clear_context()
             await self._stop_bridge()
             _unregister_provider_adapter()
@@ -239,6 +244,11 @@ class Main(Star):
     @filter.on_llm_request()
     async def on_agy_llm_request(self, event: AstrMessageEvent, req: Any) -> None:
         """Bind active chat event so AgyCliProvider can push pre-tool progress messages."""
+        umo = getattr(event, "unified_msg_origin", None)
+        bind_canonical_session(
+            (getattr(req, "session_id", None), umo, getattr(event, "session_id", None)),
+            umo,
+        )
         runtime = RUNTIME_CONFIG_STORE.get()
         if runtime.bridge_enabled:
             bridge_context.capture_request(
@@ -302,12 +312,14 @@ class Main(Star):
         async def on_agy_agent_done(
             self, event: AstrMessageEvent, run_context: Any, resp: Any
         ) -> None:
+            clear_canonical_session()
             bridge_context.clear_context()
 
     @filter.on_llm_response()
     async def on_agy_llm_response(self, event: AstrMessageEvent, resp: Any) -> None:
         """Clean up any unconsumed task-local event binding after the LLM call completes."""
         del event, resp
+        clear_canonical_session()
         bridge_context.clear_context()
         clear_active_llm_event()
 

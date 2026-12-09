@@ -46,9 +46,60 @@ class _ActiveLlmEventBinding:
     consumed: bool = False
 
 
+@dataclass(slots=True)
+class _ActiveSessionCanonicalizer:
+    """Task-scoped one-shot mapping from alternate event session keys to unified_msg_origin."""
+
+    canonical_session_id: str
+    session_keys: frozenset[str]
+    consumed: bool = False
+
+
 _ACTIVE_LLM_EVENT_VAR: contextvars.ContextVar[_ActiveLlmEventBinding | None] = (
     contextvars.ContextVar("agy_cli_active_llm_event", default=None)
 )
+
+_ACTIVE_SESSION_CANONICAL_VAR: contextvars.ContextVar[_ActiveSessionCanonicalizer | None] = (
+    contextvars.ContextVar("agy_cli_canonical_session", default=None)
+)
+
+
+def bind_canonical_session(
+    keys: Iterable[str | None],
+    canonical_session_id: str | None,
+) -> None:
+    """Bind the current task's canonical session ID (typically event.unified_msg_origin)."""
+    canonical = canonical_session_id.strip() if isinstance(canonical_session_id, str) else ""
+    if not canonical:
+        _ACTIVE_SESSION_CANONICAL_VAR.set(None)
+        return
+    session_keys = frozenset(
+        raw.strip() for raw in (*keys, canonical) if isinstance(raw, str) and raw.strip()
+    )
+    _ACTIVE_SESSION_CANONICAL_VAR.set(
+        _ActiveSessionCanonicalizer(
+            canonical_session_id=canonical,
+            session_keys=session_keys,
+        )
+    )
+
+
+def resolve_canonical_session_id(session_id: str | None) -> str | None:
+    """Normalize a bare host session_id (e.g. proactive reply) to event.unified_msg_origin."""
+    cleaned = session_id.strip() if isinstance(session_id, str) else ""
+    if not cleaned:
+        return session_id
+    binding = _ACTIVE_SESSION_CANONICAL_VAR.get()
+    if binding is None or binding.consumed or cleaned not in binding.session_keys:
+        return session_id
+    binding.consumed = True
+    _ACTIVE_SESSION_CANONICAL_VAR.set(None)
+    return binding.canonical_session_id
+
+
+def clear_canonical_session() -> None:
+    """Clear the task-local canonical session binding."""
+    _ACTIVE_SESSION_CANONICAL_VAR.set(None)
 
 
 def bind_active_llm_event(
@@ -298,6 +349,12 @@ class AgyCliProvider(Provider):
 
         return _send_progress
 
+    @staticmethod
+    def _canonicalize_session_id(session_id: str | None, persist: bool) -> str | None:
+        if not persist or not session_id:
+            return session_id
+        return resolve_canonical_session_id(session_id)
+
     def _turn_bridge(self, session_id: str | None, persist: bool) -> BridgeContext | None:
         runtime = self._config_store.get()
         if not persist or not session_id or not runtime.bridge_enabled:
@@ -328,6 +385,7 @@ class AgyCliProvider(Provider):
         """Execute a non-streaming turn via AgyProcessPool."""
         del audio_urls, func_tool, tool_calls_result, tool_choice
         conversation_id, abort_signal, persist = self._extract_turn_kwargs(kwargs)
+        effective_session_id = self._canonicalize_session_id(session_id, persist)
         provider_id = str(self.provider_config.get("id") or "agy_cli")
         effective_model = (model or "").strip() or self.get_model()
 
@@ -335,7 +393,7 @@ class AgyCliProvider(Provider):
             provider_id=provider_id,
             provider_config=self.provider_config,
             prompt=prompt,
-            session_id=session_id,
+            session_id=effective_session_id,
             conversation_id=conversation_id,
             image_urls=image_urls,
             contexts=contexts,
@@ -345,8 +403,8 @@ class AgyCliProvider(Provider):
             request_max_retries=request_max_retries,
             abort_signal=abort_signal,
             persist=persist,
-            on_progress_text=self._build_progress_sender(session_id, persist),
-            bridge_context=self._turn_bridge(session_id, persist),
+            on_progress_text=self._build_progress_sender(effective_session_id, persist),
+            bridge_context=self._turn_bridge(effective_session_id, persist),
             is_stream=False,
         )
 
@@ -369,6 +427,7 @@ class AgyCliProvider(Provider):
         """Execute a streaming turn via AgyProcessPool."""
         del audio_urls, func_tool, tool_calls_result, tool_choice
         conversation_id, abort_signal, persist = self._extract_turn_kwargs(kwargs)
+        effective_session_id = self._canonicalize_session_id(session_id, persist)
         provider_id = str(self.provider_config.get("id") or "agy_cli")
         effective_model = (model or "").strip() or self.get_model()
 
@@ -377,7 +436,7 @@ class AgyCliProvider(Provider):
                 provider_id=provider_id,
                 provider_config=self.provider_config,
                 prompt=prompt,
-                session_id=session_id,
+                session_id=effective_session_id,
                 conversation_id=conversation_id,
                 image_urls=image_urls,
                 contexts=contexts,
@@ -388,7 +447,7 @@ class AgyCliProvider(Provider):
                 abort_signal=abort_signal,
                 persist=persist,
                 on_progress_text=None,
-                bridge_context=self._turn_bridge(session_id, persist),
+                bridge_context=self._turn_bridge(effective_session_id, persist),
                 is_stream=True,
             )
         ) as stream:

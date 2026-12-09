@@ -298,6 +298,10 @@ class BridgeService:
                 else SUPPORTED_MCP_PROTOCOL_VERSIONS[0],
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "astrbot_bridge", "version": "2"},
+                "instructions": (
+                    "Bridge for allowlisted AstrBot host tools in the active chat turn. "
+                    "Call tools directly via call_mcp_tool using each tool's schema."
+                ),
             }
         elif method == "ping":
             result = {}

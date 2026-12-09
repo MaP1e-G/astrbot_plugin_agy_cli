@@ -54,7 +54,9 @@ async def test_auth_and_turn_lifetime():
                 response = await client.post("/bridge/mcp", headers=auth, json=request)
                 return await response.json()
 
-            assert (await rpc(req))["result"]["protocolVersion"] == "2025-11-25"
+            init_result = (await rpc(req))["result"]
+            assert init_result["protocolVersion"] == "2025-11-25"
+            assert isinstance(init_result.get("instructions"), str) and init_result["instructions"]
             assert svc.bind_turn(slot.slot_id, binding())
             call = {**req, "method": "tools/call", "params": {"name": "hello", "arguments": {}}}
             assert not (await rpc(call))["result"].get("isError")
