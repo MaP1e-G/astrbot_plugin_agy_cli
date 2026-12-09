@@ -12,18 +12,37 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ## [Unreleased]
 
+### Roadmap
+- Optimize subprocess overhead for high-frequency stateless image captioning (`provider_ltm_settings.image_caption_provider_id`), such as per-model concurrency limits, optional lightweight stateless reuse, or small-sticker throttling.
+- Convert QQ forwarded animated GIFs into 3×3 keyframe montages or short MP4 clips for multi-frame comprehension.
+
+---
+
+## [1.1.0] - 2026-12-10
+
 ### Added
 
-- Added an opt-in MCP bridge for stateful chats. Private chats use `enabled_bridge_tools`. Group chats require both `bridge_enabled` and `bridge_allow_group_chat` and use their own `enabled_group_bridge_tools` list with per-model overrides. Members of a group can reuse one warm process. The bridge blocks host `admin` tools for every group member. `/agy tools` and `/agy status` report the lists and settings. [Configuration](docs/en/configuration.md)
+- **General AstrBot Host Tools MCP Bridge (V2, opt-in)**:
+  - **Separate private/group switches and allowlists**: Added `bridge_enabled`, `enabled_bridge_tools`, `bridge_allow_group_chat` (with inline cross-speaker warm-reuse risk guidance in the config UI), `enabled_group_bridge_tools`, and `bridge_tool_timeout_seconds` (`5..300` s); supports per-model `custom_extra_body.enabled_bridge_tools` / `enabled_group_bridge_tools` overrides (`[]` clears), with global switches retaining veto power; stateless calls disable only the bridge while preserving native MCP routing.
+  - **Non-invasive content-addressed snapshot workspaces**: Stages `astrbot_bridge` and matching workspace plugin MCP configs under `<plugin_data_dir>/workspace_bridges/wb_<hash>/` without mutating the user's primary `.agents/` directory, guarded by weak-reference leases against concurrent pruning.
+  - **Loopback auth service & pure-stdlib `stdio` adapter**: Listens strictly on `127.0.0.1:0` with `Host` validation, one-shot `bootstrap_token` handshake for `process_token`, permanent one-way `tainted` latch, pre-terminal `close_turn()` revocation, and warm-process preservation across streaming `aclose()`; unwraps only known `_PermissionGuardedTool` wrappers, hard-blocks external `MCPTool`, `HandoffTool`, background tasks, `ViewResult`, and unknown proxies; supports text/JSON/`structuredContent`/`isError`, session image caching, multi-yield direct sends, response-safety interception, and outer-`finally` `event.result` restoration.
+  - **Same-group warm reuse & read-only group ceiling**: Group members share one warm process PID across normal turns; every `tools/call` evaluates the host's three-tier policy (resource key → legacy `tool_permissions` → `_default_permission`) to block host `admin` tools for all group members, then enforces real-speaker host permissions using the original `event`; compatible with AstrBot `4.24–4.30+`.
+  - **Admin commands**: Added `/agy tools` showing separate private/group catalogs, group toggle status, `[HIGH-RISK]` hints, and block reasons; extended `/agy status` with `bridge:`, `group_bridge:`, and per-model overrides. See [Configuration](docs/en/configuration.md) and [Permissions and trust](docs/en/architecture.md).
 - **Local Call Logs Viewer & Lightweight Admin Observability**:
   - **Master switch & fine-grained sub-toggles**: Added 9 `call_log_*` plugin configuration keys (`call_log_enabled` defaults to `false`, creating no database, binding no port, and adding zero hot-path overhead when disabled; sub-toggles independently control recording of `stdin` prompts, final responses/progress segments, tool/MCP traces & `stderr`, `thinking` text, and raw `contexts` snapshots). Changing any `call_log_*` setting never invalidates warm processes (`compute_config_sig()` excludes them).
   - **SQLite WAL persistence & automatic retention pruning**: Records every CLI turn (success, timeout, aborted, error, `cold_reason`, TTFT, and token usage) via a non-blocking bounded async queue into `<plugin_data_dir>/logs/call_logs.db`, automatically pruning old records by `call_log_max_records` (default `2000`) and `call_log_retention_days` (default `14`), and releasing DB handles and TCP ports cleanly on hot reload or unload.
   - **`127.0.0.1` read-only OpenRouter-style Web UI**: Zero-dependency single-page viewer (default `http://127.0.0.1:18765/`) hardcoded to loopback `127.0.0.1` with `GET`/`HEAD`-only APIs, anti-DNS-rebinding `Host` checks, and security headers; supports ZH/EN bilingual switching (browser auto-detection with `localStorage` persistence) and dark/light themes, and includes a summary strip, configurable auto-refresh (`3s`/`5s`/`10s`/pause), read-only runtime pool & circuit-breaker status, filtering/search, and a detail drawer.
-  - **`/agy status` URL output**: Displays the new `call_log:` status line (`disabled` or `http://127.0.0.1:<port>/ (enabled)`).
+  - **`/agy status` & startup URL output**: Displays the `call_log:` status line (`disabled` or `http://127.0.0.1:<port>/ (enabled)`) and logs the viewer URL on startup.
 
-### Roadmap
-- Optimize subprocess overhead for high-frequency stateless image captioning (`provider_ltm_settings.image_caption_provider_id`), such as per-model concurrency limits, optional lightweight stateless reuse, or small-sticker throttling.
-- Convert QQ forwarded animated GIFs into 3×3 keyframe montages or short MP4 clips for multi-frame comprehension.
+### Fixed
+
+- **Canonicalized proactive reply `session_id` to `event.unified_msg_origin`**: Prevents AstrBot's built-in proactive reply (which passes bare `event.session_id`) and `@`-mention replies (which pass `event.unified_msg_origin`) from splitting one group into two warm pool slots and causing repeated `prefix_mismatch` cold starts (leaving stateless calls untouched).
+- **Returned MCP `instructions` on `initialize`**: Eliminates speculative `read_file` errors for `astrbot_bridge/instructions.md` on cold start.
+- **Telemetry & logging compliance**: Preserved attempt-1 token usage across empty-reply retries and removed stdlib `logging` fallback in `call_log_service` to comply with AstrBot's plugin logger rule.
+
+### Verification
+
+- Offline automated suite: `267 passed` (`pytest`, excluding `live_agy`) + real AstrBot `4.30.3` host-compat suite: `15 passed` (`unittest`) + `ruff check` / `ruff format --check` / Python 3.12 `compileall` all green; end-to-end verified on live `agy` + AstrBot `4.30.3` + QQ group chat (`get_group_message_history`, `/agy tools`, and unified warm PID across `@` and proactive replies).
 
 ---
 

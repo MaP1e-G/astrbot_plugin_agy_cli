@@ -10,18 +10,37 @@
 
 ## [Unreleased]
 
-### 新增（Added）
+### 后续规划（Roadmap）
+- 优化高频无状态图说（`provider_ltm_settings.image_caption_provider_id`）的子进程启动开销（如单模型并发上限覆盖、可选轻量无状态复用池或小表情包节流）。
+- 为 QQ 合并转发中的动图增加 3×3 关键帧拼贴或短 MP4 封装，改善多帧动态画面理解。
 
-- 新增默认关闭的有状态 MCP Bridge。私聊使用 `enabled_bridge_tools`。群聊须同时开启 `bridge_enabled` 和 `bridge_allow_group_chat`，使用独立的 `enabled_group_bridge_tools`，支持按模型覆盖。同群换人复用暖进程，宿主 `admin` 工具对所有群成员均被屏蔽。`/agy tools` 与 `/agy status` 可核对两类名单及配置。[配置参考](docs/configuration.md)
+---
+
+## [1.1.0] - 2026-12-10
+
+### 新增功能
+
+- **AstrBot 宿主工具通用 MCP Bridge（V2，默认关闭）**：
+  - **独立私聊/群聊双开关与双白名单**：新增 `bridge_enabled`、`enabled_bridge_tools`、`bridge_allow_group_chat`（配置面板内联展示跨发言人暖复用风险提示）、`enabled_group_bridge_tools` 与 `bridge_tool_timeout_seconds`（`5..300` 秒）；支持按单模型 `custom_extra_body.enabled_bridge_tools` / `enabled_group_bridge_tools` 覆盖（显式 `[]` 清空），全局总开关拥有最高否决权；无状态调用仅关闭 Bridge 保留原生 MCP 路由。
+  - **零侵入内容寻址快照工作区**：通过 `<plugin_data_dir>/workspace_bridges/wb_<hash>/` 隔离托管 `astrbot_bridge` 配置及命中的工作区插件 MCP，绝不修改用户主工作区 `.agents/`，并通过弱引用租约防止并发回收误删。
+  - **本机回环鉴权与受控执行器**：内置仅监听 `127.0.0.1:0` 的回环 HTTP 服务与零依赖纯标准库 `stdio` 转发适配器（Windows 优先 `pythonw.exe`），支持一次性 `bootstrap_token` 握手换取 `process_token`、永久单向 `tainted` 状态机、终态交付前撤权及流式 `aclose()` 保暖；仅解包已知 `_PermissionGuardedTool`，硬屏蔽外部 `MCPTool`、`HandoffTool`、后台工具、`ViewResult` 与未知代理；完整支持文本/JSON/`structuredContent`/`isError`、会话图片落盘、连续多段 `yield`、回复审核拦截与 `event.result` 外层恢复。
+  - **同群跨发言人暖复用与群级策略上限**：同群成员正常交替复用同一暖进程 PID，每次调用先按宿主三级策略（资源键 → 旧 `tool_permissions` → `_default_permission`）执行只读群级上限检查（宿主 `admin` 工具对所有群成员一律拒调），再按当前真实发言人 `event` 校验权限；兼容 AstrBot `4.24–4.30+`。
+  - **运维指令扩展**：新增管理员指令 `/agy tools` 分段展示私聊/群聊白名单、群聊开关状态、高风险提醒与拦截原因；`/agy status` 同步展示 `bridge:` 与 `group_bridge:` 状态及单模型覆盖。详见 [配置参考](docs/configuration.md) 与 [权限与信任范围](docs/architecture.md)。
 - **本地调用日志与轻量运维观测页（Call Logs Viewer）**：
   - **总开关与精细子开关**：新增 9 项 `call_log_*` 插件配置（总开关 `call_log_enabled` 默认关闭，关闭时不创建数据库、不监听端口且热路径零额外采集；支持分别开关 `stdin` Prompt、模型回复与过渡句、工具/MCP 轨迹与 `stderr`、`thinking` 思考内容以及原始 `contexts` 快照采集）。修改任何 `call_log_*` 配置均不计入 `compute_config_sig()`，不会使现有暖进程池失效。
   - **SQLite WAL 异步持久化与自动清理**：通过非阻塞有界异步队列将每次 CLI 调用（覆盖成功、超时、中止、错误与冷/暖启动原因 `cold_reason`、TTFT、Token 统计）写入 `<plugin_data_dir>/logs/call_logs.db`，支持按 `call_log_max_records`（默认 `2000`）与 `call_log_retention_days`（默认 `14` 天）自动清理旧记录；热重载或卸载时干净释放文件句柄与监听端口。
   - **本机只读 OpenRouter 风格 Web 观测页**：内置零外部依赖单文件 SPA（默认 `http://127.0.0.1:18765/`），硬编码绑定 `127.0.0.1` 并仅允许 `GET`/`HEAD` 只读接口（含 `Host` 防 DNS Rebinding 校验与安全响应头），支持中/英双语切换（按浏览器语言自动识别并持久化）与深浅主题切换，提供汇总指标条、自动刷新（`3s`/`5s`/`10s`/暂停）、运行态只读进程池与熔断器状态、多维筛选搜索及右侧详情抽屉。
-  - **`/agy status` 输出联动**：头部状态行新增 `call_log:` 展示当前禁用状态或本机观测页 URL。
+  - **`/agy status` 输出联动**：头部状态行新增 `call_log:` 展示当前禁用状态或本机观测页 URL，启动日志同步输出监听地址。
 
-### 后续规划（Roadmap）
-- 优化高频无状态图说（`provider_ltm_settings.image_caption_provider_id`）的子进程启动开销（如单模型并发上限覆盖、可选轻量无状态复用池或小表情包节流）。
-- 为 QQ 合并转发中的动图增加 3×3 关键帧拼贴或短 MP4 封装，改善多帧动态画面理解。
+### 修复
+
+- **统一主动回复与 `@` 回复的 `session_id` 规范化**：将 AstrBot 内置主动回复传入的裸 `event.session_id` 自动归并到 `event.unified_msg_origin`，消除同一群聊交替触发主动回复与 `@` 回复时分裂出两个暖进程并引发 `prefix_mismatch` 连续冷启动的问题（不影响无状态调用）。
+- **MCP `initialize` 返回 `instructions` 字段**：避免 `agy` 冷启动探测 `astrbot_bridge/instructions.md` 时产生无谓的 `read_file` 报错。
+- **空回复重试 Token 统计与插件日志合规**：修复空回复重试丢失首次尝试 Token 统计的问题，并移除调用日志模块的标准库 `logging` 回退以严格遵守 AstrBot 插件日志规范。
+
+### 验证
+
+- 离线自动化测试 `267 passed`（`pytest`，排除 `live_agy`）+ AstrBot `4.30.3` 真实宿主兼容测试 `15 passed`（`unittest`）+ `ruff check` / `ruff format --check` / Python 3.12 `compileall` 全部通过；已在真实 `agy` + AstrBot `4.30.3` + QQ 群完成群历史查询、主动/`@` 回复共用暖进程与 `/agy tools` 真机联调。
 
 ---
 

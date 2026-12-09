@@ -1,4 +1,6 @@
 tests/ export-ignore
+tasks/ export-ignore
+docs/intent/ export-ignore
 pyproject.toml export-ignore
 .gitignore export-ignore
 .gitattributes export-ignore

@@ -29,8 +29,8 @@
 
 `astrbot_plugin_agy_cli` bridges the official Antigravity CLI (`agy`) headless `stream-json` protocol into a native AstrBot Chat Provider (`agy_cli_chat_completion`). It reuses your locally authenticated `agy` session directly with zero reverse proxies and zero extra third-party runtime dependencies, supporting AstrBot `4.24.0` through `4.30+` (verified on AstrBot `4.30.3`).
 
-> **Current release: v1.0.1**<br>
-> Ships with warm-process incremental turns, per-session media isolation, QQ forwarded-image & lossless long-image restoration, pre-tool progress push, defense-in-depth sandboxing, and hot-attachable local `stdio` MCP servers.<br>
+> **Current release: v1.1.0**<br>
+> Ships with warm-process incremental turns, per-session media isolation, QQ forwarded-image & lossless long-image restoration, pre-tool progress push, a local bilingual Call Logs Viewer, opt-in private & group MCP Bridge for AstrBot host tools, defense-in-depth sandboxing, and hot-attachable local `stdio` MCP servers.<br>
 > **Support scope**: Currently **QQBot-only** (official QQ Bot adapter) and **Windows-only** (not tested on Linux).<br>
 > [Quick Start](docs/en/getting-started.md) · [Changelog](CHANGELOG_en.md) · [MCP Servers Guide](mcp_servers/README.md)
 

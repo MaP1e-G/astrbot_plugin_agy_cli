@@ -29,8 +29,8 @@
 
 `astrbot_plugin_agy_cli` 将官方 Antigravity CLI（`agy`）的 headless `stream-json` 协议桥接为 AstrBot 原生 Chat Provider（`agy_cli_chat_completion`）。它复用本地已登录的 `agy` 身份与多模型能力，无需中转反代，零额外第三方运行时依赖，兼容 AstrBot `4.24.0` 至 `4.30+`（含 AstrBot 4.30.3 实测验证）。
 
-> **当前版本：v1.0.1**<br>
-> 完整实现暖进程增量续聊、每会话媒体隔离、QQ 合并转发与超长图无损还原、调用工具前即时过渡句推送、纵深安全边界与本地 `stdio` MCP 热挂扩展。<br>
+> **当前版本：v1.1.0**<br>
+> 完整实现暖进程增量续聊、每会话媒体隔离、QQ 合并转发与超长图无损还原、调用工具前即时过渡句推送、本地调用日志与双语观测页（Call Logs Viewer）、私聊与群聊按白名单可控桥接 AstrBot 宿主工具（MCP Bridge V2）、纵深安全边界与本地 `stdio` MCP 热挂扩展。<br>
 > **支持范围**：当前**仅支援 QQBot（官方 QQ 机器人适配器）**，且**目前仅支持 Windows 环境**（尚未在 Linux 上测试）。<br>
 > [快速开始](docs/getting-started.md) · [更新记录](CHANGELOG.md) · [MCP 扩展指南](mcp_servers/README.md)
 
