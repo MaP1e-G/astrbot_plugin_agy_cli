@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import inspect
 import json
+from dataclasses import fields
 from pathlib import Path
 
 import pytest
@@ -49,7 +50,7 @@ def test_plugin_runtime_config_matches_schema_defaults() -> None:
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
 
     cfg = PluginRuntimeConfig.from_mapping(None)
-    assert len(schema) == 27
+    assert set(schema) == {field.name for field in fields(cfg)}
     for key, spec in schema.items():
         actual = getattr(cfg, key)
         if isinstance(spec["default"], list):
@@ -488,3 +489,88 @@ def test_compute_config_sig_excludes_all_call_log_fields() -> None:
         mcp_sources_hash="m1",
     )
     assert sig_a == sig_b
+
+
+def test_bridge_options_are_explicit_and_global_switch_has_veto() -> None:
+    cfg = PluginRuntimeConfig.from_mapping(
+        {
+            "bridge_enabled": True,
+            "enabled_bridge_tools": '["search","bad/*","search"]',
+            "bridge_tool_timeout_seconds": 301,
+        }
+    )
+    assert cfg.enabled_bridge_tools == ("search",)
+    assert cfg.bridge_tool_timeout_seconds == 60
+    assert resolve_effective_provider_options({}, cfg).enabled_bridge_tools == ("search",)
+    override = {"custom_extra_body": {"enabled_bridge_tools": "lookup, echo"}}
+    assert resolve_effective_provider_options(override, cfg).enabled_bridge_tools == (
+        "lookup",
+        "echo",
+    )
+    assert (
+        resolve_effective_provider_options(override, PluginRuntimeConfig()).enabled_bridge_tools
+        == ()
+    )
+    for value in ([], {}, None):
+        opts = resolve_effective_provider_options(
+            {"custom_extra_body": {"enabled_bridge_tools": value}}, cfg
+        )
+        assert opts.enabled_bridge_tools == () and opts.bridge_tools_overridden
+    args = dict(
+        effective_model="x",
+        cli_model="x",
+        cli_effort="",
+        proxy="",
+        agent="",
+        sandbox=False,
+        disable_slash_commands=True,
+        settings_hash="a",
+        mcp_sources_hash="b",
+    )
+    off = compute_config_sig(**args)
+
+    def enabled(*names):
+        return compute_config_sig(
+            **args, bridge_enabled_for_turn=True, effective_bridge_tools=names
+        )
+
+    assert enabled("a", "b", "a") == enabled("b", "a")
+    assert off != enabled("a") != enabled("b")
+
+
+@pytest.mark.parametrize(
+    ("bridge_on", "group_on"), [(False, False), (False, True), (True, False), (True, True)]
+)
+def test_group_bridge_configuration_is_independent(bridge_on, group_on):
+    assert not PluginRuntimeConfig().bridge_allow_group_chat
+    assert not PluginRuntimeConfig().enabled_group_bridge_tools
+    cfg = PluginRuntimeConfig.from_mapping(
+        {
+            "bridge_enabled": bridge_on,
+            "bridge_allow_group_chat": group_on,
+            "enabled_bridge_tools": ["private_only"],
+            "enabled_group_bridge_tools": ["shared", "shared"],
+        }
+    )
+
+    def options(**overrides):
+        return resolve_effective_provider_options({"custom_extra_body": overrides}, cfg)
+
+    assert options().enabled_group_bridge_tools == (("shared",) if bridge_on and group_on else ())
+    assert (
+        options(enabled_bridge_tools=[]).enabled_group_bridge_tools
+        == options().enabled_group_bridge_tools
+    )
+    assert not options().group_bridge_tools_overridden
+    override = options(enabled_group_bridge_tools=["third_party"])
+    assert override.group_bridge_tools_overridden
+    assert override.enabled_group_bridge_tools == (
+        ("third_party",) if bridge_on and group_on else ()
+    )
+    cleared = options(enabled_group_bridge_tools=[])
+    assert cleared.group_bridge_tools_overridden and cleared.enabled_group_bridge_tools == ()
+    assert (
+        cleared.enabled_bridge_tools
+        == override.enabled_bridge_tools
+        == (("private_only",) if bridge_on else ())
+    )

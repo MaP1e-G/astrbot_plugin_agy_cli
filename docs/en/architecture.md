@@ -78,6 +78,18 @@ AstrBot injects ephemeral blocks (`_no_save`), LivingMemory / RAG excerpts, and 
 
 ---
 
+## Bridge sessions and permissions
+
+In the managed workspace, `agy` starts the `astrbot_bridge` stdio adapter and exchanges a single-use credential for a process credential over `127.0.0.1`. Each turn binds its original event, host tools, and deadline. Access is revoked before the final response. Streaming `aclose()` after final delivery preserves the warm process. The next speaker in the same group gets a new turn binding. An authenticated tool call between turns permanently taints the slot and forces a fresh process and credential on the next turn. An idle `tools/list` or `ping` leaves the slot reusable.
+
+The bridge checks the allowlist, the tools visible in the current turn, and the tool category before checking host permissions for the sender. It supports text, JSON, session-scoped images, and messages yielded by tools. With response moderation enabled, text on the controlled send path returns through the main reply. A third-party tool calling `event.send()` directly bypasses this moderation step. The bridge excludes external `MCPTool`, `HandoffTool`, background tools, inactive tools, and unknown `_wrapped` proxies. WebChat `ViewResult` rendering stays disabled on this path.
+
+Each group call also reads the host policy in order of precedence: the resource key’s `permission`, the legacy `tool_permissions["_default"][tool_name]` setting, then the manager’s default. An `admin` policy blocks the call even when the current speaker is an administrator. Failure to read a required policy blocks the call. Older hosts without a resource-permission subsystem retain their current-turn tool checks. After the group check, host authorization and execution use the speaker’s original event and run context. `get_group_message_history` uses that event to scope its query to the current group. Third-party local tools follow the same path. The policy cannot reveal identity checks, access to personal data, or additional actions implemented inside a tool.
+
+Allowed local stdio MCP programs in the same `agy` process may inherit the child environment and share a trust domain. Only allow trusted programs.
+
+> Group members share a warm process. The host checks the active speaker’s permissions when it receives a request and cannot verify which turn issued it. A delayed request from a previous turn may execute as the current member. This risk has not been quantified. Allow only read-only tools shared by the current group. Keep tools that access personal data using the caller’s identity, assign tasks, proactively send messages, write files, or run commands off the group list. Verify what a third-party tool actually does before adding it.
+
 ## 4. Known Scope & V1 Trade-Offs
 
 - **AstrBot `func_tool` is not forwarded to `agy` in V1**: `modalities` is clamped to `["text", "image"]` (or `["text"]`), keeping V1 focused on `agy`'s native models and local MCP ecosystem.

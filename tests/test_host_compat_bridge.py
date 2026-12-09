@@ -1,0 +1,254 @@
+"""Run with the AstrBot host interpreter and its source tree on PYTHONPATH."""
+
+import asyncio
+import atexit
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from contextlib import aclosing
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+_root = tempfile.TemporaryDirectory(prefix="astrbot_bridge_compat_")
+os.environ["ASTRBOT_ROOT"] = _root.name
+atexit.register(_root.cleanup)
+
+from astrbot.core.agent.mcp_client import MCPClient, MCPTool  # noqa: E402
+from astrbot.core.agent.tool import FunctionTool, ToolSet  # noqa: E402
+from astrbot.core.astr_agent_runtime.tools.message_tools import GetGroupMessageHistoryTool  # noqa: E402
+from astrbot.core.platform.message_type import MessageType  # noqa: E402
+from astrbot.core.provider.func_tool_manager import FunctionToolManager  # noqa: E402
+from mcp.types import Tool  # noqa: E402
+
+from agy_provider.bridge_context import capture_request, capture_run, consume_context  # noqa: E402
+from agy_provider.bridge_executor import execute_bridge_tool  # noqa: E402
+from agy_provider.bridge_service import ActiveTurnBinding, BridgeService  # noqa: E402
+from agy_provider.bridge_tools import build_mcp_tool_schemas, classify_bridge_tool  # noqa: E402
+
+
+class TestHostExecutor(unittest.IsolatedAsyncioTestCase):
+    async def test_host_step_closes_provider_after_terminal_and_reuses_warm_pid(self):
+        from astrbot.core.agent.hooks import BaseAgentRunHooks
+        from astrbot.core.agent.run_context import ContextWrapper
+        from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
+        from astrbot.core.agent.tool_executor import BaseFunctionToolExecutor
+        from astrbot.core.provider.entities import ProviderRequest
+
+        from agy_provider.bridge_service import BridgeService
+        from tests.test_host_compat_rag import _build_host_provider, _HostFakeProc
+
+        event = SimpleNamespace(
+            unified_msg_origin="qq:private:7",
+            get_platform_id=lambda: "qq",
+            get_sender_id=lambda: "7",
+            is_private_chat=lambda: True,
+        )
+        service = BridgeService(AsyncMock(), lambda *_: [])
+        self.assertTrue(await service.start())
+        self.addAsyncCleanup(service.stop)
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        active_turns = []
+
+        def on_stdin(proc, _line):
+            (slot,) = service._slots.values()
+            active_turns.append(slot.active_turn.turn_id)
+            proc.stdout.feed_json({"event": "assistant", "delta": "ok"})
+            proc.stdout.feed_json(
+                {"event": "result", "result": {"status": "SUCCESS", "response": "ok"}}
+            )
+
+        provider, processes, _ = _build_host_provider(
+            Path(work.name), lambda idx: _HostFakeProc(8000 + idx, on_stdin)
+        )
+        self.addAsyncCleanup(provider.terminate)
+        store = provider._config_store
+        store.update(replace(store.get(), bridge_enabled=True, enabled_bridge_tools=("lookup",)))
+        original_stream = provider.text_chat_stream
+        closed_after = []
+
+        async def observe_close(**kwargs):
+            async with aclosing(original_stream(**kwargs)) as source:
+                async for response in source:
+                    if not response.is_chunk:
+                        (slot,) = service._slots.values()
+                        self.assertIsNone(slot.active_turn)
+                    try:
+                        yield response
+                    except GeneratorExit:
+                        closed_after.append((response.is_chunk, response.completion_text))
+                        raise
+
+        provider.text_chat_stream = observe_close
+        history = []
+        for prompt in ("first", "next"):
+            request = ProviderRequest(
+                session_id=event.unified_msg_origin,
+                prompt=prompt,
+                contexts=list(history),
+                func_tool=ToolSet(),
+            )
+            runner = ToolLoopAgentRunner()
+            context = ContextWrapper(context=SimpleNamespace(event=event))
+            await runner.reset(
+                provider=provider,
+                request=request,
+                run_context=context,
+                streaming=True,
+                tool_executor=BaseFunctionToolExecutor(),
+                agent_hooks=BaseAgentRunHooks(),
+            )
+            capture_request(event, request, None, True, service)
+            capture_run(event, context)
+            async for _ in runner.step():
+                pass
+            self.assertEqual(runner.final_llm_resp.completion_text, "ok")
+            self.assertEqual(len(processes), 1)
+            self.assertIsNone(processes[0].returncode)
+            history.extend(
+                [{"role": "user", "content": prompt}, {"role": "assistant", "content": "ok"}]
+            )
+        self.assertEqual(closed_after, [(False, "ok"), (False, "ok")])
+        self.assertEqual(len(set(active_turns)), 2)
+        self.assertEqual(len(processes[0].stdin_lines), 2)
+
+    async def test_real_history_tool_with_current_event(self):
+        history = GetGroupMessageHistoryTool()
+        manager = FunctionToolManager()
+        manager.func_list.append(history)
+        manager._check_tool_permission = AsyncMock(return_value=None)
+        guarded = manager.get_full_tool_set().tools[0]
+        record = SimpleNamespace(
+            id=101,
+            sender_id="7",
+            sender_name="Alice",
+            created_at=datetime.now(UTC),
+            content={"message": [{"type": "plain", "text": "host-history-sample"}]},
+        )
+        host = SimpleNamespace(
+            get_config=lambda **_: {
+                "provider_ltm_settings": {"group_message_history_enable": True}
+            },
+            message_history_manager=SimpleNamespace(get=AsyncMock(return_value=[record])),
+            get_llm_tool_manager=lambda: manager,
+        )
+        event = SimpleNamespace(
+            get_message_type=lambda: MessageType.GROUP_MESSAGE,
+            get_platform_id=lambda: "qq",
+            unified_msg_origin="demo",
+            get_extra=lambda *_: None,
+            get_result=lambda: None,
+            clear_result=Mock(),
+            plugins_name=[],
+            is_stopped=lambda: False,
+        )
+        context = SimpleNamespace(context=SimpleNamespace(event=event, context=host))
+        turn = ActiveTurnBinding(
+            "turn",
+            "demo",
+            event,
+            context,
+            {history.name: guarded},
+            time.monotonic() + 10,
+            asyncio.Event(),
+            None,
+            True,
+            ("qq", "demo", "7"),
+        )
+        service = BridgeService(
+            execute_bridge_tool,
+            lambda slot, active: build_mcp_tool_schemas(
+                slot.allowed_tool_names, active.host_tools_by_name, manager
+            ),
+        )
+        self.assertTrue(await service.start())
+        self.addAsyncCleanup(service.stop)
+        slot = service.allocate_process_slot("p", turn.session_id, [history.name], None)
+        self.assertTrue(service.bind_turn(slot.slot_id, turn))
+        adapter = Path(__file__).resolve().parents[1] / "mcp_servers" / "astrbot_bridge_adapter.py"
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-I",
+            "-S",
+            str(adapter),
+            env={
+                **os.environ,
+                "AGY_BRIDGE_URL": service.url,
+                "AGY_BRIDGE_BOOTSTRAP_TOKEN": slot.bootstrap_token,
+            },
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+        )
+        try:
+            request = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": history.name, "arguments": {}},
+            }
+            proc.stdin.write(json.dumps(request).encode() + b"\n")
+            await proc.stdin.drain()
+            result = json.loads(await asyncio.wait_for(proc.stdout.readline(), 5))["result"]
+            proc.stdin.close()
+            self.assertEqual(await asyncio.wait_for(proc.wait(), 2), 0)
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+        self.assertFalse(result["isError"], result)
+        self.assertIn("host-history-sample", result["content"][0]["text"])
+        manager._check_tool_permission.assert_awaited_once()
+
+
+class TestBridgeHostContracts(unittest.TestCase):
+    def test_bridge_command_and_hooks_use_host_filters(self):
+        from astrbot.core.star.filter.permission import PermissionType, PermissionTypeFilter
+        from astrbot.core.star.star_handler import EventType, star_handlers_registry
+
+        import main
+
+        handlers = {
+            item.handler_name: item
+            for item in star_handlers_registry.get_handlers_by_module_name(main.__name__)
+        }
+        self.assertEqual(handlers["on_agy_agent_begin"].event_type, EventType.OnAgentBeginEvent)
+        self.assertEqual(handlers["on_agy_agent_done"].event_type, EventType.OnAgentDoneEvent)
+        self.assertTrue(
+            any(
+                isinstance(f, PermissionTypeFilter) and f.permission_type == PermissionType.ADMIN
+                for f in handlers["agy_tools"].event_filters
+            )
+        )
+
+    def test_manager_wrappers_preserve_inner_restrictions(self):
+        manager = FunctionToolManager()
+        background = FunctionTool(
+            name="scheduled", description="", parameters={}, is_background_task=True
+        )
+        external = MCPTool(Tool(name="lookup", inputSchema={}), MCPClient(), "remote")
+        history = GetGroupMessageHistoryTool()
+        manager.func_list.extend([external, background, history])
+        tools = {tool.name: tool for tool in manager.get_full_tool_set().tools}
+        self.assertEqual(classify_bridge_tool(tools[external.name]), (False, "external_mcp"))
+        self.assertEqual(classify_bridge_tool(tools[background.name]), (False, "background_task"))
+        self.assertEqual(
+            [s["name"] for s in build_mcp_tool_schemas(tools.keys(), tools)], [history.name]
+        )
+
+    def test_legacy_toolset_and_explicit_empty_run_scope(self):
+        event = SimpleNamespace(unified_msg_origin="qq:group:1", session_id="1")
+        tool = GetGroupMessageHistoryTool()
+        request = SimpleNamespace(session_id="1", func_tool=ToolSet(tools=[tool]))
+        legacy = SimpleNamespace(context=SimpleNamespace(event=event))
+        capture_request(event, request, None, True)
+        capture_run(event, legacy)
+        self.assertEqual(consume_context("1").host_tools_by_name, {tool.name: tool})
+        capture_request(event, request, None, True)
+        capture_run(event, SimpleNamespace(context=legacy.context, tools=None))
+        self.assertEqual(consume_context("1").host_tools_by_name, {})

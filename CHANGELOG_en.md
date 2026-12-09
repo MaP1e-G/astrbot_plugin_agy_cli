@@ -13,6 +13,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 ## [Unreleased]
 
 ### Added
+
+- Added an opt-in MCP bridge for stateful chats. Private chats use `enabled_bridge_tools`. Group chats require both `bridge_enabled` and `bridge_allow_group_chat` and use their own `enabled_group_bridge_tools` list with per-model overrides. Members of a group can reuse one warm process. The bridge blocks host `admin` tools for every group member. `/agy tools` and `/agy status` report the lists and settings. [Configuration](docs/en/configuration.md)
 - **Local Call Logs Viewer & Lightweight Admin Observability**:
   - **Master switch & fine-grained sub-toggles**: Added 9 `call_log_*` plugin configuration keys (`call_log_enabled` defaults to `false`, creating no database, binding no port, and adding zero hot-path overhead when disabled; sub-toggles independently control recording of `stdin` prompts, final responses/progress segments, tool/MCP traces & `stderr`, `thinking` text, and raw `contexts` snapshots). Changing any `call_log_*` setting never invalidates warm processes (`compute_config_sig()` excludes them).
   - **SQLite WAL persistence & automatic retention pruning**: Records every CLI turn (success, timeout, aborted, error, `cold_reason`, TTFT, and token usage) via a non-blocking bounded async queue into `<plugin_data_dir>/logs/call_logs.db`, automatically pruning old records by `call_log_max_records` (default `2000`) and `call_log_retention_days` (default `14`), and releasing DB handles and TCP ports cleanly on hot reload or unload.
@@ -20,7 +22,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
   - **`/agy status` URL output**: Displays the new `call_log:` status line (`disabled` or `http://127.0.0.1:<port>/ (enabled)`).
 
 ### Roadmap
-- **In-process AstrBot Tool → MCP Bridge (V2)**: Run a loopback-only (`127.0.0.1`) MCP Bridge with per-session token authentication inside the plugin process to expose allowlisted AstrBot `@filter.llm_tool()` tools dynamically to `agy`, with turn-scoped `AstrMessageEvent` isolation, bounded timeouts, and live tool-list updates.
 - Optimize subprocess overhead for high-frequency stateless image captioning (`provider_ltm_settings.image_caption_provider_id`), such as per-model concurrency limits, optional lightweight stateless reuse, or small-sticker throttling.
 - Convert QQ forwarded animated GIFs into 3×3 keyframe montages or short MP4 clips for multi-frame comprehension.
 

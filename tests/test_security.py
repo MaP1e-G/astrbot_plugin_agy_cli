@@ -497,3 +497,61 @@ def test_discover_mcp_servers_tracks_workspace_server_ids_separately(tmp_path: P
 
     assert result.server_ids == frozenset({"memewiki", "local_plug_helper", "global_only"})
     assert result.workspace_server_ids == frozenset({"memewiki", "local_plug_helper"})
+
+
+def test_bridge_workspace_snapshot_filter_reuse_and_prune(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from agy_provider.security import ensure_bridge_workspace, prune_bridge_workspaces
+
+    ws = init_workspace(tmp_path / "source")
+    data = tmp_path / "data"
+    original = json.dumps(
+        {"mcpServers": {k: {"command": k} for k in ("foo", "bar", "astrbot_bridge")}}
+    )
+    ws.mcp_config_path.write_text(original, encoding="utf8")
+    plugin = ws.agents_dir / "plugins" / "diskname"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.json").write_text('{"name":"actual"}', encoding="utf8")
+    (plugin / "mcp_config.json").write_text(
+        '{"mcpServers":{"allowed":{},"other":{}}}', encoding="utf8"
+    )
+    script = plugin / "server.py"
+    script.write_bytes(b"one")
+    with ThreadPoolExecutor(2) as pool:
+        a, b = pool.map(
+            lambda names: ensure_bridge_workspace(ws.workspace_dir, data, names),
+            [("foo", "actual_allowed"), ("bar",)],
+        )
+    assert a.workspace_dir != b.workspace_dir
+    assert set(json.loads(a.mcp_config_path.read_bytes())["mcpServers"]) == {
+        "foo",
+        "astrbot_bridge",
+    }
+    assert set(json.loads(b.mcp_config_path.read_bytes())["mcpServers"]) == {
+        "bar",
+        "astrbot_bridge",
+    }
+    assert ws.mcp_config_path.read_text(encoding="utf8") == original
+    copied = a.agents_dir / "plugins" / "diskname"
+    assert (copied / script.name).read_bytes() == b"one"
+    assert set(json.loads((copied / "mcp_config.json").read_bytes())["mcpServers"]) == {"allowed"}
+    assert not (b.agents_dir / "plugins" / "diskname").exists()
+    original_read = Path.read_bytes
+
+    def checked_read(path):
+        assert path != script, "warm snapshot reread plugin script"
+        return original_read(path)
+
+    with monkeypatch.context() as ctx:
+        ctx.setattr(Path, "read_bytes", checked_read)
+        assert ensure_bridge_workspace(ws.workspace_dir, data, ("actual_allowed", "foo")) == a
+    script.write_bytes(b"two!")
+    updated = ensure_bridge_workspace(ws.workspace_dir, data, ("foo", "actual_allowed"))
+    assert updated.workspace_dir != a.workspace_dir
+    assert (copied / script.name).read_bytes() == b"one"
+    assert (
+        prune_bridge_workspaces(data, (a.workspace_dir, updated.workspace_dir), min_age_seconds=0)
+        == 1
+    )
+    assert a.workspace_dir.exists() and not b.workspace_dir.exists()

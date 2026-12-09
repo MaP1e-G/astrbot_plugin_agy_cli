@@ -2189,3 +2189,304 @@ async def test_per_model_enabled_mcp_servers_override_and_nomcp_fast_workspace(
         )
 
     await pool.close_all(shutdown=True)
+
+
+@pytest.mark.parametrize("group", [False, True])
+async def test_bridge_unbound_call_taints_warm_slot_and_rotates_credentials(
+    tmp_path, fake_process_factory, group
+):
+    from types import SimpleNamespace
+
+    from aiohttp import ClientSession
+
+    from agy_provider.bridge_context import BridgeContext
+    from agy_provider.bridge_service import BridgeService
+
+    make_factory, spawned = fake_process_factory
+    service = BridgeService(None, lambda *_: [])
+    assert await service.start()
+    event = SimpleNamespace(
+        is_private_chat=lambda: not group,
+        get_sender_id=lambda: "alice",
+        get_platform_id=lambda: "qq",
+        get_message_type=lambda: "GroupMessage",
+        unified_msg_origin="qq:GroupMessage:42",
+    )
+    bridge = BridgeContext(
+        event, object(), frozenset({"s"}), False, {}, True, object(), service=service
+    )
+
+    def build(cmd, kwargs):
+        return FakeAgyProcess(scripted_turns=[_success_events("one"), _success_events("two")])
+
+    pool, _ = _make_pool(
+        tmp_path,
+        make_factory(build),
+        runtime_overrides={
+            "bridge_enabled": True,
+            "bridge_allow_group_chat": group,
+            "enabled_bridge_tools": [] if group else ["lookup"],
+            "enabled_group_bridge_tools": ["lookup"] if group else [],
+        },
+    )
+    args = dict(provider_id="p", provider_config={}, session_id="s", bridge_context=bridge)
+    try:
+        stream = pool.stream_turn(prompt="ask", **args)
+        final = await anext(stream)
+        assert not final.is_chunk
+        (slot,) = service._slots.values()
+        assert slot.active_turn is None
+        assert slot.chat_scope == (
+            ("qq", "group", event.unified_msg_origin) if group else ("qq", "private", "alice")
+        )
+        assert spawned[0][1]["env"]["AGY_BRIDGE_BOOTSTRAP_TOKEN"]
+        assert Path(spawned[0][1]["cwd"]).name.startswith("wb_")
+        await stream.aclose()
+        history = [{"role": "user", "content": "ask"}, {"role": "assistant", "content": "one"}]
+        assert (
+            await pool.run_turn(contexts=history, prompt="next", **args)
+        ).completion_text == "two"
+        assert len(spawned) == 1
+        async with ClientSession(base_url=service.url) as client:
+
+            async def handshake(bootstrap):
+                async with client.post(
+                    "/bridge/handshake", json={"bootstrap_token": bootstrap}
+                ) as response:
+                    assert response.status == 200
+                    return (await response.json())["process_token"]
+
+            token = await handshake(spawned[0][1]["env"]["AGY_BRIDGE_BOOTSTRAP_TOKEN"])
+            headers = {"Authorization": "Bearer " + token}
+            for method in ("tools/list", "ping"):
+                async with client.post(
+                    "/bridge/mcp",
+                    headers=headers,
+                    json={"jsonrpc": "2.0", "id": 2, "method": method},
+                ) as response:
+                    assert "result" in await response.json()
+                assert not slot.tainted
+            request = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "lookup"},
+            }
+            async with client.post("/bridge/mcp", headers=headers, json=request) as response:
+                assert response.status == 200
+                assert (await response.json())["result"]["isError"]
+            assert slot.tainted
+            if group:
+                from dataclasses import replace
+
+                bob = SimpleNamespace(**{**vars(event), "get_sender_id": lambda: "bob"})
+                args["bridge_context"] = replace(bridge, event=bob, run_context=object())
+            history += [
+                {"role": "user", "content": "next"},
+                {"role": "assistant", "content": "two"},
+            ]
+            assert (
+                await pool.run_turn(contexts=history, prompt="third", **args)
+            ).completion_text == "one"
+            assert len(spawned) == 2 and slot.revoked
+            assert spawned[0][2].pid != spawned[1][2].pid
+            assert await handshake(spawned[1][1]["env"]["AGY_BRIDGE_BOOTSTRAP_TOKEN"]) != token
+            async with client.post("/bridge/mcp", headers=headers, json=request) as response:
+                assert response.status == 401
+        await pool.run_turn(prompt="check", persist=False, **args)
+        assert "AGY_BRIDGE_BOOTSTRAP_TOKEN" not in spawned[-1][1]["env"]
+    finally:
+        await pool.close_all(shutdown=True)
+        assert not service._slots
+        await service.stop()
+
+
+@pytest.mark.parametrize("interrupt", ["in_flight", "notification", "tool_timeout", "stream_close"])
+async def test_group_interrupted_turn_retires_process_before_next_speaker(
+    tmp_path, fake_process_factory, interrupt
+):
+    from types import SimpleNamespace
+
+    from aiohttp import ClientSession
+
+    from agy_provider.bridge_context import BridgeContext
+    from agy_provider.bridge_service import BridgeService
+
+    started = asyncio.Event()
+
+    async def execute(*_):
+        if interrupt == "tool_timeout":
+            raise TimeoutError
+        started.set()
+        await asyncio.Event().wait()
+
+    service = BridgeService(execute, lambda *_: [])
+    assert await service.start()
+    factory, spawned = fake_process_factory
+    pool, _ = _make_pool(
+        tmp_path,
+        factory(lambda *_: FakeAgyProcess(scripted_turns=[_success_events("ok", chunks=["ok"])])),
+        runtime_overrides={
+            "bridge_enabled": True,
+            "bridge_allow_group_chat": True,
+            "enabled_group_bridge_tools": ["read"],
+        },
+    )
+
+    def turn(who):
+        event = SimpleNamespace(
+            is_private_chat=lambda: False,
+            get_message_type=lambda: "GroupMessage",
+            unified_msg_origin="qq:GroupMessage:42",
+            get_platform_id=lambda: "qq",
+            get_sender_id=lambda: who,
+        )
+        binding = BridgeContext(
+            event,
+            None,
+            frozenset({"s"}),
+            False,
+            {"read": object()},
+            True,
+            SimpleNamespace(context=SimpleNamespace(event=event)),
+            service=service,
+        )
+        return pool.stream_turn(
+            provider_id="p",
+            provider_config={},
+            session_id="s",
+            prompt="ask",
+            bridge_context=binding,
+            is_stream=True,
+        )
+
+    try:
+        async with ClientSession(base_url=service.url) as client:
+
+            async def handshake(env):
+                async with client.post(
+                    "/bridge/handshake", json={"bootstrap_token": env["AGY_BRIDGE_BOOTSTRAP_TOKEN"]}
+                ) as response:
+                    assert response.status == 200
+                    return (await response.json())["process_token"]
+
+            async with contextlib.aclosing(turn("A")) as first:
+                assert (await anext(first)).is_chunk
+                _, launch, proc = spawned[0]
+                token = await handshake(launch["env"])
+                headers = {"Authorization": "Bearer " + token}
+                request = {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": "read"},
+                }
+                if interrupt == "notification":
+                    cancel = {
+                        "jsonrpc": "2.0",
+                        "method": "notifications/cancelled",
+                        "params": {"requestId": 1},
+                    }
+                    async with client.post("/bridge/mcp", headers=headers, json=cancel) as response:
+                        assert response.status == 204
+                if interrupt in {"in_flight", "tool_timeout"}:
+                    pending = asyncio.create_task(
+                        client.post("/bridge/mcp", headers=headers, json=request)
+                    )
+                    if interrupt == "in_flight":
+                        await asyncio.wait_for(started.wait(), 2)
+                    else:
+                        assert (await (await pending).json())["result"]["isError"]
+                if interrupt != "stream_close":
+                    assert not (await anext(first)).is_chunk
+                if interrupt == "in_flight":
+                    assert (await (await pending).json())["result"]["isError"]
+            assert proc.returncode is not None
+            async with client.post("/bridge/mcp", headers=headers, json=request) as response:
+                assert response.status == 401
+            async with contextlib.aclosing(turn("B")) as second:
+                assert (await anext(second)).is_chunk
+                _, next_launch, next_proc = spawned[1]
+                assert next_proc.pid != proc.pid
+                assert await handshake(next_launch["env"]) != token
+                assert not (await anext(second)).is_chunk
+    finally:
+        await pool.close_all(shutdown=True)
+        await service.stop()
+
+
+async def test_concurrent_bridge_cold_starts_use_model_specific_mcp_snapshots(tmp_path):
+    from types import SimpleNamespace
+
+    from agy_provider.bridge_context import BridgeContext
+    from agy_provider.bridge_service import BridgeService
+    from agy_provider.security import init_workspace
+
+    spawns = []
+    both_started = asyncio.Event()
+
+    async def factory(*cmd, cwd, **kwargs):
+        proc = FakeAgyProcess(scripted_turns=[_success_events("ok")])
+        spawns.append((Path(cwd), Path(cmd[cmd.index("--settings") + 1]), proc))
+        if len(spawns) == 2:
+            both_started.set()
+        await asyncio.wait_for(both_started.wait(), 3)
+        return proc
+
+    pool, source = _make_pool(
+        tmp_path,
+        factory,
+        runtime_overrides={
+            "bridge_enabled": True,
+            "enabled_bridge_tools": ["lookup"],
+        },
+    )
+    workspace = init_workspace(source)
+    native = {"google_lens": {"command": "lens"}, "memewiki": {"command": "dictionary"}}
+    workspace.mcp_config_path.write_text(json.dumps({"mcpServers": native}), encoding="utf8")
+    plugin = workspace.agents_dir / "plugins" / "demo"
+    plugin.mkdir(parents=True)
+    (plugin / "mcp_config.json").write_text(
+        '{"mcpServers":{"reader":{"command":"read"}}}', encoding="utf8"
+    )
+    service = BridgeService(None, None)
+    assert await service.start()
+
+    async def run(sid, allowed):
+        event = SimpleNamespace(
+            is_private_chat=lambda: True, get_sender_id=lambda: sid, get_platform_id=lambda: "qq"
+        )
+        context = BridgeContext(
+            event, object(), frozenset({sid}), False, {}, True, object(), service=service
+        )
+        return await pool.run_turn(
+            provider_id=sid,
+            session_id=sid,
+            prompt="hello",
+            bridge_context=context,
+            provider_config={"custom_extra_body": {"enabled_mcp_servers": allowed}},
+        )
+
+    try:
+        replies = await asyncio.gather(
+            run("one", ["google_lens", "demo_reader"]), run("two", ["memewiki"])
+        )
+        assert [reply.completion_text for reply in replies] == ["ok", "ok"]
+        assert len({proc.pid for _, _, proc in spawns}) == len({cwd for cwd, _, _ in spawns}) == 2
+        seen = set()
+        for cwd, settings, _ in spawns:
+            entries = json.loads((cwd / ".agents/mcp_config.json").read_bytes())["mcpServers"]
+            assert "astrbot_bridge" in entries
+            (server,) = entries.keys() - {"astrbot_bridge"}
+            seen.add(server)
+            assert entries[server] == native[server]
+            plugin_config = cwd / ".agents/plugins/demo/mcp_config.json"
+            assert plugin_config.exists() == (server == "google_lens")
+            allowed = json.loads(settings.read_bytes())["permissions"]["allow"]
+            assert f"mcp({server}/*)" in allowed and "mcp(astrbot_bridge/*)" in allowed
+            assert ("mcp(demo_reader/*)" in allowed) == plugin_config.exists()
+        assert seen == set(native)
+        assert json.loads(workspace.mcp_config_path.read_bytes())["mcpServers"] == native
+    finally:
+        await pool.close_all(shutdown=True)
+        await service.stop()

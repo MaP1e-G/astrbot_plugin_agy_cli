@@ -15,6 +15,7 @@ from astrbot.api import logger
 from astrbot.api.provider import LLMResponse, Provider
 from astrbot.core.message.message_event_result import MessageChain
 
+from .bridge_context import BridgeContext, consume_context
 from .cli_exec import (
     build_subprocess_env,
     kill_process_tree,
@@ -183,6 +184,18 @@ class AgyCliProvider(Provider):
             "modalities": list(self.provider_config.get("modalities") or []),
             "enabled_mcp_servers": list(opts.enabled_mcp_servers),
             "mcp_servers_overridden": opts.mcp_servers_overridden,
+            "enabled_bridge_tools": list(
+                opts.bridge_tools_override
+                if opts.bridge_tools_overridden
+                else opts.enabled_bridge_tools
+            ),
+            "bridge_tools_overridden": opts.bridge_tools_overridden,
+            "enabled_group_bridge_tools": list(
+                opts.group_bridge_tools_override
+                if opts.group_bridge_tools_overridden
+                else opts.enabled_group_bridge_tools
+            ),
+            "group_bridge_tools_overridden": opts.group_bridge_tools_overridden,
             "pool": self._pool.get_status(),
         }
 
@@ -285,6 +298,17 @@ class AgyCliProvider(Provider):
 
         return _send_progress
 
+    def _turn_bridge(self, session_id: str | None, persist: bool) -> BridgeContext | None:
+        runtime = self._config_store.get()
+        if not persist or not session_id or not runtime.bridge_enabled:
+            return None
+        ctx = consume_context(session_id)
+        if ctx is None or ctx.service is None or not ctx.service.url:
+            return None
+        if ctx.chat_identity(allow_group=runtime.bridge_allow_group_chat) is None:
+            return None
+        return ctx
+
     async def text_chat(
         self,
         prompt: str | None = None,
@@ -322,6 +346,7 @@ class AgyCliProvider(Provider):
             abort_signal=abort_signal,
             persist=persist,
             on_progress_text=self._build_progress_sender(session_id, persist),
+            bridge_context=self._turn_bridge(session_id, persist),
             is_stream=False,
         )
 
@@ -363,6 +388,7 @@ class AgyCliProvider(Provider):
                 abort_signal=abort_signal,
                 persist=persist,
                 on_progress_text=None,
+                bridge_context=self._turn_bridge(session_id, persist),
                 is_stream=True,
             )
         ) as stream:

@@ -6,6 +6,7 @@ import copy
 import hashlib
 import json
 import math
+import re
 import threading
 from collections.abc import Iterable, Mapping
 from collections.abc import Set as AbstractSet
@@ -138,6 +139,12 @@ def _coerce_str_tuple(value: object) -> tuple[str, ...]:
     return tuple(result)
 
 
+def _bridge_tool_names(raw: object) -> tuple[str, ...]:
+    if not isinstance(raw, (list, tuple, str)):
+        return ()
+    return tuple(name for name in _coerce_str_tuple(raw) if re.fullmatch(r"[\w.-]+", name))
+
+
 @dataclass(frozen=True, slots=True)
 class PluginRuntimeConfig:
     """Validated plugin-level runtime and security configuration."""
@@ -160,6 +167,11 @@ class PluginRuntimeConfig:
     media_cache_max_bytes_mb: int = 300
     empty_reply_retry: bool = True
     send_pre_tool_progress: bool = True
+    bridge_enabled: bool = False
+    enabled_bridge_tools: tuple[str, ...] = ()
+    bridge_allow_group_chat: bool = False
+    enabled_group_bridge_tools: tuple[str, ...] = ()
+    bridge_tool_timeout_seconds: int = 60
     call_log_enabled: bool = False
     call_log_port: int = 18765
     call_log_record_prompt: bool = True
@@ -202,6 +214,13 @@ class PluginRuntimeConfig:
             ),
             empty_reply_retry=_coerce_bool(raw.get("empty_reply_retry"), True),
             send_pre_tool_progress=_coerce_bool(raw.get("send_pre_tool_progress"), True),
+            bridge_enabled=_coerce_bool(raw.get("bridge_enabled"), False),
+            enabled_bridge_tools=_bridge_tool_names(raw.get("enabled_bridge_tools")),
+            bridge_allow_group_chat=_coerce_bool(raw.get("bridge_allow_group_chat"), False),
+            enabled_group_bridge_tools=_bridge_tool_names(raw.get("enabled_group_bridge_tools")),
+            bridge_tool_timeout_seconds=_coerce_int(
+                raw.get("bridge_tool_timeout_seconds"), 60, minimum=5, maximum=300
+            ),
             call_log_enabled=_coerce_bool(raw.get("call_log_enabled"), False),
             call_log_port=_coerce_int(raw.get("call_log_port"), 18765, minimum=1024, maximum=65535),
             call_log_record_prompt=_coerce_bool(raw.get("call_log_record_prompt"), True),
@@ -344,6 +363,18 @@ class EffectiveProviderOptions:
     timeout: float
     enabled_mcp_servers: tuple[str, ...] = ()
     mcp_servers_overridden: bool = False
+    enabled_bridge_tools: tuple[str, ...] = ()
+    bridge_tools_override: tuple[str, ...] | None = None
+    enabled_group_bridge_tools: tuple[str, ...] = ()
+    group_bridge_tools_override: tuple[str, ...] | None = None
+
+    @property
+    def bridge_tools_overridden(self) -> bool:
+        return self.bridge_tools_override is not None
+
+    @property
+    def group_bridge_tools_overridden(self) -> bool:
+        return self.group_bridge_tools_override is not None
 
 
 def resolve_effective_provider_options(
@@ -368,6 +399,30 @@ def resolve_effective_provider_options(
     else:
         enabled_mcp_servers = runtime_config.enabled_mcp_servers
         mcp_servers_overridden = False
+    private_override = (
+        _bridge_tool_names(extra["enabled_bridge_tools"])
+        if "enabled_bridge_tools" in extra
+        else None
+    )
+    group_override = (
+        _bridge_tool_names(extra["enabled_group_bridge_tools"])
+        if "enabled_group_bridge_tools" in extra
+        else None
+    )
+    enabled_bridge_tools = ()
+    enabled_group_bridge_tools = ()
+    if runtime_config.bridge_enabled:
+        enabled_bridge_tools = (
+            private_override
+            if private_override is not None
+            else runtime_config.enabled_bridge_tools
+        )
+        if runtime_config.bridge_allow_group_chat:
+            enabled_group_bridge_tools = (
+                group_override
+                if group_override is not None
+                else runtime_config.enabled_group_bridge_tools
+            )
     proxy = _coerce_str(provider_config.get("proxy"), "")
 
     raw_timeout = provider_config.get("timeout")
@@ -388,6 +443,10 @@ def resolve_effective_provider_options(
         timeout=timeout,
         enabled_mcp_servers=enabled_mcp_servers,
         mcp_servers_overridden=mcp_servers_overridden,
+        enabled_bridge_tools=enabled_bridge_tools,
+        bridge_tools_override=private_override,
+        enabled_group_bridge_tools=enabled_group_bridge_tools,
+        group_bridge_tools_override=group_override,
     )
 
 
@@ -402,6 +461,8 @@ def compute_config_sig(
     disable_slash_commands: bool,
     settings_hash: str,
     mcp_sources_hash: str,
+    bridge_enabled_for_turn: bool = False,
+    effective_bridge_tools: tuple[str, ...] = (),
 ) -> str:
     """Compute a deterministic SHA-256 signature for warm-process compatibility checks."""
     payload = {
@@ -414,6 +475,8 @@ def compute_config_sig(
         "disable_slash_commands": disable_slash_commands,
         "settings_hash": settings_hash,
         "mcp_sources_hash": mcp_sources_hash,
+        "bridge_enabled_for_turn": bridge_enabled_for_turn,
+        "effective_bridge_tools": sorted(set(effective_bridge_tools)),
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()

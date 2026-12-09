@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import copy
 from collections.abc import Mapping
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,9 @@ from astrbot.api.star import Context, Star
 from astrbot.core.provider.register import provider_cls_map, provider_registry
 
 if __package__:
+    from .agy_provider import bridge_context
+    from .agy_provider.bridge_service import BridgeService
+    from .agy_provider.bridge_tools import build_mcp_tool_schemas, format_chat_bridge_tools
     from .agy_provider.call_log_service import CallLogService, call_log_config_dict
     from .agy_provider.config import DEFAULT_CONFIG_TMPL, PROVIDER_TYPE_NAME
     from .agy_provider.provider import (
@@ -24,6 +29,9 @@ if __package__:
         clear_active_llm_event,
     )
 else:
+    from agy_provider import bridge_context
+    from agy_provider.bridge_service import BridgeService
+    from agy_provider.bridge_tools import build_mcp_tool_schemas, format_chat_bridge_tools
     from agy_provider.call_log_service import CallLogService, call_log_config_dict
     from agy_provider.config import DEFAULT_CONFIG_TMPL, PROVIDER_TYPE_NAME
     from agy_provider.provider import (
@@ -92,10 +100,40 @@ class Main(Star):
         if not hasattr(self, "config") or self.config is None:
             self.config = config if config is not None else {}
         self._call_log_service = CallLogService()
+        self._bridge: BridgeService | None = None
+        self._lifecycle_lock = asyncio.Lock()
 
     async def initialize(self) -> None:
         """Publish plugin runtime config, register adapter, and rebind instances on hot reload."""
+        async with self._lifecycle_lock:
+            await self._stop_bridge()
+            await self._initialize()
+
+    async def _stop_bridge(self) -> None:
+        if self._bridge is not None:
+            await self._bridge.stop()
+            self._bridge = None
+
+    async def _initialize(self) -> None:
         runtime_cfg = RUNTIME_CONFIG_STORE.update(getattr(self, "config", None))
+        if runtime_cfg.bridge_enabled:
+            if __package__:
+                from .agy_provider.bridge_executor import execute_bridge_tool
+            else:
+                from agy_provider.bridge_executor import execute_bridge_tool
+
+            self._bridge = BridgeService(
+                partial(
+                    execute_bridge_tool,
+                    bridge_tool_timeout_seconds=runtime_cfg.bridge_tool_timeout_seconds,
+                ),
+                lambda slot, turn: build_mcp_tool_schemas(
+                    slot.allowed_tool_names,
+                    turn.host_tools_by_name if turn else {},
+                    self.context.get_llm_tool_manager(),
+                ),
+            )
+            await self._bridge.start(len(runtime_cfg.enabled_bridge_tools))
         await self._call_log_service.start(
             runtime_cfg,
             data_dir=_resolve_plugin_data_dir(),
@@ -158,6 +196,10 @@ class Main(Star):
 
     async def terminate(self) -> None:
         """Persist reload handoff on host ProviderManager and terminate managed providers."""
+        async with self._lifecycle_lock:
+            await self._terminate()
+
+    async def _terminate(self) -> None:
         try:
             pm = getattr(self.context, "provider_manager", None)
             if pm is not None:
@@ -188,12 +230,21 @@ class Main(Star):
             except Exception as exc:
                 logger.warning("Failed to stop CallLogService during unload: %s", exc)
             clear_active_llm_event()
+            bridge_context.clear_context()
+            await self._stop_bridge()
             _unregister_provider_adapter()
 
     @filter.on_llm_request()
     async def on_agy_llm_request(self, event: AstrMessageEvent, req: Any) -> None:
         """Bind active chat event so AgyCliProvider can push pre-tool progress messages."""
-        if not RUNTIME_CONFIG_STORE.get().send_pre_tool_progress:
+        runtime = RUNTIME_CONFIG_STORE.get()
+        if runtime.bridge_enabled:
+            bridge_context.capture_request(
+                event, req, self.context, self._review_enabled(event), self._bridge
+            )
+        else:
+            bridge_context.clear_context()
+        if not runtime.send_pre_tool_progress:
             clear_active_llm_event()
             return
         get_platform = getattr(event, "get_platform_name", None)
@@ -225,10 +276,37 @@ class Main(Star):
             reply_with_quote=reply_with_quote,
         )
 
+    def _review_enabled(self, event: AstrMessageEvent) -> bool:
+        try:
+            cfg = self.context.get_config(umo=event.unified_msg_origin)
+            return bool(cfg.get("content_safety", {}).get("also_use_in_response", False))
+        except Exception:
+            return True
+
+    if hasattr(filter, "on_agent_begin"):
+
+        @filter.on_agent_begin()
+        async def on_agy_agent_begin(self, event: AstrMessageEvent, run_context: Any) -> None:
+            if RUNTIME_CONFIG_STORE.get().bridge_enabled:
+                if not bridge_context.matches_event(event):
+                    bridge_context.capture_request(
+                        event, None, self.context, self._review_enabled(event), self._bridge
+                    )
+                bridge_context.capture_run(event, run_context)
+
+    if hasattr(filter, "on_agent_done"):
+
+        @filter.on_agent_done()
+        async def on_agy_agent_done(
+            self, event: AstrMessageEvent, run_context: Any, resp: Any
+        ) -> None:
+            bridge_context.clear_context()
+
     @filter.on_llm_response()
     async def on_agy_llm_response(self, event: AstrMessageEvent, resp: Any) -> None:
         """Clean up any unconsumed task-local event binding after the LLM call completes."""
         del event, resp
+        bridge_context.clear_context()
         clear_active_llm_event()
 
     def _iter_managed_providers(self) -> list[AgyCliProvider]:
@@ -254,6 +332,28 @@ class Main(Star):
         """Antigravity CLI Provider 运维指令组"""
 
     @filter.permission_type(filter.PermissionType.ADMIN)
+    @agy.command("tools")
+    async def agy_tools(self, event: AstrMessageEvent):
+        """查看宿主工具目录与 Bridge 全局白名单"""
+        runtime = RUNTIME_CONFIG_STORE.get()
+        catalog = await format_chat_bridge_tools(
+            runtime.enabled_bridge_tools,
+            runtime.enabled_group_bridge_tools,
+            self.context.get_llm_tool_manager(),
+        )
+        yield event.plain_result(f"bridge: {self._bridge_status()}\n{catalog}")
+
+    def _bridge_status(self) -> str:
+        if self._bridge is None:
+            return "disabled"
+        if self._bridge.url:
+            count = len(RUNTIME_CONFIG_STORE.get().enabled_bridge_tools)
+            return f"{self._bridge.url} (enabled, whitelist={count})"
+        if self._bridge.last_error:
+            return f"enabled (bind failed: {self._bridge.last_error})"
+        return "disabled"
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
     @agy.command("status")
     async def agy_status(self, event: AstrMessageEvent):
         """查看受管 agy Provider 暖进程、熔断器与 MCP 白名单状态"""
@@ -265,6 +365,10 @@ class Main(Star):
             f"Agy CLI Provider 状态 (受管实例: {len(managed)})",
             f"enabled_mcp_servers: {mcp_list}",
             self._call_log_service.get_status_line(),
+            f"bridge: {self._bridge_status()}",
+            "group_bridge: "
+            f"bridge_allow_group_chat={str(runtime_cfg.bridge_allow_group_chat).lower()} "
+            f"whitelist={len(runtime_cfg.enabled_group_bridge_tools)}",
         ]
         if not managed:
             lines.append("当前无已启用的 agy_cli_chat_completion 实例。")
@@ -282,6 +386,12 @@ class Main(Star):
             if st.get("mcp_servers_overridden"):
                 prov_mcp = ", ".join(st.get("enabled_mcp_servers") or ()) or "(none)"
                 mcp_override_suffix = f" mcp={prov_mcp}"
+            if st.get("bridge_tools_overridden"):
+                tools = ", ".join(st.get("enabled_bridge_tools") or ()) or "(none)"
+                mcp_override_suffix += f" bridge_tools={tools}"
+            if st.get("group_bridge_tools_overridden"):
+                group_tools = ", ".join(st.get("enabled_group_bridge_tools") or ()) or "(none)"
+                mcp_override_suffix += f" group_bridge_tools={group_tools}"
             lines.append(
                 f"- [{st['id']}] model={st['model'] or '(default)'} "
                 f"modalities={st['modalities']} warm={pool_st['warm_count']} "

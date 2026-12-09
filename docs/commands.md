@@ -13,12 +13,19 @@
 | 命令 | 权限 | 说明 |
 |---|---|---|
 | `/agy status` | 管理员 | 查看所有受管 `agy_cli_chat_completion` 实例的模型、有效模态、暖进程池详情、熔断器状态、MCP 白名单与本地调用日志观测页状态。 |
+| `/agy tools` | 管理员 | 查看 Bridge 工具目录、白名单和硬屏蔽原因。 |
 | `/agy reset`（等价于 `/agy reset all`） | 管理员 | 关闭所有受管实例的常驻暖进程并清空熔断器状态（下轮对话自动冷启动重建上下文）。 |
 | `/agy reset cb` | 管理员 | 仅清空熔断器冷却状态，**保留**现有常驻暖进程不断开。 |
 
 ---
 
+### `/agy tools`（管理员）
+
+`/agy tools` 分别显示私聊与群聊的全局名单。`[ALLOW]` 表示已列入名单，`[DENY]` 表示未列入，`[MISSING]` 指列入但未发现的工具。群名单中 `[ALLOW]` 条目可能另带 `[BLOCKED: admin]` 或 `[BLOCKED: policy_unavailable]`，分别表示宿主策略要求管理员或策略读取失败。两种情况都拒调。硬屏蔽显示具体原因，群名单中已列入的硬屏蔽项另带 `[LISTED]`。`[HIGH-RISK]` 提醒管理员核实工具实际行为。每次调用还须通过模型名单、本轮宿主可见工具集及发言人权限检查。宿主工具热更新后可用 `/agy reset` 刷新暖进程。
+
 ## 1. `/agy status`
+
+监听成功时显示 `bridge: http://127.0.0.1:<port> (enabled, whitelist=N)`，N 是全局私聊名单条目数。关闭时显示 `bridge: disabled`，绑定失败时显示 `bridge: enabled (bind failed: <reason>)`。独立的 `group_bridge:` 行显示群开关与全局群名单计数。模型覆盖显示 `bridge_tools=` 或 `group_bridge_tools=`，显式空名单显示 `(none)`。
 
 展示当前插件运行态摘要，典型输出如下：
 
@@ -26,6 +33,8 @@
 Agy CLI Provider 状态 (受管实例: 1)
 enabled_mcp_servers: google_lens, memewiki
 call_log: http://127.0.0.1:18765/ (enabled)
+bridge: disabled
+group_bridge: bridge_allow_group_chat=false whitelist=0
 - [agy_cli/gemini-4-hydrogen-high] model=gemini-4-hydrogen-high modalities=['text', 'image'] warm=2 cb=CLOSED
   • USER_SESSION_EXAMPLE_0001 pid=18420 cid=9a7b3c12 turns=6 idle=42s
   • GROUP_SESSION_EXAMPLE_0002 pid=19104 cid=4f0e88d1 turns=3 idle=115s
