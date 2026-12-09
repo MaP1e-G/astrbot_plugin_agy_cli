@@ -454,6 +454,8 @@ def _ensure_astrbot_stubs() -> None:
 
             return deco
 
+        on_agent_begin = on_llm_request
+
         @staticmethod
         def on_llm_response(*_args: Any, **_kwargs: Any):
             def deco(fn):

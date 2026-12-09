@@ -5,8 +5,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import shutil
+import stat
+import sys
 import tempfile
+import threading
 import time
+import weakref
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -44,7 +50,7 @@ def compute_media_scope(
     return f"s_{hashlib.sha256(key_payload).hexdigest()[:16]}"
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, weakref_slot=True)
 class WorkspacePaths:
     """Resolved paths inside the isolated agy CLI workspace."""
 
@@ -179,6 +185,179 @@ def ensure_nomcp_workspace(workspace_dir: Path) -> WorkspacePaths:
     if not _file_matches_bytes(paths.mcp_config_path, empty_payload):
         atomic_write_bytes(paths.mcp_config_path, empty_payload)
     return paths
+
+
+_snapshot_lock = threading.Lock()
+_leased_workspaces: weakref.WeakValueDictionary[int, WorkspacePaths] = weakref.WeakValueDictionary()
+_snapshot_cache: dict[tuple[Path, Path, tuple[str, ...]], tuple[tuple, Path]] = {}
+
+
+def _check_snapshot_path(path: Path) -> None:
+    if _is_symlink_or_junction(path):
+        raise AgyProviderError(f"Bridge workspace links are not supported: {path}")
+
+
+def _mcp_servers(path: Path) -> dict[str, Any]:
+    _check_snapshot_path(path)
+    if not path.exists():
+        return {}
+    mapping = json.loads(path.read_text(encoding="utf-8-sig"))
+    servers = mapping.get("mcpServers", {}) if isinstance(mapping, dict) else None
+    if not isinstance(servers, dict):
+        raise AgyProviderError(f"Invalid MCP server configuration: {path}")
+    return servers
+
+
+def _encode_servers(servers: dict[str, Any]) -> bytes:
+    return json.dumps({"mcpServers": servers}, ensure_ascii=False, sort_keys=True).encode()
+
+
+def _bridge_snapshot_inputs(
+    agents: Path, allowed: frozenset[str]
+) -> tuple[dict[Path, bytes], dict[Path, Path]]:
+    """Return generated configs and source paths relative to the snapshot .agents."""
+    direct = _mcp_servers(agents / "mcp_config.json")
+    if "astrbot_bridge" in direct:
+        logger.warning("Workspace MCP name astrbot_bridge is reserved for the built-in adapter")
+    servers = {name: entry for name, entry in direct.items() if name in allowed}
+    interpreter = Path(sys.executable)
+    if os.name == "nt" and interpreter.with_name("pythonw.exe").is_file():
+        interpreter = interpreter.with_name("pythonw.exe")
+    adapter = Path(__file__).resolve().parents[1] / "mcp_servers" / "astrbot_bridge_adapter.py"
+    servers["astrbot_bridge"] = {"command": str(interpreter), "args": [str(adapter)]}
+    generated = {Path("mcp_config.json"): _encode_servers(servers)}
+    sources: dict[Path, Path] = {}
+    plugins = agents / "plugins"
+    _check_snapshot_path(plugins)
+    if not plugins.is_dir():
+        return generated, sources
+    for plugin in sorted(plugins.iterdir()):
+        _check_snapshot_path(plugin)
+        if not plugin.is_dir():
+            continue
+        config_path = plugin / "mcp_config.json"
+        entries = _mcp_servers(config_path)
+        if not entries:
+            continue
+        for item in (
+            plugin / ".antigravity-plugin",
+            plugin / ".antigravity-plugin/plugin.json",
+            plugin / "plugin.json",
+        ):
+            _check_snapshot_path(item)
+        name = _resolve_plugin_name(plugin, hashlib.sha256())
+        selected = {key: val for key, val in entries.items() if f"{name}_{key}" in allowed}
+        if not selected:
+            continue
+        generated[config_path.relative_to(agents)] = _encode_servers(selected)
+        for directory, subdirs, filenames in os.walk(plugin):
+            for subdir in subdirs:
+                _check_snapshot_path(Path(directory) / subdir)
+            for filename in filenames:
+                source = Path(directory) / filename
+                _check_snapshot_path(source)
+                if not source.is_file():
+                    raise AgyProviderError(f"Unsupported workspace plugin entry: {source}")
+                if source != config_path:
+                    sources[source.relative_to(agents)] = source
+    return generated, sources
+
+
+def ensure_bridge_workspace(
+    workspace_dir: Path, data_dir: Path, enabled_mcp_servers: Iterable[str], *, lease: bool = False
+) -> WorkspacePaths:
+    """Publish a complete, content-addressed snapshot; reuse it on metadata-only warm checks."""
+    validate_clean_workspace(workspace_dir)
+    agents = workspace_dir.resolve() / ".agents"
+    root = data_dir.resolve() / "workspace_bridges"
+    _check_snapshot_path(root)
+    allowed = frozenset(enabled_mcp_servers)
+    key = (agents, root, tuple(sorted(allowed)))
+    with _snapshot_lock:
+        generated, sources = _bridge_snapshot_inputs(agents, allowed)
+        metadata = []
+        for relative, source in sorted(sources.items()):
+            info = source.stat()
+            metadata.append((relative, info.st_size, info.st_mtime_ns, info.st_mode))
+        signature = (tuple(sorted(generated.items())), tuple(metadata))
+        cached = _snapshot_cache.get(key)
+        if cached and cached[0] == signature and cached[1].is_dir():
+            directory = cached[1]
+        else:
+            root.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=root, prefix="staging-") as scratch:
+                stage = Path(scratch) / "workspace"
+                (stage / ".media_cache").mkdir(parents=True)
+                digest = hashlib.sha256()
+                for relative in sorted(generated.keys() | sources.keys()):
+                    dest = stage / ".agents" / relative
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    if relative in generated:
+                        dest.write_bytes(generated[relative])
+                    else:
+                        shutil.copy2(sources[relative], dest)
+                    # Include executable mode and unambiguously framed file names/content.
+                    with dest.open("rb") as stream:
+                        content_hash = hashlib.file_digest(stream, "sha256").hexdigest()
+                    mode = stat.S_IMODE(dest.stat().st_mode) & ~0o222
+                    digest.update(json.dumps([relative.as_posix(), mode, content_hash]).encode())
+                    dest.chmod(mode)
+                directory = root / ("wb_" + digest.hexdigest()[:16])
+                _check_snapshot_path(directory)
+                if not directory.exists():
+                    try:
+                        stage.rename(directory)
+                    except OSError:
+                        if not directory.is_dir():
+                            raise
+            if len(_snapshot_cache) >= 128:
+                _snapshot_cache.pop(next(iter(_snapshot_cache)))
+            _snapshot_cache[key] = (signature, directory)
+        _check_snapshot_path(directory)
+        validate_clean_workspace(directory)
+        paths = WorkspacePaths(
+            directory,
+            directory / ".media_cache",
+            directory / ".agents",
+            directory / ".agents/mcp_config.json",
+        )
+        if lease:
+            _leased_workspaces[id(paths)] = paths
+        return paths
+
+
+def prune_bridge_workspaces(
+    data_dir: Path, protected: Iterable[Path], *, min_age_seconds: float = 3600
+) -> int:
+    """Remove aged snapshot directories outside the caller's live/pending reference set."""
+    root = data_dir.resolve() / "workspace_bridges"
+    if not root.is_dir() or _is_symlink_or_junction(root):
+        return 0
+    keep = {path.resolve() for path in protected}
+    cutoff = time.time() - min_age_seconds
+    count = 0
+
+    def retry_readonly(func, path, error):
+        if not isinstance(error, PermissionError) or _is_symlink_or_junction(Path(path)):
+            raise error
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
+
+    with _snapshot_lock:
+        keep.update(paths.workspace_dir for paths in _leased_workspaces.values())
+        for directory in root.iterdir():
+            if not re.fullmatch(r"wb_[0-9a-f]{16}", directory.name):
+                continue
+            if _is_symlink_or_junction(directory) or not directory.is_dir():
+                continue
+            if directory.resolve() in keep or directory.stat().st_mtime > cutoff:
+                continue
+            try:
+                shutil.rmtree(directory, onexc=retry_readonly)
+                count += 1
+            except OSError as exc:
+                logger.warning("Failed to prune bridge workspace %s: %s", directory, exc)
+    return count
 
 
 def _read_json_for_hash(

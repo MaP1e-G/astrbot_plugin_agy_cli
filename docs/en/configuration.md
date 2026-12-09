@@ -8,7 +8,7 @@
 
 ---
 
-## 1. Plugin-Level Global Settings (All 27 Keys)
+## 1. Plugin-Level Global Settings
 
 ### Runtime & Model Defaults
 
@@ -74,6 +74,22 @@
 > - **Config signature isolation & plugin reload**: `call_log_*` settings are excluded from `compute_config_sig()` (so in-process config updates do not invalidate warm-session fingerprints); however, saving plugin settings in the AstrBot WebUI triggers a full plugin reload (`Main.terminate()` -> `Main.initialize()`), which recreates managed Provider instances and their warm process pools.
 
 ---
+
+### MCP bridge for private and group chats
+
+| Plugin option | Default | Behavior |
+|---|---|---|
+| `bridge_enabled` | `false` | Master switch. Disabling it turns off bridging for every model. |
+| `enabled_bridge_tools` | `[]` | Host tool names allowed in stateful private chats. |
+| `bridge_allow_group_chat` | `false` | Group-chat switch. Group chats also require `bridge_enabled`. |
+| `enabled_group_bridge_tools` | `[]` | Host tool names allowed in stateful group chats, including built-in tools such as `get_group_message_history` and third-party group tools. |
+| `bridge_tool_timeout_seconds` | `60` | Tool deadline in seconds, clamped to `5..300`. Queue time counts toward the limit. The turn deadline and the tool's own timeout also apply. |
+
+In `custom_extra_body`, `enabled_bridge_tools` overrides the private list and `enabled_group_bridge_tools` overrides the group list. Omit a field to inherit its global list or set `[]` to clear that list for the model. The warm-process configuration signature uses the sorted, deduplicated effective list for the current chat. Captions, compression, and other stateless requests keep their native MCP configuration. The plugin manages the reserved `astrbot_bridge` name. Native servers use `enabled_mcp_servers`.
+
+Host tools with the `admin` policy are blocked for every group member. Administrators must check whether a tool reads personal data or expands its actions based on identity. Use `/agy tools` to inspect membership, current policy, and high-risk indicators. [Permissions and trust](architecture.md)
+
+> Group members share a warm process. The host checks the active speaker’s permissions when it receives a request and cannot verify which turn issued it. A delayed request from a previous turn may execute as the current member. This risk has not been quantified. Allow only read-only tools shared by the current group. Keep tools that access personal data using the caller’s identity, assign tasks, proactively send messages, write files, or run commands off the group list. Verify what a third-party tool actually does before adding it.
 
 ## 2. Provider & Per-Model Settings in AstrBot
 

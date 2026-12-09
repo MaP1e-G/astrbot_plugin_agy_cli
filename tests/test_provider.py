@@ -836,3 +836,119 @@ async def test_text_chat_preserves_slash_command_before_internal_media_path(
         assert "media_sessions" not in resp.completion_text
     finally:
         await provider.terminate()
+
+
+async def test_proactive_bare_session_id_canonicalizes_to_umo_and_reuses_warm_process(
+    tmp_path: Path,
+) -> None:
+    """Proactive replies passing bare event.session_id must share the UMO warm process."""
+    from types import SimpleNamespace
+
+    import main as plugin_main
+    from agy_provider.config import PluginRuntimeConfig as FreshRuntimeConfig
+    from agy_provider.config import RuntimeConfigStore as FreshConfigStore
+    from agy_provider.provider import AgyCliProvider as FreshAgyCliProvider
+    from agy_provider.provider import clear_canonical_session
+    from agy_provider.security import McpDiscoveryRoots as FreshMcpDiscoveryRoots
+    from tests.test_runner import FakeAgyProcess
+
+    spawned: list[FakeAgyProcess] = []
+
+    def _turn(text: str) -> list[dict[str, Any]]:
+        return [
+            {"event": "init", "conversation_id": "cid-proactive"},
+            {
+                "event": "result",
+                "result": {
+                    "conversation_id": "cid-proactive",
+                    "status": "SUCCESS",
+                    "response": text,
+                },
+            },
+        ]
+
+    async def factory(*_cmd: str, **_kwargs: Any) -> FakeAgyProcess:
+        proc = FakeAgyProcess(scripted_turns=[_turn("r1"), _turn("r2"), _turn("r3")])
+        spawned.append(proc)
+        return proc
+
+    roots = FreshMcpDiscoveryRoots(
+        workspace_dir=tmp_path / "ws",
+        global_config_dir=tmp_path / "global_cfg",
+        builtin_plugins_dir=tmp_path / "builtin_plugins",
+        global_settings_path=tmp_path / "global_settings.json",
+    )
+    store = FreshConfigStore(
+        FreshRuntimeConfig.from_mapping(
+            {"executable": "agy", "workspace_dir": str(tmp_path / "ws")}
+        )
+    )
+    provider = FreshAgyCliProvider(
+        {"id": "agy_group", "model": "gemini-4-hydrogen-high"},
+        {},
+        config_store=store,
+        data_dir=tmp_path / "data",
+        process_factory=factory,
+        mcp_discovery_roots=roots,
+    )
+    umo = "agy-cli:GroupMessage:GROUP42"
+    bare = "GROUP42"
+    event = SimpleNamespace(
+        unified_msg_origin=umo,
+        session_id=bare,
+        get_platform_name=lambda: "qq_official",
+    )
+    fake_plugin = SimpleNamespace(context=SimpleNamespace(get_config=lambda **_: {}))
+    try:
+        # Turn 1: @mention path passes full UMO
+        await plugin_main.Main.on_agy_llm_request(
+            fake_plugin,  # type: ignore[arg-type]
+            event,  # type: ignore[arg-type]
+            SimpleNamespace(session_id=umo),
+        )
+        r1 = await provider.text_chat(prompt="hello", session_id=umo)
+        assert r1.completion_text == "r1"
+        assert len(spawned) == 1
+
+        # Turn 2: proactive reply passes bare group_id, with an interleaved stateless compression
+        await plugin_main.Main.on_agy_llm_request(
+            fake_plugin,  # type: ignore[arg-type]
+            event,  # type: ignore[arg-type]
+            SimpleNamespace(session_id=bare),
+        )
+        comp = await provider.text_chat(prompt="summarize", session_id=None, persist=False)
+        assert comp.completion_text == "r1"
+        assert len(spawned) == 2
+
+        history = [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "r1"}]
+        r2 = await provider.text_chat(prompt="follow-up", contexts=history, session_id=bare)
+        assert r2.completion_text == "r2"
+        # Reused Turn 1's warm process instead of spawning a duplicate bare-key warm process
+        assert len(spawned) == 2
+        status = provider.get_status()["pool"]
+        assert status["warm_count"] == 1
+        assert status["warm_sessions"][0]["num_turns"] == 2
+
+        # Turn 3: streaming proactive reply also reuses the same warm process
+        await plugin_main.Main.on_agy_llm_request(
+            fake_plugin,  # type: ignore[arg-type]
+            event,  # type: ignore[arg-type]
+            SimpleNamespace(session_id=bare),
+        )
+        history2 = [
+            *history,
+            {"role": "user", "content": "follow-up"},
+            {"role": "assistant", "content": "r2"},
+        ]
+        chunks = [
+            item
+            async for item in provider.text_chat_stream(
+                prompt="stream-next", contexts=history2, session_id=bare
+            )
+        ]
+        assert chunks[-1].completion_text == "r3"
+        assert len(spawned) == 2
+        assert provider.get_status()["pool"]["warm_sessions"][0]["num_turns"] == 3
+    finally:
+        clear_canonical_session()
+        await provider.terminate()

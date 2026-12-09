@@ -126,6 +126,36 @@
     "hint": "开启后（仅在关闭 AstrBot 流式输出且未开启回复内容审核时生效），当 agy 在调用搜索/读图/MCP 等内部工具前先输出过渡句（如“我先查查看”）时，立即先发给用户，工具完成后再将最终答复作为第二条消息发出（单轮最多先发 2 次，自动去重避免重复文本）。",
     "default": true
   },
+  "bridge_enabled": {
+    "description": "启用 AstrBot 工具 MCP Bridge",
+    "type": "bool",
+    "hint": "允许有状态对话通过本机 Bridge 调用白名单中的 AstrBot 工具。",
+    "default": false
+  },
+  "enabled_bridge_tools": {
+    "description": "私聊允许桥接的 AstrBot 工具名",
+    "type": "list",
+    "hint": "填写完整工具名。空列表关闭工具访问，单模型可通过 custom_extra_body.enabled_bridge_tools 覆盖。",
+    "default": []
+  },
+  "bridge_allow_group_chat": {
+    "description": "允许群聊使用 AstrBot 工具 MCP Bridge",
+    "type": "bool",
+    "hint": "同群成员共用暖进程。宿主按收到请求时的活跃发言人校验权限，无法验证请求最初属于哪一轮。上一轮的迟到请求可能以当前成员身份执行，风险尚未量化。建议仅放行当前群共享的只读工具。请勿放行会按个人身份访问数据、归属任务、主动发送、写入文件或执行命令的工具。添加第三方工具前，请核实其实际行为。",
+    "default": false
+  },
+  "enabled_group_bridge_tools": {
+    "description": "群聊允许桥接的 AstrBot 工具名",
+    "type": "list",
+    "hint": "填写本群共享的工具名。单模型通过 custom_extra_body.enabled_group_bridge_tools 覆盖，显式空列表清空。",
+    "default": []
+  },
+  "bridge_tool_timeout_seconds": {
+    "description": "桥接工具超时秒数",
+    "type": "int",
+    "hint": "每次工具调用含排队在内的时间上限（5 至 300 秒），同时受当轮剩余时间约束。",
+    "default": 60
+  },
   "call_log_enabled": {
     "description": "启用本地调用日志与观测页",
     "type": "bool",

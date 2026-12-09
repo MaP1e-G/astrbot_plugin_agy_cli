@@ -42,6 +42,10 @@
 - **纵深安全边界** — 固定独立隔离工作区（脏目录拒启与软链/Junction 防护）、每会话独立图片读写目录、`--settings` 显式封禁命令执行与文件写入、按三来源（工作区 / 全局 / 内置插件）自动发现并实行最小权限 MCP 白名单、下载路径内置 SSRF 防护与私有网段拦截。
 - **即插即用的本地 MCP 扩展** — 内置两个零额外依赖的本地 `stdio` MCP Server（[Google Lens 识图](mcp_servers/README.md) 与 [MemeWiki 热梗词典](mcp_servers/README.md)），通过 `enabled_mcp_servers` 白名单热切换，无需修改核心代码。
 
+## 在私聊和群聊中使用 AstrBot 工具
+
+开启 `bridge_enabled` 后，有状态私聊使用 `enabled_bridge_tools`。群聊需另行开启 `bridge_allow_group_chat` 并配置 `enabled_group_bridge_tools`，两份名单默认均为空。同群成员正常交替时复用暖进程，每次调用按当前发言人重新鉴权，宿主标为 `admin` 的工具在群聊中一律拒绝。加入群名单前，请确认工具仅读取当前群共享的数据。管理员可用 `/agy tools` 核对名单与屏蔽原因。[配置参考](docs/configuration.md) · [权限与信任范围](docs/architecture.md)
+
 ## 开始使用
 
 1. **准备 `agy` CLI**：确认宿主机已安装官方 `agy` CLI 并完成登录（终端运行 `agy --version` 与 `agy models` 可正常返回）。

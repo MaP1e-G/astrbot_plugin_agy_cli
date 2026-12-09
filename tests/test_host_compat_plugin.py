@@ -148,7 +148,7 @@ class TestHostCompatPluginLifecycle(unittest.IsolatedAsyncioTestCase):
         )
 
         # Each subcommand MUST pass CommandFilter.init_handler_md(eval_str=True) and bind ADMIN
-        for name in ("agy_status", "agy_reset"):
+        for name in ("agy_status", "agy_reset", "agy_tools"):
             md = by_name[name]
             cmd_filters = [f for f in md.event_filters if isinstance(f, CommandFilter)]
             self.assertEqual(len(cmd_filters), 1)

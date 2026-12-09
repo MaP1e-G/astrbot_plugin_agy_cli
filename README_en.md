@@ -42,6 +42,10 @@
 - **Defense-in-depth security** — Enforces an isolated clean workspace (dirty-root rejection & symlink/junction guard), per-session media directories, explicit `--settings` deny rules for shell commands and file writes, 3-source MCP discovery with default-deny allowlisting, and SSRF protection with private-network blocking on media downloads.
 - **Hot-attachable local MCP servers** — Includes two zero-extra-dependency local `stdio` MCP servers ([Google Lens](mcp_servers/README.md) and [MemeWiki](mcp_servers/README.md)), toggleable at runtime through `enabled_mcp_servers`.
 
+## AstrBot tools in private and group chats
+
+With `bridge_enabled` on, stateful private chats use `enabled_bridge_tools`. For group chats, also enable `bridge_allow_group_chat` and set `enabled_group_bridge_tools`. Both lists default to empty. Members of a group reuse one warm process. The bridge checks each call with the active speaker’s permissions and blocks host `admin` tools for everyone in the group. Before adding a tool, confirm it reads only information shared by that group. Administrators can inspect both lists and blocked reasons with `/agy tools`. [Configuration](docs/en/configuration.md) · [Permissions and trust](docs/en/architecture.md)
+
 ## Quick start
 
 1. **Prepare `agy` CLI**: Ensure the official `agy` CLI is installed and signed in on the host (`agy --version` and `agy models` succeed in your terminal).

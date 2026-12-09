@@ -8,7 +8,7 @@
 
 ---
 
-## 1. 插件级全局配置（全部 27 项）
+## 1. 插件级全局配置
 
 ### 运行环境与模型参数
 
@@ -74,6 +74,22 @@
 > - **配置签名隔离与插件重载行为**：`call_log_*` 字段**不**计入 `compute_config_sig()`（因此运行期内存配置更新不会使暖会话的配置指纹失效）；但请注意，在 AstrBot WebUI 中保存插件配置会触发宿主执行完整插件重载（`Main.terminate()` → `Main.initialize()`），该过程会重建托管的 Provider 实例及其暖进程池。
 
 ---
+
+### 私聊与群聊 MCP Bridge
+
+| 插件选项 | 默认值 | 行为 |
+|---|---|---|
+| `bridge_enabled` | `false` | 总开关。关闭时所有模型均停用 Bridge。 |
+| `enabled_bridge_tools` | `[]` | 有状态私聊允许的宿主工具名。 |
+| `bridge_allow_group_chat` | `false` | 群聊独立开关，须同时开启 `bridge_enabled`。 |
+| `enabled_group_bridge_tools` | `[]` | 有状态群聊允许的宿主工具名，可填写内置或第三方群工具，例如 `get_group_message_history`。 |
+| `bridge_tool_timeout_seconds` | `60` | 单次工具调用的秒数上限，范围 `5..300`。排队时间计入上限，也受本轮剩余时间和工具自身超时约束。 |
+
+模型在 `custom_extra_body` 中分别用 `enabled_bridge_tools` 与 `enabled_group_bridge_tools` 覆盖对应名单。省略字段时继承该类会话的全局名单，显式 `[]` 清空该模型对应的名单。工具名去重与排序后用于暖进程配置签名。图说、压缩和无状态请求沿用原生 MCP 配置。`astrbot_bridge` 是插件托管的保留名，原生 MCP 使用 `enabled_mcp_servers`。
+
+宿主标为 `admin` 的工具对所有群成员均被阻止。工具内部若根据身份读取个人数据或扩大操作范围，管理员需自行核实其行为。用 `/agy tools` 查看名单、当前策略与高风险提示。[权限与信任范围](architecture.md)
+
+> 同群成员共用暖进程。宿主按收到请求时的活跃发言人校验权限，无法验证请求最初属于哪一轮。上一轮的迟到请求可能以当前成员身份执行，风险尚未量化。建议仅放行当前群共享的只读工具。请勿放行会按个人身份访问数据、归属任务、主动发送、写入文件或执行命令的工具。添加第三方工具前，请核实其实际行为。
 
 ## 2. AstrBot 服务商与单模型级配置
 

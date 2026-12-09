@@ -16,6 +16,8 @@ from typing import Any
 from astrbot.api import logger
 from astrbot.core.provider.entities import LLMResponse
 
+from .bridge_context import BridgeContext
+from .bridge_service import ActiveTurnBinding, BridgeService, ProcessBridgeSession
 from .call_log_telemetry import (
     CallLogRecorder,
     CallLogRecorderProtocol,
@@ -58,13 +60,16 @@ from .media import MediaCacheManager
 from .protocol import UsageTracker
 from .security import (
     McpDiscoveryRoots,
+    WorkspacePaths,
     audit_global_settings,
     build_settings_dict,
     compute_media_scope,
     discover_mcp_servers,
+    ensure_bridge_workspace,
     ensure_nomcp_workspace,
     init_workspace,
     is_valid_media_scope,
+    prune_bridge_workspaces,
     prune_settings_files,
     validate_clean_workspace,
     write_settings_file,
@@ -120,6 +125,9 @@ class SessionHandle:
     media_cache_dir: Path | None = None
     settings_path: Path | None = None
     closed: bool = False
+    bridge_service: BridgeService | None = None
+    bridge_slot: ProcessBridgeSession | None = field(default=None, repr=False)
+    bridge_workspace: WorkspacePaths | None = None
 
     @property
     def alive(self) -> bool:
@@ -150,6 +158,7 @@ class _TurnSecuritySetup:
     settings_path: Path
     settings_hash: str
     mcp_sources_hash: str
+    bridge_workspace: WorkspacePaths | None
 
 
 class AgyProcessPool:
@@ -272,6 +281,8 @@ class AgyProcessPool:
                     await sp.stderr_task
             return
         sp.closed = True
+        if sp.bridge_service is not None and sp.bridge_slot is not None:
+            await sp.bridge_service.revoke_process_slot(sp.bridge_slot.slot_id)
 
         stdin = getattr(sp.proc, "stdin", None)
         if stdin is not None and not getattr(stdin, "closed", False):
@@ -464,6 +475,9 @@ class AgyProcessPool:
                     max_files=self._settings_max_files,
                     max_age_seconds=self._settings_max_age_seconds,
                 )
+        if (reserve_for_spawn or to_close) and (self._data_dir / "workspace_bridges").is_dir():
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(prune_bridge_workspaces, self._data_dir, ())
         return reserved
 
     def _collect_protected_media_dirs(self, extra: Path | None = None) -> tuple[Path, ...]:
@@ -528,10 +542,16 @@ class AgyProcessPool:
         *,
         enable_url_read: bool,
         enabled_mcp_servers: tuple[str, ...] | None = None,
+        bridge_enabled_for_turn: bool = False,
         media_scope: str,
     ) -> _TurnSecuritySetup:
         ws_dir = self._resolve_workspace_dir(runtime_cfg)
-        ws_paths = init_workspace(ws_dir)
+        if bridge_enabled_for_turn:
+            ws_dir.mkdir(parents=True, exist_ok=True)
+            validate_clean_workspace(ws_dir)
+            workspace_dir = ws_dir.resolve()
+        else:
+            workspace_dir = init_workspace(ws_dir).workspace_dir
 
         if not is_valid_media_scope(media_scope):
             raise AgyProviderError(f"Invalid media session scope: {media_scope!r}")
@@ -544,7 +564,7 @@ class AgyProcessPool:
         if not session_media_dir.is_relative_to(media_sessions_root):
             raise AgyProviderError(f"Invalid media session scope: {media_scope!r}")
 
-        roots = self._mcp_discovery_roots or McpDiscoveryRoots.default(ws_paths.workspace_dir)
+        roots = self._mcp_discovery_roots or McpDiscoveryRoots.default(workspace_dir)
         if not self._audited_global_settings:
             audit_global_settings(roots.global_settings_path)
             self._audited_global_settings = True
@@ -553,10 +573,17 @@ class AgyProcessPool:
         effective_mcp = (
             runtime_cfg.enabled_mcp_servers if enabled_mcp_servers is None else enabled_mcp_servers
         )
-        exec_workspace_dir = ws_paths.workspace_dir
-        if not effective_mcp and discovery.workspace_server_ids:
+        exec_workspace_dir = workspace_dir
+        bridge_workspace = None
+        if bridge_enabled_for_turn:
+            bridge_workspace = ensure_bridge_workspace(
+                workspace_dir, self._data_dir, effective_mcp, lease=True
+            )
+            exec_workspace_dir = bridge_workspace.workspace_dir
+            effective_mcp = (*effective_mcp, "astrbot_bridge")
+        elif not effective_mcp and discovery.workspace_server_ids:
             nomcp_dir = (self._data_dir / "workspace_nomcp").resolve()
-            if nomcp_dir != ws_paths.workspace_dir:
+            if nomcp_dir != workspace_dir:
                 exec_workspace_dir = ensure_nomcp_workspace(nomcp_dir).workspace_dir
 
         settings_dict = build_settings_dict(
@@ -580,6 +607,7 @@ class AgyProcessPool:
             settings_path=settings_path,
             settings_hash=settings_hash,
             mcp_sources_hash=discovery.sources_hash,
+            bridge_workspace=bridge_workspace,
         )
 
     async def _spawn_session(
@@ -597,6 +625,10 @@ class AgyProcessPool:
         config_sig: str,
         system_hash: str,
         astrbot_conversation_id: str | None,
+        bridge_service: BridgeService | None,
+        bridge_identity: tuple[str, str] | None,
+        enabled_bridge_tools: tuple[str, ...],
+        chat_scope: tuple[str, str, str] | None,
     ) -> SessionHandle:
         args = build_cli_args(
             agy_cmd,
@@ -616,25 +648,41 @@ class AgyProcessPool:
             },
         )
         cwd = str(setup.workspace_dir)
+        # Bridge credentials are issued only by this pool, including nested launches.
+        env.pop("AGY_BRIDGE_URL", None)
+        env.pop("AGY_BRIDGE_BOOTSTRAP_TOKEN", None)
+        slot = None
+        if bridge_service is not None and bridge_identity is not None:
+            slot = bridge_service.allocate_process_slot(
+                *bridge_identity, enabled_bridge_tools, setup.media_cache_dir, chat_scope=chat_scope
+            )
+            env.update(
+                AGY_BRIDGE_URL=bridge_service.url, AGY_BRIDGE_BOOTSTRAP_TOKEN=slot.bootstrap_token
+            )
 
-        if self._process_factory is not None:
-            proc = await self._process_factory(
+        try:
+            launch = self._process_factory or asyncio.create_subprocess_exec
+            subprocess_options = (
+                {}
+                if self._process_factory
+                else {
+                    "stdin": asyncio.subprocess.PIPE,
+                    "stdout": asyncio.subprocess.PIPE,
+                    "stderr": asyncio.subprocess.PIPE,
+                    **windows_no_window_kwargs(),
+                }
+            )
+            proc = await launch(
                 *args,
                 cwd=cwd,
                 env=env,
                 limit=_STREAM_READER_LIMIT,
+                **subprocess_options,
             )
-        else:
-            proc = await asyncio.create_subprocess_exec(
-                *args,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                cwd=cwd,
-                env=env,
-                limit=_STREAM_READER_LIMIT,
-                **windows_no_window_kwargs(),
-            )
+        except BaseException:
+            if bridge_service is not None and slot is not None:
+                await self._run_shielded(bridge_service.revoke_process_slot(slot.slot_id))
+            raise
 
         sp = SessionHandle(
             key=key,
@@ -645,6 +693,9 @@ class AgyProcessPool:
             last_used_at=self._clock(),
             media_cache_dir=setup.media_cache_dir,
             settings_path=setup.settings_path,
+            bridge_service=bridge_service,
+            bridge_slot=slot,
+            bridge_workspace=setup.bridge_workspace,
         )
         sp.stderr_task = asyncio.create_task(self._drain_stderr(sp))
         self._active_handles[id(sp)] = sp
@@ -665,6 +716,9 @@ class AgyProcessPool:
         setup: _TurnSecuritySetup,
         resolved: ResolvedCliModelEffort,
         config_sig: str,
+        bridge_service: BridgeService | None,
+        effective_bridge_tools: tuple[str, ...],
+        chat_scope: tuple[str, str, str] | None,
     ) -> tuple[SessionHandle, ContextSyncPlan, bool, bool]:
         """Return (handle, plan, reused, pooled)."""
         if self._closing or turn_epoch != self._pool_epoch:
@@ -676,7 +730,15 @@ class AgyProcessPool:
             async with self._pool_lock:
                 cand = self._warm_pool.get(warm_key)
                 if cand is not None:
-                    if self._is_handle_expired(cand, runtime_cfg.idle_ttl_seconds):
+                    slot = cand.bridge_slot
+                    if (
+                        self._is_handle_expired(cand, runtime_cfg.idle_ttl_seconds)
+                        or cand.bridge_service is not bridge_service
+                        or (
+                            slot is not None
+                            and (slot.tainted or slot.revoked or slot.chat_scope != chat_scope)
+                        )
+                    ):
                         expired_warm = self._warm_pool.pop(warm_key)
                     else:
                         existing_warm = cand
@@ -728,6 +790,10 @@ class AgyProcessPool:
                 config_sig=config_sig,
                 system_hash=payload.system_hash,
                 astrbot_conversation_id=conversation_id,
+                bridge_service=bridge_service,
+                bridge_identity=warm_key,
+                enabled_bridge_tools=effective_bridge_tools,
+                chat_scope=chat_scope,
             )
             if self._closing or turn_epoch != self._pool_epoch:
                 stale_early = handle
@@ -781,6 +847,7 @@ class AgyProcessPool:
         persist: bool = True,
         on_progress_text: Callable[[str], Awaitable[bool]] | None = None,
         is_stream: bool = False,
+        bridge_context: BridgeContext | None = None,
     ) -> AsyncGenerator[LLMResponse, None]:
         """Execute one chat turn, yielding streaming chunks and a unique terminal response."""
         runtime_cfg = self._config_store.get()
@@ -823,6 +890,28 @@ class AgyProcessPool:
 
             # 2. Resolve executable, options, and context payload
             opts = resolve_effective_provider_options(provider_config, runtime_cfg)
+            chat = None
+            effective_bridge_tools = ()
+            bridge_service = None
+            if (
+                not is_stateless
+                and session_id
+                and runtime_cfg.bridge_enabled
+                and bridge_context is not None
+                and bridge_context.proven
+                and session_id in bridge_context.keys
+                and bridge_context.service is not None
+                and bridge_context.service.url
+            ):
+                chat = bridge_context.chat_identity(allow_group=runtime_cfg.bridge_allow_group_chat)
+                if chat is not None:
+                    effective_bridge_tools = (
+                        opts.enabled_group_bridge_tools
+                        if chat.group_origin is not None
+                        else opts.enabled_bridge_tools
+                    )
+                    if effective_bridge_tools:
+                        bridge_service = bridge_context.service
             agy_cmd = resolve_agy_command(runtime_cfg.executable)
             custom_extra = provider_config.get("custom_extra_body")
             extra_map = custom_extra if isinstance(custom_extra, Mapping) else None
@@ -858,6 +947,7 @@ class AgyProcessPool:
                                 runtime_cfg,
                                 enable_url_read=opts.enable_url_read,
                                 enabled_mcp_servers=opts.enabled_mcp_servers,
+                                bridge_enabled_for_turn=bridge_service is not None,
                                 media_scope=media_scope,
                             )
                         )
@@ -928,6 +1018,8 @@ class AgyProcessPool:
                                         disable_slash_commands=runtime_cfg.disable_slash_commands,
                                         settings_hash=setup.settings_hash,
                                         mcp_sources_hash=setup.mcp_sources_hash,
+                                        bridge_enabled_for_turn=bridge_service is not None,
+                                        effective_bridge_tools=effective_bridge_tools,
                                     )
 
                                     (
@@ -948,6 +1040,9 @@ class AgyProcessPool:
                                         setup=setup,
                                         resolved=resolved,
                                         config_sig=config_sig,
+                                        bridge_service=bridge_service,
+                                        effective_bridge_tools=effective_bridge_tools,
+                                        chat_scope=chat.scope if bridge_service and chat else None,
                                     )
                                     collector.bind_handle(active_handle, plan)
 
@@ -998,6 +1093,35 @@ class AgyProcessPool:
 
                                     active_handle.last_used_at = self._clock()
                                     deadline = self._clock() + opts.timeout
+                                    slot = active_handle.bridge_slot
+                                    binding = None
+                                    if bridge_service is not None:
+                                        assert slot and chat and bridge_context and session_id
+                                        binding = ActiveTurnBinding(
+                                            turn_id=uuid.uuid4().hex,
+                                            session_id=session_id,
+                                            event=bridge_context.event,
+                                            run_context=bridge_context.run_context,
+                                            host_tools_by_name=bridge_context.host_tools_by_name,
+                                            deadline=time.monotonic() + opts.timeout,
+                                            cancel_event=asyncio.Event(),
+                                            media_cache_dir=setup.media_cache_dir,
+                                            media_cache=media_cache,
+                                            content_safety_response_enabled=bridge_context.content_safety_response_enabled,
+                                            principal=(chat.platform, session_id, chat.sender),
+                                            group_origin=chat.group_origin,
+                                        )
+                                        if not bridge_service.bind_turn(slot.slot_id, binding):
+                                            collector.release_handle()
+                                            await self._dispose_handle(
+                                                warm_key if pooled else None, active_handle
+                                            )
+                                            active_handle = None
+                                            if reused:
+                                                continue
+                                            raise AgyProviderError(
+                                                "Bridge turn authorization rejected"
+                                            )
                                     collector.empty_retry_used = 0
                                     current_prompt = rendered_prompt
 
@@ -1046,6 +1170,16 @@ class AgyProcessPool:
                                             on_usage=collector.add_usage,
                                         )
                                         if final_response is not None:
+                                            if bridge_service and slot and binding:
+                                                reusable = await bridge_service.close_turn(
+                                                    slot.slot_id, binding.turn_id
+                                                )
+                                                if not reusable:
+                                                    collector.release_handle()
+                                                    await self._dispose_handle(
+                                                        warm_key if pooled else None, active_handle
+                                                    )
+                                                    active_handle = None
                                             collector.mark_success(
                                                 final_response,
                                                 usage_already_recorded=True,
@@ -1157,6 +1291,7 @@ class AgyProcessPool:
         persist: bool = True,
         on_progress_text: Callable[[str], Awaitable[bool]] | None = None,
         is_stream: bool = False,
+        bridge_context: BridgeContext | None = None,
     ) -> LLMResponse:
         """Execute one non-streaming turn and return the final assistant LLMResponse."""
         final_resp: LLMResponse | None = None
@@ -1177,6 +1312,7 @@ class AgyProcessPool:
                 persist=persist,
                 on_progress_text=on_progress_text,
                 is_stream=is_stream,
+                bridge_context=bridge_context,
             )
         ) as stream:
             async for item in stream:
