@@ -4,6 +4,7 @@ import io
 import os
 import sys
 import time
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -73,6 +74,63 @@ async def allow(*_):
 async def invoke(setup):
     slot, binding, *_ = setup
     return await executor.execute_bridge_tool(slot, binding, "query", {}, asyncio.Event())
+
+
+@pytest.mark.parametrize("value", [("first", 2), {"first", "second"}, Decimal("1.25")])
+async def test_non_json_tool_results_use_text_fallback(setup, value):
+    _, _, tool, _ = setup
+
+    async def handler(event):
+        return value
+
+    tool.handler = handler
+    result = await invoke(setup)
+    assert not result["isError"]
+    assert result["content"][0]["text"] == str(value)
+
+
+@pytest.mark.parametrize("method", ["handler", "call", "run"])
+@pytest.mark.parametrize("has_kwargs", [False, True])
+@pytest.mark.parametrize("positional_context", [False, True])
+async def test_callback_arguments_are_trimmed_consistently(
+    setup, method, has_kwargs, positional_context
+):
+    slot, binding, _, _ = setup
+    received = []
+
+    if positional_context:
+        if has_kwargs:
+
+            async def callback(self, host, /, accepted, **kwargs):
+                received.append((host, accepted, kwargs))
+                return "ok"
+        else:
+
+            async def callback(self, host, /, accepted):
+                received.append((host, accepted, {}))
+                return "ok"
+    elif has_kwargs:
+
+        async def callback(self, host, accepted, **kwargs):
+            received.append((host, accepted, kwargs))
+            return "ok"
+    else:
+
+        async def callback(self, host, accepted):
+            received.append((host, accepted, {}))
+            return "ok"
+
+    class LocalTool(Tool):
+        pass
+
+    setattr(LocalTool, method, callback)
+    binding.host_tools_by_name["query"] = LocalTool()
+    result = await executor.execute_bridge_tool(
+        slot, binding, "query", {"accepted": "value", "extra": 42}, asyncio.Event()
+    )
+    assert not result["isError"], result
+    host = binding.run_context if method == "call" else binding.event
+    assert received == [(host, "value", {"extra": 42} if has_kwargs else {})]
 
 
 @pytest.mark.parametrize("audit", [True, False])
@@ -246,6 +304,50 @@ def group_resources(monkeypatch):
     )
     monkeypatch.setitem(sys.modules, "astrbot.core.resource_settings", resources)
     return resources
+
+
+@pytest.mark.parametrize("legacy", [None, [], "old", {"_default": None}, {"_default": []}])
+@pytest.mark.parametrize("permission", ["member", "admin"])
+async def test_group_legacy_container_falls_back_to_host_default(
+    setup, group_resources, legacy, permission
+):
+    _, bound, raw, manager = setup
+    bound.is_group_chat = True
+    group_resources.legacy_setting.return_value = legacy
+    manager._default_permission = Mock(return_value=permission)
+    manager._check_tool_permission = AsyncMock(return_value=None)
+    raw.handler = AsyncMock(return_value="ok")
+    result = await invoke(setup)
+    assert result["isError"] is (permission == "admin")
+    manager._default_permission.assert_called_once_with("query")
+    if permission == "member":
+        manager._check_tool_permission.assert_awaited_once_with(
+            "query", bound.run_context, "astrbot/tools/query"
+        )
+        raw.handler.assert_awaited_once_with(bound.event)
+    else:
+        manager._check_tool_permission.assert_not_awaited()
+        raw.handler.assert_not_awaited()
+
+
+@pytest.mark.parametrize("checker_raises", [False, True])
+async def test_group_legacy_fallback_preserves_speaker_permission_check(
+    setup, group_resources, checker_raises
+):
+    _, bound, raw, manager = setup
+    bound.is_group_chat = True
+    group_resources.legacy_setting.return_value = {"_default": []}
+    manager._default_permission = Mock(return_value="member")
+    manager._check_tool_permission = AsyncMock(return_value="speaker denied")
+    if checker_raises:
+        manager._check_tool_permission.side_effect = AttributeError("host policy read failed")
+    raw.handler = AsyncMock(return_value="unexpected")
+    result = await invoke(setup)
+    assert result["isError"]
+    manager._check_tool_permission.assert_awaited_once_with(
+        "query", bound.run_context, "astrbot/tools/query"
+    )
+    raw.handler.assert_not_awaited()
 
 
 @pytest.mark.parametrize("wrapped", [False, True])

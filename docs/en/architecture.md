@@ -90,9 +90,9 @@ Allowed local stdio MCP programs in the same `agy` process may inherit the child
 
 > Group members share a warm process. The host checks the active speaker’s permissions when it receives a request and cannot verify which turn issued it. A delayed request from a previous turn may execute as the current member. This risk has not been quantified. Allow only read-only tools shared by the current group. Keep tools that access personal data using the caller’s identity, assign tasks, proactively send messages, write files, or run commands off the group list. Verify what a third-party tool actually does before adding it.
 
-## 4. Known Scope & V1 Trade-Offs
+## 4. Scope and design choices
 
-- **AstrBot `func_tool` is not forwarded to `agy` in V1**: `modalities` is clamped to `["text", "image"]` (or `["text"]`), keeping V1 focused on `agy`'s native models and local MCP ecosystem.
+- **Host tool access.** The provider strips the native `tool_use` modality and keeps text and optional image input. To let `agy` call an AstrBot tool, enable the MCP bridge and add the tool to the private or group allowlist.
 - **Animated GIF handling**: Direct chat GIFs retain AstrBot 4.30+'s 3×3 keyframe montage for multi-frame comprehension; QQ forwarded GIFs are passed as raw `.gif` (rendered as frame 0 by `agy`; montage/MP4 conversion is on the post-V1 roadmap).
 - **Stateless calls bypass the warm pool**: Captioning, compression, and `/test` probes never evict active chat sessions.
 

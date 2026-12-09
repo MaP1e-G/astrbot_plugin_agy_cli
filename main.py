@@ -133,7 +133,9 @@ class Main(Star):
                     self.context.get_llm_tool_manager(),
                 ),
             )
-            await self._bridge.start(len(runtime_cfg.enabled_bridge_tools))
+            await self._bridge.start(
+                len(runtime_cfg.enabled_bridge_tools), len(runtime_cfg.enabled_group_bridge_tools)
+            )
         await self._call_log_service.start(
             runtime_cfg,
             data_dir=_resolve_plugin_data_dir(),
@@ -340,6 +342,7 @@ class Main(Star):
             runtime.enabled_bridge_tools,
             runtime.enabled_group_bridge_tools,
             self.context.get_llm_tool_manager(),
+            bridge_allow_group_chat=runtime.bridge_allow_group_chat,
         )
         yield event.plain_result(f"bridge: {self._bridge_status()}\n{catalog}")
 

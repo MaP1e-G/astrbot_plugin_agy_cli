@@ -66,14 +66,19 @@ def _call_stream(raw, context, params):
     except ImportError:
         call_local_llm_tool = _legacy_call
     if (handler := getattr(raw, "handler", None)) is not None:
-        sig = list(inspect.signature(handler).parameters.values())[1:]
-        if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig):
-            params = {p.name: params[p.name] for p in sig if p.name in params}
         method = "decorator_handler"
     elif getattr(type(raw), "call", None) is not getattr(bridge_tools.FunctionTool, "call", None):
         method, handler = "call", raw.call
     else:
         method, handler = "run", raw.run
+    sig = list(inspect.signature(handler).parameters.values())[1:]
+    if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig):
+        params = {
+            p.name: params[p.name]
+            for p in sig
+            if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+            and p.name in params
+        }
     try:
         from astrbot.core.utils.plugin_scope import plugin_id_for_callback, plugin_scope
 
@@ -158,6 +163,8 @@ async def _consume(binding, raw, params, check_active):
                     append(item)
                 elif isinstance(item, (list, dict, bool, int, float)):
                     append(json.dumps(item, ensure_ascii=False))
+                else:
+                    append(str(item))
     if sent and not text:
         text = f"工具已执行并直接向用户发送了消息（共 {sent} 条），请勿重复发送相同内容。"
     response = _result(text, is_error)

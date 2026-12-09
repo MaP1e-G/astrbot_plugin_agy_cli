@@ -92,10 +92,23 @@ def build_mcp_tool_schemas(
 ) -> list[dict[str, Any]]:
     catalog = _catalog(host_tools_by_name, manager)
     return [
-        {"name": name, "description": tool.description, "inputSchema": tool.parameters}
+        {
+            "name": name,
+            "description": getattr(tool, "description", None) or "",
+            "inputSchema": _object_input_schema(getattr(tool, "parameters", None)),
+        }
         for name in sorted(set(allowed_tool_names) & catalog.keys())
         if classify_bridge_tool(tool := catalog[name])[0]
     ]
+
+
+def _object_input_schema(parameters: Any) -> dict[str, Any]:
+    """MCP tool arguments are objects, including tools with no host schema."""
+    schema = dict(parameters) if isinstance(parameters, dict) else {}
+    schema["type"] = "object"
+    if not isinstance(schema.get("properties"), dict):
+        schema["properties"] = {}
+    return schema
 
 
 def format_bridge_tools(allowed_tool_names: Collection[str], manager: Any = None) -> str:
@@ -103,7 +116,11 @@ def format_bridge_tools(allowed_tool_names: Collection[str], manager: Any = None
 
 
 async def format_chat_bridge_tools(
-    private_names: Collection[str], group_names: Collection[str], manager: Any
+    private_names: Collection[str],
+    group_names: Collection[str],
+    manager: Any,
+    *,
+    bridge_allow_group_chat: bool = False,
 ) -> str:
     from .bridge_permissions import group_policy_block_reason
 
@@ -115,7 +132,9 @@ async def format_chat_bridge_tools(
             group_blocks[name] = await group_policy_block_reason(tool, manager)
     return (
         f"私聊 (enabled_bridge_tools)\n{_format_catalog(catalog, private_names)}\n"
-        f"群聊 (enabled_group_bridge_tools)\n{_format_catalog(catalog, group_names, group_blocks)}"
+        "群聊 (enabled_group_bridge_tools, "
+        f"bridge_allow_group_chat={str(bridge_allow_group_chat).lower()})\n"
+        f"{_format_catalog(catalog, group_names, group_blocks)}"
     )
 
 
@@ -130,17 +149,15 @@ def _format_catalog(
             lines.append(f"[MISSING] {name}")
             continue
         tool = catalog[name]
-        ok, reason = classify_bridge_tool(tool)
-        tag = "ALLOW" if name in allowed_tool_names else "DENY"
-        if not ok:
-            tag = f"BLOCKED: {reason}"
+        _, blocked = classify_bridge_tool(tool)
+        listed = name in allowed_tool_names
+        if group_blocks is not None:
+            blocked = blocked or group_blocks.get(name, "")
+        tag = "ALLOW" if listed else "DENY"
+        if blocked:
+            tag = f"BLOCKED: {blocked}"
         source = getattr(tool, "handler_module_path", "") or type(tool).__module__
         risk = " [HIGH-RISK]" if name in _HIGH_RISK_TOOLS else ""
-        detail = ""
-        if group_blocks is not None and name in allowed_tool_names:
-            if not ok:
-                detail = " [LISTED]"
-            elif reason := group_blocks.get(name):
-                detail = f" [BLOCKED: {reason}]"
+        detail = " [LISTED]" if group_blocks is not None and listed and blocked else ""
         lines.append(f"[{tag}] {name} ({source}){risk}{detail}")
     return "\n".join(lines) or "(none)"

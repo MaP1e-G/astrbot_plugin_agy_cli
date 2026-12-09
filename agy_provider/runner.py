@@ -475,7 +475,7 @@ class AgyProcessPool:
                     max_files=self._settings_max_files,
                     max_age_seconds=self._settings_max_age_seconds,
                 )
-        if runtime_cfg.bridge_enabled and (reserve_for_spawn or to_close):
+        if (reserve_for_spawn or to_close) and (self._data_dir / "workspace_bridges").is_dir():
             with contextlib.suppress(OSError):
                 await asyncio.to_thread(prune_bridge_workspaces, self._data_dir, ())
         return reserved

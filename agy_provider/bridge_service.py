@@ -95,7 +95,7 @@ class BridgeService:
     def url(self) -> str:
         return f"http://127.0.0.1:{self._port}" if self._port else ""
 
-    async def start(self, whitelist_count: int = 0) -> bool:
+    async def start(self, whitelist_count: int = 0, group_whitelist_count: int = 0) -> bool:
         async with self._lifecycle:
             if self._port:
                 return True
@@ -119,7 +119,12 @@ class BridgeService:
                 logger.warning("Agy MCP Bridge could not start (%s)", self.last_error)
                 return False
             self._runner = runner
-            logger.info("Agy MCP Bridge listening on %s (whitelist=%d)", self.url, whitelist_count)
+            logger.info(
+                "Agy MCP Bridge listening on %s (private_whitelist=%d, group_whitelist=%d)",
+                self.url,
+                whitelist_count,
+                group_whitelist_count,
+            )
             return True
 
     async def stop(self) -> None:

@@ -21,7 +21,7 @@ The plugin exposes the `/agy` admin command group for inspecting pool status, di
 
 ### `/agy tools` (administrators)
 
-`/agy tools` shows the global private and group lists separately. `[ALLOW]` indicates list membership, `[DENY]` means unlisted, and `[MISSING]` marks a configured name absent from the catalog. A listed group tool can also carry `[BLOCKED: admin]` or `[BLOCKED: policy_unavailable]`. The first indicates an administrator-only host policy and the second a policy read failure. Both block the call. Hard exclusions include their reason and, for configured group tools, `[LISTED]`. `[HIGH-RISK]` prompts administrators to verify actual tool behavior. Each call also checks the model list, current turn’s visible tools, and sender permissions. After changing installed tools, `/agy reset` refreshes warm processes.
+`/agy tools` shows the global private and group allowlists. The group heading shows `bridge_allow_group_chat=true/false`. `[ALLOW]` marks a listed tool that passes the catalog checks, `[DENY]` means unlisted, and `[MISSING]` marks a configured name absent from the catalog. Blocked entries begin with `[BLOCKED: reason]`. A blocked tool on the group list also carries `[LISTED]`. For example, `[BLOCKED: admin] restricted (...) [LISTED]` means the host restricts that listed tool to administrators. The reason `policy_unavailable` indicates a failed policy check. `[HIGH-RISK]` prompts administrators to verify what the tool does. Each call also checks the model list, current turn’s visible tools, and sender permissions. After changing installed tools, `/agy reset` refreshes warm processes.
 
 ## 1. `/agy status`
 

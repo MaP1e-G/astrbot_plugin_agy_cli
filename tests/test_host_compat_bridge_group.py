@@ -107,8 +107,9 @@ class TestGroupProvider(unittest.IsolatedAsyncioTestCase):
             return default
 
         self.enterContext(patch.object(resource_settings.sp, "get_async", get_setting))
+        # An empty legacy preference can be stored as null on an upgraded host.
         self.enterContext(
-            patch.object(resource_settings.sp, "global_get", AsyncMock(return_value={}))
+            patch.object(resource_settings.sp, "global_get", AsyncMock(return_value=None))
         )
         checker = self.enterContext(
             patch.object(manager, "_check_tool_permission", wraps=manager._check_tool_permission)

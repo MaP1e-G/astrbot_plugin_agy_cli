@@ -5,7 +5,7 @@
 
 ## rev5 验收（2026-12-09）
 
-分支 `feat/mcp-bridge-v2`。下列检查针对当前未提交的工作树。
+分支 `feat/mcp-bridge-v2`。首轮验收基线为 `e288161`。
 
 - [x] 默认关闭、双开关否决、私群名单与模型覆盖隔离、显式清空和有效签名。见 `tests/test_config.py`、`tests/test_bridge_integration.py`；群名单不会继承私聊名单。
 - [x] 每次群聊调用只读解析资源、旧设置、默认策略。测试区分读取失败与覆盖缺省，覆盖 admin、旧版能力、原始宿主权限拒绝与轮中策略更新。见 `tests/test_bridge_executor.py`、`tests/test_host_compat_bridge_group.py`。
@@ -14,7 +14,13 @@
 - [x] 管理命令区分私群名单、管理员策略屏蔽与策略不可读，保留三种监听状态，独立报告群开关、计数和模型覆盖（包括关闭时与显式空名单）。测试验证命令及日志凭证脱敏。面板、中文配置与架构采用同一风险提示，中英文 README、CHANGELOG、配置、命令与架构同步。见 `tests/test_bridge_admin.py` 与 `_conf_schema.json`。
 - [x] 完整离线 pytest **230 passed, 5 deselected**（排除 `live_agy`）；AstrBot **4.30.3** 真实宿主 unittest **15 passed**；`ruff check .`、`ruff format --check .`（65 个文件）、Python 3.12 `compileall`、`git diff --check` 全部通过。
 
-环境范围：群聊测试运行真实 Python 子进程模拟 agy 的 stream-json 协议，使用合成的群历史和权限设置。4.24–4.28 通过能力模拟覆盖。真实 agy、QQ 平台联调及这些旧版宿主的独立安装尚未验证。
+### 合并前修补复验
+
+- [x] 离线 pytest **266 passed, 5 deselected**。新增覆盖工具返回值、三种调用入口的签名裁剪、发现阶段的空 Schema、旧权限配置回退、群工具目录标记，以及关闭 Bridge 后的历史工作区清理。
+- [x] AstrBot **4.30.3** 真实宿主 **15 passed**。Ruff lint、65 个文件的格式检查、Python 3.12 编译与 Git 差异检查通过。
+- [x] 真实 **agy 1.5.27** 与 AstrBot 4.30.3 使用隔离工作区，仅启用群名单。`/agy tools` 显示群开关和已列入的群历史工具。模型经 Bridge 调用宿主 `get_group_message_history`，查询限定在测试群，回复匹配合成历史中的随机标记。
+
+真实 QQ 平台收发尚未联调。AstrBot 4.24–4.28 使用能力模拟覆盖。
 
 ---
 

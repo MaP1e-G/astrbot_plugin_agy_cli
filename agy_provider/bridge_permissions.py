@@ -48,7 +48,8 @@ async def group_policy_block_reason(
             permission = settings["permission"]
         else:
             legacy = await resources.legacy_setting("tool_permissions", {})
-            permission = legacy.get("_default", {}).get(raw.name)
+            defaults = legacy.get("_default", {}) if isinstance(legacy, dict) else {}
+            permission = defaults.get(raw.name) if isinstance(defaults, dict) else None
         if permission is None:
             permission = manager._default_permission(raw.name)
         if not isinstance(permission, str):

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import uuid
 from pathlib import Path
 from typing import Any
@@ -2413,6 +2414,26 @@ async def test_group_interrupted_turn_retires_process_before_next_speaker(
     finally:
         await pool.close_all(shutdown=True)
         await service.stop()
+
+
+async def test_disabled_bridge_prunes_old_snapshots_at_next_cold_start(
+    tmp_path, fake_process_factory
+):
+    make_factory, _ = fake_process_factory
+    pool, _ = _make_pool(
+        tmp_path, make_factory(lambda *_: FakeAgyProcess(scripted_turns=[_success_events("ok")]))
+    )
+    root = tmp_path / "plugin_data" / "workspace_bridges"
+    old, recent = root / "wb_0000000000000001", root / "wb_0000000000000002"
+    old.mkdir(parents=True)
+    recent.mkdir()
+    os.utime(old, (1, 1))
+    try:
+        await pool.run_turn(provider_id="p", provider_config={}, session_id="chat", prompt="hello")
+        assert not old.exists()
+        assert recent.is_dir()
+    finally:
+        await pool.close_all(shutdown=True)
 
 
 async def test_concurrent_bridge_cold_starts_use_model_specific_mcp_snapshots(tmp_path):

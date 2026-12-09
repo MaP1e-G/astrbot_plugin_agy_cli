@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
+from astrbot.api import logger
+
 
 @dataclass(slots=True)
 class BridgeContext:
@@ -26,17 +28,23 @@ class BridgeContext:
         private = getattr(event, "is_private_chat", lambda: None)()
         group_origin = None
         if private is not True:
-            if private is not False or not allow_group:
+            if private is not False:
+                logger.debug("Skipping MCP Bridge: host could not identify the chat type")
+                return None
+            if not allow_group:
                 return None
             message_type = getattr(event, "get_message_type", lambda: None)()
             if getattr(message_type, "value", message_type) != "GroupMessage":
+                logger.debug("Skipping group MCP Bridge: host message type is not GroupMessage")
                 return None
             group_origin = getattr(event, "unified_msg_origin", None)
             if not isinstance(group_origin, str) or not group_origin.strip():
+                logger.debug("Skipping group MCP Bridge: missing group origin")
                 return None
         platform = getattr(event, "get_platform_id", lambda: None)()
         sender = getattr(event, "get_sender_id", lambda: None)()
         if not all(isinstance(v, str) and v.strip() for v in (platform, sender)):
+            logger.debug("Skipping MCP Bridge: missing platform or sender ID")
             return None
         return BridgeChatIdentity(platform, sender, group_origin)
 

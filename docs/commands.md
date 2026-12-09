@@ -21,7 +21,7 @@
 
 ### `/agy tools`（管理员）
 
-`/agy tools` 分别显示私聊与群聊的全局名单。`[ALLOW]` 表示已列入名单，`[DENY]` 表示未列入，`[MISSING]` 指列入但未发现的工具。群名单中 `[ALLOW]` 条目可能另带 `[BLOCKED: admin]` 或 `[BLOCKED: policy_unavailable]`，分别表示宿主策略要求管理员或策略读取失败。两种情况都拒调。硬屏蔽显示具体原因，群名单中已列入的硬屏蔽项另带 `[LISTED]`。`[HIGH-RISK]` 提醒管理员核实工具实际行为。每次调用还须通过模型名单、本轮宿主可见工具集及发言人权限检查。宿主工具热更新后可用 `/agy reset` 刷新暖进程。
+`/agy tools` 分别显示私聊和群聊全局名单，群聊标题显示 `bridge_allow_group_chat=true/false`。`[ALLOW]` 表示已列入名单并通过目录检查，`[DENY]` 表示未列入，`[MISSING]` 表示已列入但未发现。被屏蔽的工具以 `[BLOCKED: 原因]` 开头；群聊中已列入名单的屏蔽项另带 `[LISTED]`。例如 `[BLOCKED: admin] restricted (...) [LISTED]` 表示该工具虽在群名单内，仍受宿主管理员策略限制。`policy_unavailable` 表示无法核验策略。`[HIGH-RISK]` 提醒管理员核实工具实际行为。每次调用还须通过模型名单、本轮宿主可见工具集及发言人权限检查。宿主工具热更新后可用 `/agy reset` 刷新暖进程。
 
 ## 1. `/agy status`
 

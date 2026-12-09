@@ -46,3 +46,40 @@ def test_catalog_prioritizes_active_turn_blocks_over_global_and_lints_missing():
     assert tools.build_mcp_tool_schemas(["query"], {"query": blocked}, manager) == []
     assert [s["name"] for s in tools.build_mcp_tool_schemas(["query"], {}, manager)] == ["query"]
     assert "[MISSING] absent" in tools.format_bridge_tools(["absent"], manager)
+
+
+@pytest.mark.parametrize(
+    "parameters", [None, False, [], "invalid", {}, {"type": "array"}, {"properties": None}]
+)
+def test_schema_catalog_normalizes_missing_or_non_object_parameters(parameters):
+    tool = Tool()
+    tool.description = None
+    tool.parameters = parameters
+
+    schema = tools.build_mcp_tool_schemas(["query"], {"query": tool})[0]
+
+    assert schema["description"] == ""
+    assert schema["inputSchema"] == {"type": "object", "properties": {}}
+
+
+def test_schema_catalog_handles_missing_metadata_and_preserves_object_constraints():
+    class Minimal(Tool):
+        def __getattribute__(self, name):
+            if name in ("description", "parameters"):
+                raise AttributeError(name)
+            return super().__getattribute__(name)
+
+    schema = tools.build_mcp_tool_schemas(["query"], {"query": Minimal()})[0]
+    assert schema["description"] == ""
+    assert schema["inputSchema"] == {"type": "object", "properties": {}}
+
+    tool = Tool()
+    tool.parameters = {
+        "properties": {"query": {"type": "string", "minLength": 1}},
+        "required": ["query"],
+        "additionalProperties": False,
+        "minProperties": 1,
+    }
+    schema = tools.build_mcp_tool_schemas(["query"], {"query": tool})[0]
+    assert schema["inputSchema"] == {"type": "object", **tool.parameters}
+    assert "type" not in tool.parameters

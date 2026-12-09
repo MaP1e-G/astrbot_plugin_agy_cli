@@ -97,10 +97,16 @@ async def test_command_catalog_status_and_credential_redaction(admin_star, monke
             process_token = (await response.json())["process_token"]
         status = await command_text(star.agy_status)
         listing = await command_text(star.agy_tools)
+        assert (
+            f"Agy MCP Bridge listening on {url} (private_whitelist=2, group_whitelist=4)"
+            in caplog.text
+        )
         assert f"bridge: {url} (enabled, whitelist=2)" in status.splitlines()
         assert "group_bridge: bridge_allow_group_chat=true whitelist=4" in status.splitlines()
         assert " bridge_tools=lookup group_bridge_tools=(none)" in status
-        private, group = listing.split("群聊 (enabled_group_bridge_tools)\n")
+        private, group = listing.split(
+            "群聊 (enabled_group_bridge_tools, bridge_allow_group_chat=true)\n"
+        )
         assert "私聊 (enabled_bridge_tools)\n" in private
         for entry in (
             "[ALLOW] lookup",
@@ -114,7 +120,7 @@ async def test_command_catalog_status_and_credential_redaction(admin_star, monke
         group_lines = group.splitlines()
         for name, reason in (("restricted", "admin"), ("unreadable", "policy_unavailable")):
             assert any(
-                line.startswith(f"[ALLOW] {name} ") and f"[BLOCKED: {reason}]" in line
+                line.startswith(f"[BLOCKED: {reason}] {name} ") and "[LISTED]" in line
                 for line in group_lines
             )
         assert any(
@@ -160,11 +166,17 @@ async def test_status_shows_model_override_with_group_switch_off(admin_star, tmp
         runtime_overrides={"bridge_enabled": True, "bridge_allow_group_chat": False},
     )
     monkeypatch.setattr(admin_star, "_iter_managed_providers", lambda: [model])
+    admin_star.context.get_llm_tool_manager.return_value = SimpleNamespace(func_list=[])
     try:
         await admin_star.initialize()
         status = await command_text(admin_star.agy_status)
         assert "group_bridge: bridge_allow_group_chat=false whitelist=0" in status.splitlines()
         assert "group_bridge_tools=history" in status
+        listing = await command_text(admin_star.agy_tools)
+        assert (
+            "群聊 (enabled_group_bridge_tools, bridge_allow_group_chat=false)"
+            in listing.splitlines()
+        )
     finally:
         await model.terminate()
         await admin_star.terminate()
