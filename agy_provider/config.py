@@ -6,12 +6,17 @@ import copy
 import hashlib
 import json
 import math
+import os
 import re
+import tempfile
 import threading
 from collections.abc import Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
+
+from astrbot.api import logger
 
 PROVIDER_TYPE_NAME = "agy_cli_chat_completion"
 SUPPORTED_MODALITIES: tuple[str, ...] = ("text", "image")
@@ -19,6 +24,154 @@ EFFORT_LEVELS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 _EFFORT_SUFFIXES: tuple[str, ...] = tuple(f"-{level}" for level in EFFORT_LEVELS)
 DEFAULT_MODEL_EFFORT_SENTINEL = "__default__"
 _INVALID_MCP_ID_CHARS: frozenset[str] = frozenset({"*", "/", "(", ")", "\x00", "\r", "\n"})
+
+CONFIG_GROUPS: dict[str, tuple[str, ...]] = {
+    "cli_runtime": (
+        "executable",
+        "workspace_dir",
+        "default_effort",
+        "agent",
+    ),
+    "security_and_mcp": (
+        "enable_url_read",
+        "enabled_mcp_servers",
+        "disable_slash_commands",
+        "sandbox",
+    ),
+    "mcp_bridge": (
+        "bridge_enabled",
+        "enabled_bridge_tools",
+        "bridge_allow_group_chat",
+        "enabled_group_bridge_tools",
+        "bridge_tool_timeout_seconds",
+    ),
+    "interaction_and_media": (
+        "send_pre_tool_progress",
+        "media_cache_max_files",
+        "media_cache_max_bytes_mb",
+    ),
+    "pool_and_reliability": (
+        "max_warm_processes",
+        "max_turns_per_session",
+        "idle_ttl_seconds",
+        "max_concurrent_requests",
+        "empty_reply_retry",
+        "rate_limit_cooldown_seconds",
+        "fatal_error_pause_seconds",
+    ),
+    "call_log": (
+        "call_log_enabled",
+        "call_log_port",
+        "call_log_record_prompt",
+        "call_log_record_response",
+        "call_log_record_tools",
+        "call_log_record_thinking",
+        "call_log_record_raw_contexts",
+        "call_log_max_records",
+        "call_log_retention_days",
+    ),
+}
+_FIELD_TO_CONFIG_GROUP: dict[str, str] = {
+    field_name: group_name
+    for group_name, field_names in CONFIG_GROUPS.items()
+    for field_name in field_names
+}
+
+
+def flatten_plugin_config(raw: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Flatten grouped plugin config while preserving compatibility with legacy flat mappings.
+
+    Values inside known ``CONFIG_GROUPS`` sections take precedence over legacy top-level keys.
+    """
+    if not isinstance(raw, Mapping):
+        return {}
+
+    flattened: dict[str, Any] = {}
+    for field_name in _FIELD_TO_CONFIG_GROUP:
+        if field_name in raw:
+            flattened[field_name] = raw[field_name]
+
+    for group_name, field_names in CONFIG_GROUPS.items():
+        section = raw.get(group_name)
+        if not isinstance(section, Mapping):
+            continue
+        for field_name in field_names:
+            if field_name in section:
+                flattened[field_name] = section[field_name]
+
+    return flattened
+
+
+def migrate_legacy_flat_config(raw: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Migrate legacy top-level flat plugin keys into grouped ``CONFIG_GROUPS`` objects.
+
+    Returns ``(migrated_dict, changed)``. Existing values already present inside a target group
+    are preserved over legacy top-level keys, and unknown keys are left untouched.
+    """
+    legacy_keys = [key for key in raw if key in _FIELD_TO_CONFIG_GROUP]
+    if not legacy_keys:
+        return dict(raw), False
+
+    migrated: dict[str, Any] = copy.deepcopy(dict(raw))
+    for field_name in legacy_keys:
+        group_name = _FIELD_TO_CONFIG_GROUP[field_name]
+        legacy_value = migrated.pop(field_name)
+        section = migrated.get(group_name)
+        if not isinstance(section, dict):
+            section = {}
+            migrated[group_name] = section
+        if field_name not in section or section[field_name] is None:
+            section[field_name] = legacy_value
+
+    return migrated, True
+
+
+def migrate_legacy_plugin_config_file(config_path: Path) -> bool:
+    """Atomically migrate an on-disk legacy flat plugin config JSON before AstrBot loads it.
+
+    Returns ``True`` if the file was migrated and written, ``False`` otherwise.
+    Never raises on I/O or JSON errors so plugin startup is never blocked.
+    """
+    try:
+        if not config_path.is_file():
+            return False
+        text = config_path.read_text(encoding="utf-8-sig")
+        if not text.strip():
+            return False
+        parsed = json.loads(text)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        logger.warning("Skipping legacy plugin config migration for %s: %s", config_path, exc)
+        return False
+
+    if not isinstance(parsed, dict):
+        return False
+
+    migrated, changed = migrate_legacy_flat_config(parsed)
+    if not changed:
+        return False
+
+    payload = (json.dumps(migrated, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    tmp_path: Path | None = None
+    try:
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(config_path.parent),
+            prefix=f".{config_path.name}.",
+            suffix=".tmp",
+        )
+        tmp_path = Path(tmp_name)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, config_path)
+        logger.info("Migrated legacy flat plugin config to grouped schema: %s", config_path)
+        return True
+    except OSError as exc:
+        logger.warning("Failed to persist migrated plugin config %s: %s", config_path, exc)
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        return False
+
 
 DEFAULT_CONFIG_TMPL: dict[str, Any] = {
     "id": "agy_cli",
@@ -184,54 +337,57 @@ class PluginRuntimeConfig:
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any] | None) -> PluginRuntimeConfig:
-        """Build a validated config from a raw mapping, applying safe defaults."""
+        """Build a validated config from grouped or legacy flat mappings, applying safe defaults."""
         if not isinstance(raw, Mapping):
             return cls()
 
-        executable = _coerce_str(raw.get("executable"), "auto") or "auto"
+        flat = flatten_plugin_config(raw)
+        executable = _coerce_str(flat.get("executable"), "auto") or "auto"
         return cls(
             executable=executable,
-            workspace_dir=_coerce_str(raw.get("workspace_dir"), ""),
-            default_effort=_coerce_effort(raw.get("default_effort")),
-            agent=_coerce_str(raw.get("agent"), ""),
-            max_warm_processes=_coerce_int(raw.get("max_warm_processes"), 6, minimum=1),
-            max_turns_per_session=_coerce_int(raw.get("max_turns_per_session"), 80, minimum=1),
-            idle_ttl_seconds=_coerce_int(raw.get("idle_ttl_seconds"), 1800, minimum=0),
-            max_concurrent_requests=_coerce_int(raw.get("max_concurrent_requests"), 3, minimum=1),
-            enable_url_read=_coerce_bool(raw.get("enable_url_read"), True),
-            sandbox=_coerce_bool(raw.get("sandbox"), False),
-            disable_slash_commands=_coerce_bool(raw.get("disable_slash_commands"), True),
-            enabled_mcp_servers=_coerce_str_tuple(raw.get("enabled_mcp_servers")),
+            workspace_dir=_coerce_str(flat.get("workspace_dir"), ""),
+            default_effort=_coerce_effort(flat.get("default_effort")),
+            agent=_coerce_str(flat.get("agent"), ""),
+            max_warm_processes=_coerce_int(flat.get("max_warm_processes"), 6, minimum=1),
+            max_turns_per_session=_coerce_int(flat.get("max_turns_per_session"), 80, minimum=1),
+            idle_ttl_seconds=_coerce_int(flat.get("idle_ttl_seconds"), 1800, minimum=0),
+            max_concurrent_requests=_coerce_int(flat.get("max_concurrent_requests"), 3, minimum=1),
+            enable_url_read=_coerce_bool(flat.get("enable_url_read"), True),
+            sandbox=_coerce_bool(flat.get("sandbox"), False),
+            disable_slash_commands=_coerce_bool(flat.get("disable_slash_commands"), True),
+            enabled_mcp_servers=_coerce_str_tuple(flat.get("enabled_mcp_servers")),
             rate_limit_cooldown_seconds=_coerce_int(
-                raw.get("rate_limit_cooldown_seconds"), 60, minimum=0
+                flat.get("rate_limit_cooldown_seconds"), 60, minimum=0
             ),
             fatal_error_pause_seconds=_coerce_int(
-                raw.get("fatal_error_pause_seconds"), 600, minimum=0
+                flat.get("fatal_error_pause_seconds"), 600, minimum=0
             ),
-            media_cache_max_files=_coerce_int(raw.get("media_cache_max_files"), 400, minimum=1),
+            media_cache_max_files=_coerce_int(flat.get("media_cache_max_files"), 400, minimum=1),
             media_cache_max_bytes_mb=_coerce_int(
-                raw.get("media_cache_max_bytes_mb"), 300, minimum=1
+                flat.get("media_cache_max_bytes_mb"), 300, minimum=1
             ),
-            empty_reply_retry=_coerce_bool(raw.get("empty_reply_retry"), True),
-            send_pre_tool_progress=_coerce_bool(raw.get("send_pre_tool_progress"), True),
-            bridge_enabled=_coerce_bool(raw.get("bridge_enabled"), False),
-            enabled_bridge_tools=_bridge_tool_names(raw.get("enabled_bridge_tools")),
-            bridge_allow_group_chat=_coerce_bool(raw.get("bridge_allow_group_chat"), False),
-            enabled_group_bridge_tools=_bridge_tool_names(raw.get("enabled_group_bridge_tools")),
+            empty_reply_retry=_coerce_bool(flat.get("empty_reply_retry"), True),
+            send_pre_tool_progress=_coerce_bool(flat.get("send_pre_tool_progress"), True),
+            bridge_enabled=_coerce_bool(flat.get("bridge_enabled"), False),
+            enabled_bridge_tools=_bridge_tool_names(flat.get("enabled_bridge_tools")),
+            bridge_allow_group_chat=_coerce_bool(flat.get("bridge_allow_group_chat"), False),
+            enabled_group_bridge_tools=_bridge_tool_names(flat.get("enabled_group_bridge_tools")),
             bridge_tool_timeout_seconds=_coerce_int(
-                raw.get("bridge_tool_timeout_seconds"), 60, minimum=5, maximum=300
+                flat.get("bridge_tool_timeout_seconds"), 60, minimum=5, maximum=300
             ),
-            call_log_enabled=_coerce_bool(raw.get("call_log_enabled"), False),
-            call_log_port=_coerce_int(raw.get("call_log_port"), 18765, minimum=1024, maximum=65535),
-            call_log_record_prompt=_coerce_bool(raw.get("call_log_record_prompt"), True),
-            call_log_record_response=_coerce_bool(raw.get("call_log_record_response"), True),
-            call_log_record_tools=_coerce_bool(raw.get("call_log_record_tools"), True),
-            call_log_record_thinking=_coerce_bool(raw.get("call_log_record_thinking"), True),
+            call_log_enabled=_coerce_bool(flat.get("call_log_enabled"), False),
+            call_log_port=_coerce_int(
+                flat.get("call_log_port"), 18765, minimum=1024, maximum=65535
+            ),
+            call_log_record_prompt=_coerce_bool(flat.get("call_log_record_prompt"), True),
+            call_log_record_response=_coerce_bool(flat.get("call_log_record_response"), True),
+            call_log_record_tools=_coerce_bool(flat.get("call_log_record_tools"), True),
+            call_log_record_thinking=_coerce_bool(flat.get("call_log_record_thinking"), True),
             call_log_record_raw_contexts=_coerce_bool(
-                raw.get("call_log_record_raw_contexts"), False
+                flat.get("call_log_record_raw_contexts"), False
             ),
-            call_log_max_records=_coerce_int(raw.get("call_log_max_records"), 2000, minimum=50),
-            call_log_retention_days=_coerce_int(raw.get("call_log_retention_days"), 14, minimum=0),
+            call_log_max_records=_coerce_int(flat.get("call_log_max_records"), 2000, minimum=50),
+            call_log_retention_days=_coerce_int(flat.get("call_log_retention_days"), 14, minimum=0),
         )
 
 

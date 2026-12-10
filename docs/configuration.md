@@ -10,7 +10,9 @@
 
 ## 1. 插件级全局配置
 
-### 运行环境与模型参数
+插件配置在 AstrBot WebUI 中按 **6 个折叠分组**组织（首个基础分组默认展开，其余 5 个专题分组默认收起，按需展开）。旧版本扁平配置文件会在插件加载时自动无损迁移至分组结构，无需手工重配。
+
+### 运行环境与模型默认（`cli_runtime`，默认展开）
 
 | 配置项 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
@@ -19,7 +21,40 @@
 | `default_effort` | `string` | `""` | 全局默认思考强度（`--effort`），可选 `""`（跟随模型默认）、`low`、`medium`、`high`、`xhigh`、`max`。模型名自带后缀或模型不支持 `--effort` 时会自动兼容与回退。 |
 | `agent` | `string` | `""` | 全局默认 `--agent` 名称，留空不传递；单模型可通过 `custom_extra_body.agent` 覆盖。 |
 
-### 进程池与并发控制
+### 安全权限与原生 MCP（`security_and_mcp`）
+
+| 配置项 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `enable_url_read` | `bool` | `true` | 开启时在 `--settings` 中放行 `read_url(*)`；关闭时显式拒绝 `read_url(*)`。单模型可通过 `custom_extra_body.enable_url_read` 覆盖。 |
+| `enabled_mcp_servers` | `list[string]` | `[]` | 全局默认最小权限 MCP 白名单。留空时对未设置单模型覆盖的模型通过 `mcp(*)` 拒绝全部来源的 MCP；非空时逐项填写纯服务器名（如 `memewiki`、`google_lens`，内置插件来源格式为 `<plugin-name>_<server-name>`），**无需中括号或引号**。单模型可通过 `custom_extra_body.enabled_mcp_servers` 覆盖；若需全局彻底停用全部 MCP，须同时清除各单模型的非空覆盖。详情见 [MCP 扩展指南](../mcp_servers/README.md)。 |
+| `disable_slash_commands` | `bool` | `true` | 开启时向 `agy` 传递 `--disable-slash-commands`，防止用户输入或模型触发 CLI 内置斜杠指令。 |
+| `sandbox` | `bool` | `false` | 开启后向 `agy` CLI 传递 `--sandbox`。启用前请确认宿主机环境支持 `agy` 原生沙箱。 |
+
+### AstrBot 工具 MCP Bridge（`mcp_bridge`）
+
+| 插件选项 | 默认值 | 行为 |
+|---|---|---|
+| `bridge_enabled` | `false` | 总开关。关闭时所有模型均停用 Bridge。 |
+| `enabled_bridge_tools` | `[]` | 有状态私聊允许的宿主工具名。 |
+| `bridge_allow_group_chat` | `false` | 群聊独立开关，须同时开启 `bridge_enabled`。 |
+| `enabled_group_bridge_tools` | `[]` | 有状态群聊允许的宿主工具名，可填写内置或第三方群工具，例如 `get_group_message_history`。 |
+| `bridge_tool_timeout_seconds` | `60` | 单次工具调用的秒数上限，范围 `5..300`。排队时间计入上限，也受本轮剩余时间和工具自身超时约束。 |
+
+模型在 `custom_extra_body` 中分别用 `enabled_bridge_tools` 与 `enabled_group_bridge_tools` 覆盖对应名单。省略字段时继承该类会话的全局名单，显式 `[]` 清空该模型对应的名单。工具名去重与排序后用于暖进程配置签名。图说、压缩和无状态请求沿用原生 MCP 配置。`astrbot_bridge` 是插件托管的保留名，原生 MCP 使用 `enabled_mcp_servers`。
+
+宿主标为 `admin` 的工具对所有群成员均被阻止。工具内部若根据身份读取个人数据或扩大操作范围，管理员需自行核实其行为。用 `/agy tools` 查看名单、当前策略与高风险提示。[权限与信任范围](architecture.md)
+
+> 同群成员共用暖进程。宿主按收到请求时的活跃发言人校验权限，无法验证请求最初属于哪一轮。上一轮的迟到请求可能以当前成员身份执行，风险尚未量化。建议仅放行当前群共享的只读工具。请勿放行会按个人身份访问数据、归属任务、主动发送、写入文件或执行命令的工具。添加第三方工具前，请核实其实际行为。
+
+### 交互体验与媒体缓存（`interaction_and_media`）
+
+| 配置项 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `send_pre_tool_progress` | `bool` | `true` | **工具前即时先发过渡句**。仅在**关闭 AstrBot 流式输出**且**未开启 AstrBot 回复内容审核（`content_safety.also_use_in_response`）**时生效；单轮最多先发 2 次，自动按宿主 `reply_with_quote` 决定是否引用原消息，并从最终答复中自动去重。 |
+| `media_cache_max_files` | `int` | `400` | 媒体缓存目录最多保留的图片文件数量（最小 `1`），超出后按 `mtime` 淘汰旧文件。 |
+| `media_cache_max_bytes_mb` | `int` | `300` | 媒体缓存目录最大磁盘占用上限（MiB，最小 `1`），超出后按 `mtime` 淘汰旧文件。 |
+
+### 进程池、并发与熔断（`pool_and_reliability`）
 
 | 配置项 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
@@ -27,33 +62,11 @@
 | `max_turns_per_session` | `int` | `80` | 单个暖进程累计最大续聊轮次（最小 `1`），达到上限后下一轮自动平滑重建新进程。 |
 | `idle_ttl_seconds` | `int` | `1800` | 暖进程空闲回收秒数（默认 30 分钟，`0` 表示不按空闲时间自动回收）。 |
 | `max_concurrent_requests` | `int` | `3` | 同时执行的 `agy` CLI 请求最大并发数（最小 `1`），用于保护本机资源与降低上游限流风险。 |
-
-### 安全红线与 MCP 权限
-
-| 配置项 | 类型 | 默认值 | 说明 |
-|---|---|---|---|
-| `enable_url_read` | `bool` | `true` | 开启时在 `--settings` 中放行 `read_url(*)`；关闭时显式拒绝 `read_url(*)`。单模型可通过 `custom_extra_body.enable_url_read` 覆盖。 |
-| `sandbox` | `bool` | `false` | 开启后向 `agy` CLI 传递 `--sandbox`。启用前请确认宿主机环境支持 `agy` 原生沙箱。 |
-| `disable_slash_commands` | `bool` | `true` | 开启时向 `agy` 传递 `--disable-slash-commands`，防止用户输入或模型触发 CLI 内置斜杠指令。 |
-| `enabled_mcp_servers` | `list[string]` | `[]` | 全局默认最小权限 MCP 白名单。留空时对未设置单模型覆盖的模型通过 `mcp(*)` 拒绝全部来源的 MCP；非空时逐项填写纯服务器名（如 `memewiki`、`google_lens`，内置插件来源格式为 `<plugin-name>_<server-name>`），**无需中括号或引号**。单模型可通过 `custom_extra_body.enabled_mcp_servers` 覆盖；若需全局彻底停用全部 MCP，须同时清除各单模型的非空覆盖。详情见 [MCP 扩展指南](../mcp_servers/README.md)。 |
-
-### 熔断与可靠性
-
-| 配置项 | 类型 | 默认值 | 说明 |
-|---|---|---|---|
+| `empty_reply_retry` | `bool` | `true` | 开启后，仅在「有状态暖会话 + 真无正文空回复 + 未发过流式分片 + 未触发权限拒绝」时自动执行最多 1 次追问。无状态直调绝不追问。 |
 | `rate_limit_cooldown_seconds` | `int` | `60` | 触发 `429` / `quota` / `rate_limit` 错误后的熔断冷却秒数（最小 `0`）。冷却期内新请求快速失败，不向 CLI 写入。 |
 | `fatal_error_pause_seconds` | `int` | `600` | 触发 `403` / 认证失效 / 账号封禁等致命错误后的熔断暂停秒数（最小 `0`）。 |
-| `empty_reply_retry` | `bool` | `true` | 开启后，仅在「有状态暖会话 + 真无正文空回复 + 未发过流式分片 + 未触发权限拒绝」时自动执行最多 1 次追问。无状态直调绝不追问。 |
 
-### 媒体缓存与交互体验
-
-| 配置项 | 类型 | 默认值 | 说明 |
-|---|---|---|---|
-| `media_cache_max_files` | `int` | `400` | 媒体缓存目录最多保留的图片文件数量（最小 `1`），超出后按 `mtime` 淘汰旧文件。 |
-| `media_cache_max_bytes_mb` | `int` | `300` | 媒体缓存目录最大磁盘占用上限（MiB，最小 `1`），超出后按 `mtime` 淘汰旧文件。 |
-| `send_pre_tool_progress` | `bool` | `true` | **工具前即时先发过渡句**。仅在**关闭 AstrBot 流式输出**且**未开启 AstrBot 回复内容审核（`content_safety.also_use_in_response`）**时生效；单轮最多先发 2 次，自动按宿主 `reply_with_quote` 决定是否引用原消息，并从最终答复中自动去重。 |
-
-### 本地调用日志与观测页（Call Logs Viewer）
+### 本地调用日志与观测页（`call_log`）
 
 | 配置项 | 类型 | 默认值 | 校验范围 / 回退 | 说明 |
 |---|---|---|---|---|
@@ -74,22 +87,6 @@
 > - **配置签名隔离与插件重载行为**：`call_log_*` 字段**不**计入 `compute_config_sig()`（因此运行期内存配置更新不会使暖会话的配置指纹失效）；但请注意，在 AstrBot WebUI 中保存插件配置会触发宿主执行完整插件重载（`Main.terminate()` → `Main.initialize()`），该过程会重建托管的 Provider 实例及其暖进程池。
 
 ---
-
-### 私聊与群聊 MCP Bridge
-
-| 插件选项 | 默认值 | 行为 |
-|---|---|---|
-| `bridge_enabled` | `false` | 总开关。关闭时所有模型均停用 Bridge。 |
-| `enabled_bridge_tools` | `[]` | 有状态私聊允许的宿主工具名。 |
-| `bridge_allow_group_chat` | `false` | 群聊独立开关，须同时开启 `bridge_enabled`。 |
-| `enabled_group_bridge_tools` | `[]` | 有状态群聊允许的宿主工具名，可填写内置或第三方群工具，例如 `get_group_message_history`。 |
-| `bridge_tool_timeout_seconds` | `60` | 单次工具调用的秒数上限，范围 `5..300`。排队时间计入上限，也受本轮剩余时间和工具自身超时约束。 |
-
-模型在 `custom_extra_body` 中分别用 `enabled_bridge_tools` 与 `enabled_group_bridge_tools` 覆盖对应名单。省略字段时继承该类会话的全局名单，显式 `[]` 清空该模型对应的名单。工具名去重与排序后用于暖进程配置签名。图说、压缩和无状态请求沿用原生 MCP 配置。`astrbot_bridge` 是插件托管的保留名，原生 MCP 使用 `enabled_mcp_servers`。
-
-宿主标为 `admin` 的工具对所有群成员均被阻止。工具内部若根据身份读取个人数据或扩大操作范围，管理员需自行核实其行为。用 `/agy tools` 查看名单、当前策略与高风险提示。[权限与信任范围](architecture.md)
-
-> 同群成员共用暖进程。宿主按收到请求时的活跃发言人校验权限，无法验证请求最初属于哪一轮。上一轮的迟到请求可能以当前成员身份执行，风险尚未量化。建议仅放行当前群共享的只读工具。请勿放行会按个人身份访问数据、归属任务、主动发送、写入文件或执行命令的工具。添加第三方工具前，请核实其实际行为。
 
 ## 2. AstrBot 服务商与单模型级配置
 

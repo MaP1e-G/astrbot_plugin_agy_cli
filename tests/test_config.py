@@ -10,6 +10,7 @@ import pytest
 from astrbot.core.exceptions import EmptyModelOutputError
 
 from agy_provider.config import (
+    CONFIG_GROUPS,
     DEFAULT_CONFIG_TMPL,
     EFFORT_LEVELS,
     PROVIDER_TYPE_NAME,
@@ -19,6 +20,9 @@ from agy_provider.config import (
     RuntimeConfigStore,
     clamp_modalities,
     compute_config_sig,
+    flatten_plugin_config,
+    migrate_legacy_flat_config,
+    migrate_legacy_plugin_config_file,
     prepare_provider_config,
     resolve_cli_model_and_effort,
     resolve_effective_provider_options,
@@ -49,14 +53,192 @@ def test_plugin_runtime_config_matches_schema_defaults() -> None:
     schema_path = Path(__file__).resolve().parent.parent / "_conf_schema.json"
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
 
+    assert list(schema) == list(CONFIG_GROUPS)
+
+    flattened_specs: dict[str, dict[str, object]] = {}
+    nested_defaults: dict[str, dict[str, object]] = {}
+    for group_name, group_spec in schema.items():
+        assert group_spec["type"] == "object"
+        assert isinstance(group_spec.get("description"), str) and group_spec["description"].strip()
+        assert isinstance(group_spec.get("hint"), str) and group_spec["hint"].strip()
+        items = group_spec.get("items")
+        assert isinstance(items, dict)
+        assert tuple(items) == CONFIG_GROUPS[group_name]
+        nested_defaults[group_name] = {}
+        for key, spec in items.items():
+            assert key not in flattened_specs, f"Duplicate schema key across groups: {key}"
+            flattened_specs[key] = spec
+            nested_defaults[group_name][key] = copy.deepcopy(spec["default"])
+
     cfg = PluginRuntimeConfig.from_mapping(None)
-    assert set(schema) == {field.name for field in fields(cfg)}
-    for key, spec in schema.items():
+    assert set(flattened_specs) == {field.name for field in fields(cfg)}
+    for key, spec in flattened_specs.items():
         actual = getattr(cfg, key)
         if isinstance(spec["default"], list):
             assert list(actual) == spec["default"]
         else:
             assert actual == spec["default"]
+
+    assert PluginRuntimeConfig.from_mapping(nested_defaults) == cfg
+
+
+def test_plugin_runtime_config_grouped_and_mixed_mappings(tmp_path: Path) -> None:
+    grouped = {
+        "cli_runtime": {
+            "executable": "  /opt/agy/bin/agy  ",
+            "workspace_dir": f" {tmp_path} ",
+            "default_effort": "xhigh",
+            "agent": "planner",
+        },
+        "security_and_mcp": {
+            "enable_url_read": False,
+            "enabled_mcp_servers": ["memewiki", "google_lens"],
+            "disable_slash_commands": False,
+            "sandbox": True,
+        },
+        "mcp_bridge": {
+            "bridge_enabled": True,
+            "enabled_bridge_tools": ["get_weather"],
+            "bridge_allow_group_chat": True,
+            "enabled_group_bridge_tools": ["get_group_message_history"],
+            "bridge_tool_timeout_seconds": 90,
+        },
+        "interaction_and_media": {
+            "send_pre_tool_progress": False,
+            "media_cache_max_files": 120,
+            "media_cache_max_bytes_mb": 64,
+        },
+        "pool_and_reliability": {
+            "max_warm_processes": 4,
+            "max_turns_per_session": 30,
+            "idle_ttl_seconds": 600,
+            "max_concurrent_requests": 2,
+            "empty_reply_retry": False,
+            "rate_limit_cooldown_seconds": 30,
+            "fatal_error_pause_seconds": 300,
+        },
+        "call_log": {
+            "call_log_enabled": True,
+            "call_log_port": 19001,
+            "call_log_record_prompt": False,
+            "call_log_record_response": False,
+            "call_log_record_tools": False,
+            "call_log_record_thinking": False,
+            "call_log_record_raw_contexts": True,
+            "call_log_max_records": 500,
+            "call_log_retention_days": 7,
+        },
+    }
+    cfg = PluginRuntimeConfig.from_mapping(grouped)
+    assert cfg.executable == "/opt/agy/bin/agy"
+    assert cfg.workspace_dir == str(tmp_path)
+    assert cfg.default_effort == "xhigh"
+    assert cfg.agent == "planner"
+    assert cfg.enable_url_read is False
+    assert cfg.enabled_mcp_servers == ("memewiki", "google_lens")
+    assert cfg.disable_slash_commands is False
+    assert cfg.sandbox is True
+    assert cfg.bridge_enabled is True
+    assert cfg.enabled_bridge_tools == ("get_weather",)
+    assert cfg.bridge_allow_group_chat is True
+    assert cfg.enabled_group_bridge_tools == ("get_group_message_history",)
+    assert cfg.bridge_tool_timeout_seconds == 90
+    assert cfg.send_pre_tool_progress is False
+    assert cfg.media_cache_max_files == 120
+    assert cfg.media_cache_max_bytes_mb == 64
+    assert cfg.max_warm_processes == 4
+    assert cfg.max_turns_per_session == 30
+    assert cfg.idle_ttl_seconds == 600
+    assert cfg.max_concurrent_requests == 2
+    assert cfg.empty_reply_retry is False
+    assert cfg.rate_limit_cooldown_seconds == 30
+    assert cfg.fatal_error_pause_seconds == 300
+    assert cfg.call_log_enabled is True
+    assert cfg.call_log_port == 19001
+    assert cfg.call_log_record_prompt is False
+    assert cfg.call_log_record_response is False
+    assert cfg.call_log_record_tools is False
+    assert cfg.call_log_record_thinking is False
+    assert cfg.call_log_record_raw_contexts is True
+    assert cfg.call_log_max_records == 500
+    assert cfg.call_log_retention_days == 7
+
+    # Grouped keys win over legacy flat keys; absent grouped keys fall back to flat keys.
+    mixed = {
+        "default_effort": "low",
+        "sandbox": True,
+        "cli_runtime": {"default_effort": "high"},
+    }
+    flat = flatten_plugin_config(mixed)
+    assert flat["default_effort"] == "high"
+    assert flat["sandbox"] is True
+
+
+def test_migrate_legacy_flat_config_and_file_roundtrip(tmp_path: Path) -> None:
+    legacy = {
+        "executable": "C:/agy/agy.exe",
+        "enabled_mcp_servers": ["memewiki"],
+        "bridge_enabled": True,
+        "enabled_bridge_tools": ["web_search"],
+        "send_pre_tool_progress": False,
+        "max_warm_processes": 8,
+        "call_log_enabled": True,
+        "call_log_port": 18888,
+        "custom_unmanaged_key": "keep_me",
+    }
+
+    migrated, changed = migrate_legacy_flat_config(legacy)
+    assert changed is True
+    assert migrated["cli_runtime"] == {"executable": "C:/agy/agy.exe"}
+    assert migrated["security_and_mcp"] == {"enabled_mcp_servers": ["memewiki"]}
+    assert migrated["mcp_bridge"] == {
+        "bridge_enabled": True,
+        "enabled_bridge_tools": ["web_search"],
+    }
+    assert migrated["interaction_and_media"] == {"send_pre_tool_progress": False}
+    assert migrated["pool_and_reliability"] == {"max_warm_processes": 8}
+    assert migrated["call_log"] == {"call_log_enabled": True, "call_log_port": 18888}
+    assert migrated["custom_unmanaged_key"] == "keep_me"
+    for flat_key in (
+        "executable",
+        "enabled_mcp_servers",
+        "bridge_enabled",
+        "send_pre_tool_progress",
+        "max_warm_processes",
+        "call_log_enabled",
+    ):
+        assert flat_key not in migrated
+
+    # Idempotent on already-grouped data
+    migrated_again, changed_again = migrate_legacy_flat_config(migrated)
+    assert changed_again is False
+    assert migrated_again == migrated
+
+    # Preserve explicit grouped value over conflicting legacy top-level key
+    partial = {
+        "call_log_port": 19999,
+        "call_log": {"call_log_port": 18777},
+    }
+    merged, partial_changed = migrate_legacy_flat_config(partial)
+    assert partial_changed is True
+    assert merged == {"call_log": {"call_log_port": 18777}}
+
+    # On-disk atomic migration roundtrip and safety on missing/corrupt files
+    missing = tmp_path / "missing.json"
+    assert migrate_legacy_plugin_config_file(missing) is False
+    assert not missing.exists()
+
+    corrupt = tmp_path / "corrupt.json"
+    corrupt.write_text("{not valid json", encoding="utf-8")
+    assert migrate_legacy_plugin_config_file(corrupt) is False
+
+    cfg_file = tmp_path / "astrbot_plugin_agy_cli_config.json"
+    cfg_file.write_text(json.dumps(legacy, ensure_ascii=False, indent=2), encoding="utf-8-sig")
+    assert migrate_legacy_plugin_config_file(cfg_file) is True
+    assert migrate_legacy_plugin_config_file(cfg_file) is False
+
+    disk_data = json.loads(cfg_file.read_text(encoding="utf-8"))
+    assert PluginRuntimeConfig.from_mapping(disk_data) == PluginRuntimeConfig.from_mapping(legacy)
 
 
 def test_plugin_runtime_config_coercion_and_validation(tmp_path: Path) -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import os
 from collections.abc import Mapping
 from functools import partial
 from pathlib import Path
@@ -21,7 +22,11 @@ if __package__:
     from .agy_provider.bridge_service import BridgeService
     from .agy_provider.bridge_tools import build_mcp_tool_schemas, format_chat_bridge_tools
     from .agy_provider.call_log_service import CallLogService, call_log_config_dict
-    from .agy_provider.config import DEFAULT_CONFIG_TMPL, PROVIDER_TYPE_NAME
+    from .agy_provider.config import (
+        DEFAULT_CONFIG_TMPL,
+        PROVIDER_TYPE_NAME,
+        migrate_legacy_plugin_config_file,
+    )
     from .agy_provider.provider import (
         RUNTIME_CONFIG_STORE,
         AgyCliProvider,
@@ -36,7 +41,11 @@ else:
     from agy_provider.bridge_service import BridgeService
     from agy_provider.bridge_tools import build_mcp_tool_schemas, format_chat_bridge_tools
     from agy_provider.call_log_service import CallLogService, call_log_config_dict
-    from agy_provider.config import DEFAULT_CONFIG_TMPL, PROVIDER_TYPE_NAME
+    from agy_provider.config import (
+        DEFAULT_CONFIG_TMPL,
+        PROVIDER_TYPE_NAME,
+        migrate_legacy_plugin_config_file,
+    )
     from agy_provider.provider import (
         RUNTIME_CONFIG_STORE,
         AgyCliProvider,
@@ -46,6 +55,28 @@ else:
         clear_canonical_session,
     )
     from agy_provider.security import prune_bridge_workspaces
+
+
+def _migrate_host_plugin_config_if_needed() -> None:
+    """Migrate legacy flat plugin config on disk before AstrBotConfig prunes old top-level keys."""
+    try:
+        from astrbot.core.utils.astrbot_path import (
+            get_astrbot_config_path,
+            get_astrbot_plugin_path,
+        )
+
+        plugin_dir = Path(os.path.abspath(__file__)).parent
+        plugins_root = Path(os.path.abspath(get_astrbot_plugin_path()))
+        if os.path.normcase(str(plugin_dir.parent)) != os.path.normcase(str(plugins_root)):
+            return
+        config_path = Path(get_astrbot_config_path()) / f"{plugin_dir.name}_config.json"
+    except Exception:
+        return
+
+    migrate_legacy_plugin_config_file(config_path)
+
+
+_migrate_host_plugin_config_if_needed()
 
 
 def _resolve_plugin_data_dir() -> Path:

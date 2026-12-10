@@ -1,213 +1,267 @@
 {
-  "executable": {
-    "description": "agy 可执行文件路径",
-    "type": "string",
-    "hint": "填 \"auto\" 自动探测 PATH 与 Windows 默认安装路径（%LOCALAPPDATA%\\agy\\bin\\agy.exe），或填写绝对路径。",
-    "default": "auto"
-  },
-  "workspace_dir": {
-    "description": "隔离工作区目录",
-    "type": "string",
-    "hint": "agy 子进程固定工作目录（cwd）。留空时默认使用插件数据目录下的 workspace 子目录；切勿指向 AstrBot data/ 或业务目录。",
-    "default": ""
-  },
-  "default_effort": {
-    "description": "默认思考强度（--effort）",
-    "type": "string",
-    "options": [
-      "",
-      "low",
-      "medium",
-      "high",
-      "xhigh",
-      "max"
-    ],
-    "labels": [
-      "跟随模型默认",
-      "low",
-      "medium",
-      "high",
-      "xhigh",
-      "max"
-    ],
-    "hint": "全局默认思考挡位。模型名已带挡位后缀或模型不支持 --effort 时会自动兼容处理；单模型可在 custom_extra_body.effort 中覆盖。",
-    "default": ""
-  },
-  "agent": {
-    "description": "默认 Agent 名称（--agent）",
-    "type": "string",
-    "hint": "可选传入 agy --agent 参数的全局默认 Agent 名称；单模型可通过 custom_extra_body.agent 覆盖。",
-    "default": ""
-  },
-  "max_warm_processes": {
-    "description": "最大常驻暖进程数",
-    "type": "int",
-    "hint": "按 (provider_id, session_id) 缓存的暖进程上限，超出后按 LRU 淘汰最久未使用的会话进程。",
-    "default": 6
-  },
-  "max_turns_per_session": {
-    "description": "单暖进程最大续聊轮次",
-    "type": "int",
-    "hint": "单个暖进程累计完成的对话轮次达到上限后，下一轮自动平滑重建进程。",
-    "default": 80
-  },
-  "idle_ttl_seconds": {
-    "description": "暖进程空闲回收时间（秒）",
-    "type": "int",
-    "hint": "暖进程超过该秒数无新请求时自动关闭释放。",
-    "default": 1800
-  },
-  "max_concurrent_requests": {
-    "description": "最大并发请求数",
-    "type": "int",
-    "hint": "限制同时执行的 agy CLI 请求并发数，避免本地资源或上游限流过载。",
-    "default": 3
-  },
-  "enable_url_read": {
-    "description": "允许模型读取网页（read_url）",
-    "type": "bool",
-    "hint": "开启时在 --settings 中放行 read_url(*)；关闭时显式拒绝 read_url(*)。",
-    "default": true
-  },
-  "sandbox": {
-    "description": "启用 agy 沙箱模式（--sandbox）",
-    "type": "bool",
-    "hint": "开启后向 agy CLI 传递 --sandbox；请先确认当前宿主机环境支持 agy 沙箱。",
-    "default": false
-  },
-  "disable_slash_commands": {
-    "description": "禁用 agy 内置斜杠指令",
-    "type": "bool",
-    "hint": "开启时向 agy CLI 传递 --disable-slash-commands 并锁定 settings，防止模型或用户输入触发 CLI 斜杠命令。",
-    "default": true
-  },
-  "enabled_mcp_servers": {
-    "description": "允许启用的 MCP 服务器白名单",
-    "type": "list",
+  "cli_runtime": {
+    "description": "运行环境与模型默认",
+    "type": "object",
+    "hint": "配置 agy CLI 路径、隔离工作区以及全局默认的思考强度与 Agent。",
+    "collapsed": false,
     "items": {
-      "type": "string"
-    },
-    "hint": "全局默认最小权限白名单：留空时对未设置单模型覆盖的模型禁止全部来源的 MCP（若需全局彻底停用，须同时清除各单模型 custom_extra_body.enabled_mcp_servers 中的非空覆盖）；非空时每项填写一个纯服务器名（如 memewiki，插件来源填写 <plugin-name>_<server-name>），无需中括号或引号。",
-    "default": []
+      "executable": {
+        "description": "agy 可执行文件路径",
+        "type": "string",
+        "hint": "填 \"auto\" 自动探测 PATH 与 Windows 默认安装路径（%LOCALAPPDATA%\\agy\\bin\\agy.exe），或填写绝对路径。",
+        "default": "auto"
+      },
+      "workspace_dir": {
+        "description": "隔离工作区目录",
+        "type": "string",
+        "hint": "agy 子进程固定工作目录（cwd）。留空时默认使用插件数据目录下的 workspace 子目录；切勿指向 AstrBot data/ 或业务目录。",
+        "default": ""
+      },
+      "default_effort": {
+        "description": "默认思考强度（--effort）",
+        "type": "string",
+        "options": [
+          "",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "labels": [
+          "跟随模型默认",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "hint": "全局默认思考挡位。模型名已带挡位后缀或模型不支持 --effort 时会自动兼容处理；单模型可在 custom_extra_body.effort 中覆盖。",
+        "default": ""
+      },
+      "agent": {
+        "description": "默认 Agent 名称（--agent）",
+        "type": "string",
+        "hint": "可选传入 agy --agent 参数的全局默认 Agent 名称；单模型可通过 custom_extra_body.agent 覆盖。",
+        "default": ""
+      }
+    }
   },
-  "rate_limit_cooldown_seconds": {
-    "description": "限流熔断冷却时长（秒）",
-    "type": "int",
-    "hint": "触发 429 / quota / rate_limit 错误后的熔断冷却秒数。",
-    "default": 60
+  "security_and_mcp": {
+    "description": "安全权限与原生 MCP",
+    "type": "object",
+    "hint": "控制 agy 网页读取、原生 MCP 服务器白名单、斜杠指令封禁与沙箱模式。",
+    "collapsed": true,
+    "items": {
+      "enable_url_read": {
+        "description": "允许模型读取网页（read_url）",
+        "type": "bool",
+        "hint": "开启时在 --settings 中放行 read_url(*)；关闭时显式拒绝 read_url(*)。",
+        "default": true
+      },
+      "enabled_mcp_servers": {
+        "description": "允许启用的 MCP 服务器白名单",
+        "type": "list",
+        "items": {
+          "type": "string"
+        },
+        "hint": "全局默认最小权限白名单：留空时对未设置单模型覆盖的模型禁止全部来源的 MCP（若需全局彻底停用，须同时清除各单模型 custom_extra_body.enabled_mcp_servers 中的非空覆盖）；非空时每项填写一个纯服务器名（如 memewiki，插件来源填写 <plugin-name>_<server-name>），无需中括号或引号。",
+        "default": []
+      },
+      "disable_slash_commands": {
+        "description": "禁用 agy 内置斜杠指令",
+        "type": "bool",
+        "hint": "开启时向 agy CLI 传递 --disable-slash-commands 并锁定 settings，防止模型或用户输入触发 CLI 斜杠命令。",
+        "default": true
+      },
+      "sandbox": {
+        "description": "启用 agy 沙箱模式（--sandbox）",
+        "type": "bool",
+        "hint": "开启后向 agy CLI 传递 --sandbox；请先确认当前宿主机环境支持 agy 沙箱。",
+        "default": false
+      }
+    }
   },
-  "fatal_error_pause_seconds": {
-    "description": "认证/致命错误熔断时长（秒）",
-    "type": "int",
-    "hint": "触发 403 / auth / suspended 等致命错误后的熔断暂停秒数。",
-    "default": 600
+  "mcp_bridge": {
+    "description": "AstrBot 工具 MCP Bridge",
+    "type": "object",
+    "hint": "将 AstrBot 宿主与插件工具按私聊/群聊白名单桥接给 agy 调用（默认关闭）。",
+    "collapsed": true,
+    "items": {
+      "bridge_enabled": {
+        "description": "启用 AstrBot 工具 MCP Bridge",
+        "type": "bool",
+        "hint": "允许有状态对话通过本机 Bridge 调用白名单中的 AstrBot 工具。",
+        "default": false
+      },
+      "enabled_bridge_tools": {
+        "description": "私聊允许桥接的 AstrBot 工具名",
+        "type": "list",
+        "items": {
+          "type": "string"
+        },
+        "hint": "填写完整工具名。空列表关闭工具访问，单模型可通过 custom_extra_body.enabled_bridge_tools 覆盖。",
+        "default": []
+      },
+      "bridge_allow_group_chat": {
+        "description": "允许群聊使用 AstrBot 工具 MCP Bridge",
+        "type": "bool",
+        "hint": "同群成员共用暖进程。宿主按收到请求时的活跃发言人校验权限，无法验证请求最初属于哪一轮。上一轮的迟到请求可能以当前成员身份执行，风险尚未量化。建议仅放行当前群共享的只读工具。请勿放行会按个人身份访问数据、归属任务、主动发送、写入文件或执行命令的工具。添加第三方工具前，请核实其实际行为。",
+        "default": false
+      },
+      "enabled_group_bridge_tools": {
+        "description": "群聊允许桥接的 AstrBot 工具名",
+        "type": "list",
+        "items": {
+          "type": "string"
+        },
+        "hint": "填写本群共享的工具名。单模型通过 custom_extra_body.enabled_group_bridge_tools 覆盖，显式空列表清空。",
+        "default": []
+      },
+      "bridge_tool_timeout_seconds": {
+        "description": "桥接工具超时秒数",
+        "type": "int",
+        "hint": "每次工具调用含排队在内的时间上限（5 至 300 秒），同时受当轮剩余时间约束。",
+        "default": 60
+      }
+    }
   },
-  "media_cache_max_files": {
-    "description": "图片缓存最大文件数",
-    "type": "int",
-    "hint": "工作区 .media_cache/ 目录最多保留的图片文件数量，超出后按 mtime 淘汰旧文件。",
-    "default": 400
+  "interaction_and_media": {
+    "description": "交互体验与媒体缓存",
+    "type": "object",
+    "hint": "配置工具前过渡句即时推送，以及每会话图片缓存的文件数与磁盘上限。",
+    "collapsed": true,
+    "items": {
+      "send_pre_tool_progress": {
+        "description": "调用工具前即时先发过渡句",
+        "type": "bool",
+        "hint": "开启后（仅在关闭 AstrBot 流式输出且未开启回复内容审核时生效），当 agy 在调用搜索/读图/MCP 等内部工具前先输出过渡句（如“我先查查看”）时，立即先发给用户，工具完成后再将最终答复作为第二条消息发出（单轮最多先发 2 次，自动去重避免重复文本）。",
+        "default": true
+      },
+      "media_cache_max_files": {
+        "description": "图片缓存最大文件数",
+        "type": "int",
+        "hint": "媒体缓存目录最多保留的图片文件数量，超出后按 mtime 淘汰旧文件。",
+        "default": 400
+      },
+      "media_cache_max_bytes_mb": {
+        "description": "图片缓存最大磁盘占用（MB）",
+        "type": "int",
+        "hint": "媒体缓存目录允许占用的最大磁盘空间（MiB），超出后按 mtime 淘汰旧文件。",
+        "default": 300
+      }
+    }
   },
-  "media_cache_max_bytes_mb": {
-    "description": "图片缓存最大磁盘占用（MB）",
-    "type": "int",
-    "hint": "工作区 .media_cache/ 目录允许占用的最大磁盘空间（MiB），超出后按 mtime 淘汰旧文件。",
-    "default": 300
+  "pool_and_reliability": {
+    "description": "进程池、并发与熔断",
+    "type": "object",
+    "hint": "调整暖进程池容量、空闲回收、请求并发上限、空回复追问与错误熔断冷却。",
+    "collapsed": true,
+    "items": {
+      "max_warm_processes": {
+        "description": "最大常驻暖进程数",
+        "type": "int",
+        "hint": "按 (provider_id, session_id) 缓存的暖进程上限，超出后按 LRU 淘汰最久未使用的会话进程。",
+        "default": 6
+      },
+      "max_turns_per_session": {
+        "description": "单暖进程最大续聊轮次",
+        "type": "int",
+        "hint": "单个暖进程累计完成的对话轮次达到上限后，下一轮自动平滑重建进程。",
+        "default": 80
+      },
+      "idle_ttl_seconds": {
+        "description": "暖进程空闲回收时间（秒）",
+        "type": "int",
+        "hint": "暖进程超过该秒数无新请求时自动关闭释放。",
+        "default": 1800
+      },
+      "max_concurrent_requests": {
+        "description": "最大并发请求数",
+        "type": "int",
+        "hint": "限制同时执行的 agy CLI 请求并发数，避免本地资源或上游限流过载。",
+        "default": 3
+      },
+      "empty_reply_retry": {
+        "description": "暖会话空回复单层追问",
+        "type": "bool",
+        "hint": "开启后仅对有状态暖会话的真无正文空回复执行最多 1 次追问；无状态直调、流式已发分片或权限被拒时绝不追问。",
+        "default": true
+      },
+      "rate_limit_cooldown_seconds": {
+        "description": "限流熔断冷却时长（秒）",
+        "type": "int",
+        "hint": "触发 429 / quota / rate_limit 错误后的熔断冷却秒数。",
+        "default": 60
+      },
+      "fatal_error_pause_seconds": {
+        "description": "认证/致命错误熔断时长（秒）",
+        "type": "int",
+        "hint": "触发 403 / auth / suspended 等致命错误后的熔断暂停秒数。",
+        "default": 600
+      }
+    }
   },
-  "empty_reply_retry": {
-    "description": "暖会话空回复单层追问",
-    "type": "bool",
-    "hint": "开启后仅对有状态暖会话的真无正文空回复执行最多 1 次追问；无状态直调、流式已发分片或权限被拒时绝不追问。",
-    "default": true
-  },
-  "send_pre_tool_progress": {
-    "description": "调用工具前即时先发过渡句",
-    "type": "bool",
-    "hint": "开启后（仅在关闭 AstrBot 流式输出且未开启回复内容审核时生效），当 agy 在调用搜索/读图/MCP 等内部工具前先输出过渡句（如“我先查查看”）时，立即先发给用户，工具完成后再将最终答复作为第二条消息发出（单轮最多先发 2 次，自动去重避免重复文本）。",
-    "default": true
-  },
-  "bridge_enabled": {
-    "description": "启用 AstrBot 工具 MCP Bridge",
-    "type": "bool",
-    "hint": "允许有状态对话通过本机 Bridge 调用白名单中的 AstrBot 工具。",
-    "default": false
-  },
-  "enabled_bridge_tools": {
-    "description": "私聊允许桥接的 AstrBot 工具名",
-    "type": "list",
-    "hint": "填写完整工具名。空列表关闭工具访问，单模型可通过 custom_extra_body.enabled_bridge_tools 覆盖。",
-    "default": []
-  },
-  "bridge_allow_group_chat": {
-    "description": "允许群聊使用 AstrBot 工具 MCP Bridge",
-    "type": "bool",
-    "hint": "同群成员共用暖进程。宿主按收到请求时的活跃发言人校验权限，无法验证请求最初属于哪一轮。上一轮的迟到请求可能以当前成员身份执行，风险尚未量化。建议仅放行当前群共享的只读工具。请勿放行会按个人身份访问数据、归属任务、主动发送、写入文件或执行命令的工具。添加第三方工具前，请核实其实际行为。",
-    "default": false
-  },
-  "enabled_group_bridge_tools": {
-    "description": "群聊允许桥接的 AstrBot 工具名",
-    "type": "list",
-    "hint": "填写本群共享的工具名。单模型通过 custom_extra_body.enabled_group_bridge_tools 覆盖，显式空列表清空。",
-    "default": []
-  },
-  "bridge_tool_timeout_seconds": {
-    "description": "桥接工具超时秒数",
-    "type": "int",
-    "hint": "每次工具调用含排队在内的时间上限（5 至 300 秒），同时受当轮剩余时间约束。",
-    "default": 60
-  },
-  "call_log_enabled": {
-    "description": "启用本地调用日志与观测页",
-    "type": "bool",
-    "hint": "总开关：开启后落盘记录每次 agy CLI 调用详情并启动本机只读 Web 观测服务；关闭时不创建数据库文件、不监听任何端口。",
-    "default": false
-  },
-  "call_log_port": {
-    "description": "调用日志观测页监听端口",
-    "type": "int",
-    "hint": "本机只读 Web 观测服务监听端口（合法范围 1024~65535，非法值自动回退 18765）；绑定地址硬编码为 127.0.0.1，绝不对外开放。",
-    "default": 18765
-  },
-  "call_log_record_prompt": {
-    "description": "记录完整发送 Prompt",
-    "type": "bool",
-    "hint": "开启后记录实际发送给 agy stdin 的完整 Prompt 原文及其摘要预览；关闭时不落盘 Prompt 原文，仅保留字数统计。",
-    "default": true
-  },
-  "call_log_record_response": {
-    "description": "记录模型回复与过渡句",
-    "type": "bool",
-    "hint": "开启后记录模型最终回复正文、工具前过渡句及其摘要预览；关闭时不落盘回复正文，仅保留字数统计。",
-    "default": true
-  },
-  "call_log_record_tools": {
-    "description": "记录工具/MCP 调用与 stderr",
-    "type": "bool",
-    "hint": "开启后记录内部工具/MCP 调用轨迹与本轮 stderr 日志行；关闭时不落盘轨迹详情，但仍保留工具调用次数与错误计数。",
-    "default": true
-  },
-  "call_log_record_thinking": {
-    "description": "记录模型思考过程（thinking）",
-    "type": "bool",
-    "hint": "开启后记录模型输出流中的 thinking/reasoning 文本；关闭时不落盘思考内容。",
-    "default": true
-  },
-  "call_log_record_raw_contexts": {
-    "description": "记录原始 AstrBot 上下文快照",
-    "type": "bool",
-    "hint": "开启后额外记录传入的规范化 system_prompt 与完整 messages 快照（图片仅存摘要）；默认关闭以节省磁盘空间。",
-    "default": false
-  },
-  "call_log_max_records": {
-    "description": "调用日志最大保留条数",
-    "type": "int",
-    "hint": "SQLite 日志库最多保留的调用记录条数（最小 50，非法值自动回退 2000），超出后按最新优先自动清理最旧记录。",
-    "default": 2000
-  },
-  "call_log_retention_days": {
-    "description": "调用日志最大保留天数",
-    "type": "int",
-    "hint": "按天数自动清理过期调用日志（最小 0，非法值自动回退 14；设为 0 表示不按天数过期，仅按最大条数清理）。",
-    "default": 14
+  "call_log": {
+    "description": "本地调用日志与观测页",
+    "type": "object",
+    "hint": "按需开启 SQLite 本地调用记录与仅限本机（127.0.0.1）的只读 Web 观测服务（默认关闭）。",
+    "collapsed": true,
+    "items": {
+      "call_log_enabled": {
+        "description": "启用本地调用日志与观测页",
+        "type": "bool",
+        "hint": "总开关：开启后落盘记录每次 agy CLI 调用详情并启动本机只读 Web 观测服务；关闭时不创建数据库文件、不监听任何端口。",
+        "default": false
+      },
+      "call_log_port": {
+        "description": "调用日志观测页监听端口",
+        "type": "int",
+        "hint": "本机只读 Web 观测服务监听端口（合法范围 1024~65535，非法值自动回退 18765）；绑定地址硬编码为 127.0.0.1，绝不对外开放。",
+        "default": 18765
+      },
+      "call_log_record_prompt": {
+        "description": "记录完整发送 Prompt",
+        "type": "bool",
+        "hint": "开启后记录实际发送给 agy stdin 的完整 Prompt 原文及其摘要预览；关闭时不落盘 Prompt 原文，仅保留字数统计。",
+        "default": true
+      },
+      "call_log_record_response": {
+        "description": "记录模型回复与过渡句",
+        "type": "bool",
+        "hint": "开启后记录模型最终回复正文、工具前过渡句及其摘要预览；关闭时不落盘回复正文，仅保留字数统计。",
+        "default": true
+      },
+      "call_log_record_tools": {
+        "description": "记录工具/MCP 调用与 stderr",
+        "type": "bool",
+        "hint": "开启后记录内部工具/MCP 调用轨迹与本轮 stderr 日志行；关闭时不落盘轨迹详情，但仍保留工具调用次数与错误计数。",
+        "default": true
+      },
+      "call_log_record_thinking": {
+        "description": "记录模型思考过程（thinking）",
+        "type": "bool",
+        "hint": "开启后记录模型输出流中的 thinking/reasoning 文本；关闭时不落盘思考内容。",
+        "default": true
+      },
+      "call_log_record_raw_contexts": {
+        "description": "记录原始 AstrBot 上下文快照",
+        "type": "bool",
+        "hint": "开启后额外记录传入的规范化 system_prompt 与完整 messages 快照（图片仅存摘要）；默认关闭以节省磁盘空间。",
+        "default": false
+      },
+      "call_log_max_records": {
+        "description": "调用日志最大保留条数",
+        "type": "int",
+        "hint": "SQLite 日志库最多保留的调用记录条数（最小 50，非法值自动回退 2000），超出后按最新优先自动清理最旧记录。",
+        "default": 2000
+      },
+      "call_log_retention_days": {
+        "description": "调用日志最大保留天数",
+        "type": "int",
+        "hint": "按天数自动清理过期调用日志（最小 0，非法值自动回退 14；设为 0 表示不按天数过期，仅按最大条数清理）。",
+        "default": 14
+      }
+    }
   }
 }

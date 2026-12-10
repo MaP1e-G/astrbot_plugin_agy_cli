@@ -259,3 +259,62 @@ class TestHostCompatPluginLifecycle(unittest.IsolatedAsyncioTestCase):
             check=False,
         )
         self.assertEqual(proc.returncode, 0, msg=f"stdout={proc.stdout}\nstderr={proc.stderr}")
+
+    def test_grouped_schema_and_legacy_config_migration_with_real_astrbot_config(self) -> None:
+        """Verify real AstrBotConfig preserves settings after legacy flat-to-grouped migration."""
+        import json
+
+        from astrbot.core.config.astrbot_config import AstrBotConfig
+
+        from agy_provider.config import (
+            PluginRuntimeConfig,
+            migrate_legacy_plugin_config_file,
+        )
+
+        schema_path = Path(_REPO_ROOT) / "_conf_schema.json"
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+
+        with tempfile.TemporaryDirectory() as td:
+            fresh_path = Path(td) / "fresh_config.json"
+            fresh_cfg = AstrBotConfig(config_path=str(fresh_path), schema=schema)
+            self.assertEqual(
+                PluginRuntimeConfig.from_mapping(fresh_cfg),
+                PluginRuntimeConfig(),
+            )
+
+            legacy_path = Path(td) / "legacy_config.json"
+            legacy_payload = {
+                "executable": "D:/tools/agy.exe",
+                "workspace_dir": "D:/agy_ws",
+                "default_effort": "high",
+                "enabled_mcp_servers": ["memewiki", "google_lens"],
+                "bridge_enabled": True,
+                "enabled_bridge_tools": ["get_weather"],
+                "bridge_allow_group_chat": True,
+                "enabled_group_bridge_tools": ["get_group_message_history"],
+                "send_pre_tool_progress": False,
+                "max_warm_processes": 9,
+                "call_log_enabled": True,
+                "call_log_port": 18888,
+            }
+            legacy_path.write_text(
+                json.dumps(legacy_payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+
+            self.assertTrue(migrate_legacy_plugin_config_file(legacy_path))
+            loaded = AstrBotConfig(config_path=str(legacy_path), schema=schema)
+            runtime_cfg = PluginRuntimeConfig.from_mapping(loaded)
+
+            self.assertEqual(runtime_cfg.executable, "D:/tools/agy.exe")
+            self.assertEqual(runtime_cfg.workspace_dir, "D:/agy_ws")
+            self.assertEqual(runtime_cfg.default_effort, "high")
+            self.assertEqual(runtime_cfg.enabled_mcp_servers, ("memewiki", "google_lens"))
+            self.assertTrue(runtime_cfg.bridge_enabled)
+            self.assertEqual(runtime_cfg.enabled_bridge_tools, ("get_weather",))
+            self.assertTrue(runtime_cfg.bridge_allow_group_chat)
+            self.assertEqual(runtime_cfg.enabled_group_bridge_tools, ("get_group_message_history",))
+            self.assertFalse(runtime_cfg.send_pre_tool_progress)
+            self.assertEqual(runtime_cfg.max_warm_processes, 9)
+            self.assertTrue(runtime_cfg.call_log_enabled)
+            self.assertEqual(runtime_cfg.call_log_port, 18888)

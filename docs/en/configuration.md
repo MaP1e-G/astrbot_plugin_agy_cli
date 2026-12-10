@@ -10,7 +10,9 @@
 
 ## 1. Plugin-Level Global Settings
 
-### Runtime & Model Defaults
+Plugin settings are organized into **6 collapsible groups** in the AstrBot WebUI (the first core runtime group expands by default; the remaining 5 specialized groups start collapsed). Legacy flat config files are migrated automatically and atomically to the grouped structure on plugin load.
+
+### Runtime & Model Defaults (`cli_runtime`, expanded by default)
 
 | Key | Type | Default | Description |
 |---|---|---|---|
@@ -19,7 +21,40 @@
 | `default_effort` | `string` | `""` | Global default `--effort` tier: `""` (model default), `low`, `medium`, `high`, `xhigh`, or `max`. Automatically avoids conflicts with model-name suffixes and falls back if unsupported. |
 | `agent` | `string` | `""` | Optional global `--agent` name passed to `agy`; overridable per model via `custom_extra_body.agent`. |
 
-### Process Pool & Concurrency
+### Security Boundaries & Native MCP (`security_and_mcp`)
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `enable_url_read` | `bool` | `true` | Allows `read_url(*)` in `--settings` when `true`; explicitly denies `read_url(*)` when `false`. Overridable per model via `custom_extra_body.enable_url_read`. |
+| `enabled_mcp_servers` | `list[string]` | `[]` | Global default least-privilege MCP allowlist. Empty denies all MCP servers via `mcp(*)` for models without a per-model override; non-empty entries must be bare server IDs (e.g. `memewiki`, `google_lens`, or `<plugin-name>_<server-name>` for builtin plugin MCPs) with **no brackets or quotes**. Overridable per model via `custom_extra_body.enabled_mcp_servers`; to disable all MCP servers globally, also clear any non-empty per-model overrides. See [MCP Servers Guide](../../mcp_servers/README.md). |
+| `disable_slash_commands` | `bool` | `true` | Passes `--disable-slash-commands` to prevent user input or the model from triggering built-in CLI slash commands. |
+| `sandbox` | `bool` | `false` | Passes `--sandbox` to `agy` CLI. Confirm your host supports `agy` native sandboxing before enabling. |
+
+### AstrBot Tool MCP Bridge (`mcp_bridge`)
+
+| Plugin option | Default | Behavior |
+|---|---|---|
+| `bridge_enabled` | `false` | Master switch. Disabling it turns off bridging for every model. |
+| `enabled_bridge_tools` | `[]` | Host tool names allowed in stateful private chats. |
+| `bridge_allow_group_chat` | `false` | Group-chat switch. Group chats also require `bridge_enabled`. |
+| `enabled_group_bridge_tools` | `[]` | Host tool names allowed in stateful group chats, including built-in tools such as `get_group_message_history` and third-party group tools. |
+| `bridge_tool_timeout_seconds` | `60` | Tool deadline in seconds, clamped to `5..300`. Queue time counts toward the limit. The turn deadline and the tool's own timeout also apply. |
+
+In `custom_extra_body`, `enabled_bridge_tools` overrides the private list and `enabled_group_bridge_tools` overrides the group list. Omit a field to inherit its global list or set `[]` to clear that list for the model. The warm-process configuration signature uses the sorted, deduplicated effective list for the current chat. Captions, compression, and other stateless requests keep their native MCP configuration. The plugin manages the reserved `astrbot_bridge` name. Native servers use `enabled_mcp_servers`.
+
+Host tools with the `admin` policy are blocked for every group member. Administrators must check whether a tool reads personal data or expands its actions based on identity. Use `/agy tools` to inspect membership, current policy, and high-risk indicators. [Permissions and trust](architecture.md)
+
+> Group members share a warm process. The host checks the active speaker’s permissions when it receives a request and cannot verify which turn issued it. A delayed request from a previous turn may execute as the current member. This risk has not been quantified. Allow only read-only tools shared by the current group. Keep tools that access personal data using the caller’s identity, assign tasks, proactively send messages, write files, or run commands off the group list. Verify what a third-party tool actually does before adding it.
+
+### Interaction & Media Cache (`interaction_and_media`)
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `send_pre_tool_progress` | `bool` | `true` | **Immediate pre-tool progress push**. Active only when AstrBot streaming is **off** and AstrBot reply content safety (`content_safety.also_use_in_response`) is **off**. Pushes up to 2 pre-tool lead-ins per turn, honors host `reply_with_quote`, and deduplicates them from the final answer. |
+| `media_cache_max_files` | `int` | `400` | Max cached image files retained per cache scope (minimum `1`), evicted oldest-`mtime`-first. |
+| `media_cache_max_bytes_mb` | `int` | `300` | Max disk budget in MiB for cached media (minimum `1`), evicted oldest-`mtime`-first. |
+
+### Process Pool, Concurrency & Circuit Breaker (`pool_and_reliability`)
 
 | Key | Type | Default | Description |
 |---|---|---|---|
@@ -27,33 +62,11 @@
 | `max_turns_per_session` | `int` | `80` | Max completed turns per warm process (minimum `1`) before smoothly recycling into a fresh process on the next turn. |
 | `idle_ttl_seconds` | `int` | `1800` | Seconds of inactivity before an idle warm process is reaped (30 minutes default; `0` disables idle TTL eviction). |
 | `max_concurrent_requests` | `int` | `3` | Max concurrent `agy` CLI requests across the pool (minimum `1`) to protect host resources and reduce rate-limit spikes. |
-
-### Security Boundaries & MCP Permissions
-
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `enable_url_read` | `bool` | `true` | Allows `read_url(*)` in `--settings` when `true`; explicitly denies `read_url(*)` when `false`. Overridable per model via `custom_extra_body.enable_url_read`. |
-| `sandbox` | `bool` | `false` | Passes `--sandbox` to `agy` CLI. Confirm your host supports `agy` native sandboxing before enabling. |
-| `disable_slash_commands` | `bool` | `true` | Passes `--disable-slash-commands` to prevent user input or the model from triggering built-in CLI slash commands. |
-| `enabled_mcp_servers` | `list[string]` | `[]` | Global default least-privilege MCP allowlist. Empty denies all MCP servers via `mcp(*)` for models without a per-model override; non-empty entries must be bare server IDs (e.g. `memewiki`, `google_lens`, or `<plugin-name>_<server-name>` for builtin plugin MCPs) with **no brackets or quotes**. Overridable per model via `custom_extra_body.enabled_mcp_servers`; to disable all MCP servers globally, also clear any non-empty per-model overrides. See [MCP Servers Guide](../../mcp_servers/README.md). |
-
-### Circuit Breaker & Reliability
-
-| Key | Type | Default | Description |
-|---|---|---|---|
+| `empty_reply_retry` | `bool` | `true` | Performs at most 1 follow-up prompt when a stateful warm session returns an empty success body (never retries stateless calls, after streamed chunks, or on permission denials). |
 | `rate_limit_cooldown_seconds` | `int` | `60` | Cooldown seconds after `429` / `quota` / `rate_limit` errors (minimum `0`). Requests fail fast without invoking CLI during cooldown. |
 | `fatal_error_pause_seconds` | `int` | `600` | Pause seconds after fatal `403` / auth / account-suspended errors (minimum `0`). |
-| `empty_reply_retry` | `bool` | `true` | Performs at most 1 follow-up prompt when a stateful warm session returns an empty success body (never retries stateless calls, after streamed chunks, or on permission denials). |
 
-### Media Cache & Interactive UX
-
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `media_cache_max_files` | `int` | `400` | Max cached image files retained per cache scope (minimum `1`), evicted oldest-`mtime`-first. |
-| `media_cache_max_bytes_mb` | `int` | `300` | Max disk budget in MiB for cached media (minimum `1`), evicted oldest-`mtime`-first. |
-| `send_pre_tool_progress` | `bool` | `true` | **Immediate pre-tool progress push**. Active only when AstrBot streaming is **off** and AstrBot reply content safety (`content_safety.also_use_in_response`) is **off**. Pushes up to 2 pre-tool lead-ins per turn, honors host `reply_with_quote`, and deduplicates them from the final answer. |
-
-### Local Call Logs & Viewer (`call_log_*`)
+### Local Call Logs & Viewer (`call_log`)
 
 | Key | Type | Default | Valid Range / Fallback | Description |
 |---|---|---|---|---|
@@ -74,22 +87,6 @@
 > - **Config signature isolation & plugin reload**: `call_log_*` settings are excluded from `compute_config_sig()` (so in-process config updates do not invalidate warm-session fingerprints); however, saving plugin settings in the AstrBot WebUI triggers a full plugin reload (`Main.terminate()` -> `Main.initialize()`), which recreates managed Provider instances and their warm process pools.
 
 ---
-
-### MCP bridge for private and group chats
-
-| Plugin option | Default | Behavior |
-|---|---|---|
-| `bridge_enabled` | `false` | Master switch. Disabling it turns off bridging for every model. |
-| `enabled_bridge_tools` | `[]` | Host tool names allowed in stateful private chats. |
-| `bridge_allow_group_chat` | `false` | Group-chat switch. Group chats also require `bridge_enabled`. |
-| `enabled_group_bridge_tools` | `[]` | Host tool names allowed in stateful group chats, including built-in tools such as `get_group_message_history` and third-party group tools. |
-| `bridge_tool_timeout_seconds` | `60` | Tool deadline in seconds, clamped to `5..300`. Queue time counts toward the limit. The turn deadline and the tool's own timeout also apply. |
-
-In `custom_extra_body`, `enabled_bridge_tools` overrides the private list and `enabled_group_bridge_tools` overrides the group list. Omit a field to inherit its global list or set `[]` to clear that list for the model. The warm-process configuration signature uses the sorted, deduplicated effective list for the current chat. Captions, compression, and other stateless requests keep their native MCP configuration. The plugin manages the reserved `astrbot_bridge` name. Native servers use `enabled_mcp_servers`.
-
-Host tools with the `admin` policy are blocked for every group member. Administrators must check whether a tool reads personal data or expands its actions based on identity. Use `/agy tools` to inspect membership, current policy, and high-risk indicators. [Permissions and trust](architecture.md)
-
-> Group members share a warm process. The host checks the active speaker’s permissions when it receives a request and cannot verify which turn issued it. A delayed request from a previous turn may execute as the current member. This risk has not been quantified. Allow only read-only tools shared by the current group. Keep tools that access personal data using the caller’s identity, assign tasks, proactively send messages, write files, or run commands off the group list. Verify what a third-party tool actually does before adding it.
 
 ## 2. Provider & Per-Model Settings in AstrBot
 
