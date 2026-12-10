@@ -76,6 +76,62 @@ async def invoke(setup):
     return await executor.execute_bridge_tool(slot, binding, "query", {}, asyncio.Event())
 
 
+async def test_4294_permission_signature_and_safe_denial(setup, monkeypatch):
+    _, binding, tool, manager = setup
+    tool.handler = AsyncMock(return_value="ok")
+    monkeypatch.setattr(executor, "host_resource_settings", lambda: None)
+    checked = []
+
+    async def permission(name, context):
+        checked.append((name, context))
+        return "Permission denied. Your ID: private-sender-id"
+
+    manager._check_tool_permission = permission
+    result = await invoke(setup)
+    assert result["isError"]
+    assert result["content"][0]["text"] == "工具权限不足。"
+    assert checked == [("query", binding.run_context)]
+    tool.handler.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "policy, fallback, expected",
+    [
+        ({"_default": {"query": "admin"}}, "member", "admin"),
+        ({"_default": {"query": "member"}}, "admin", ""),
+        ({}, "admin", "admin"),
+        ({}, "member", ""),
+    ],
+)
+async def test_4294_group_ceiling_reads_host_preferences(
+    setup, monkeypatch, policy, fallback, expected
+):
+    from agy_provider import bridge_permissions
+
+    _, _, tool, manager = setup
+    monkeypatch.setattr(bridge_permissions, "host_resource_settings", lambda: None)
+    preferences = SimpleNamespace(global_get=AsyncMock(return_value=policy))
+    monkeypatch.setattr(
+        bridge_permissions, "import_module", lambda _: SimpleNamespace(sp=preferences)
+    )
+    manager._default_permission = lambda _: fallback
+    assert await bridge_permissions.group_policy_block_reason(tool, manager) == expected
+    preferences.global_get.assert_awaited_once_with("tool_permissions", {})
+
+
+async def test_4294_group_ceiling_fails_closed_on_read_error(setup, monkeypatch):
+    from agy_provider import bridge_permissions
+
+    _, _, tool, manager = setup
+    monkeypatch.setattr(bridge_permissions, "host_resource_settings", lambda: None)
+    preferences = SimpleNamespace(global_get=AsyncMock(side_effect=OSError("private detail")))
+    monkeypatch.setattr(
+        bridge_permissions, "import_module", lambda _: SimpleNamespace(sp=preferences)
+    )
+    manager._default_permission = lambda _: "member"
+    assert await bridge_permissions.group_policy_block_reason(tool, manager) == "policy_unavailable"
+
+
 @pytest.mark.parametrize("value", [("first", 2), {"first", "second"}, Decimal("1.25")])
 async def test_non_json_tool_results_use_text_fallback(setup, value):
     _, _, tool, _ = setup
@@ -306,14 +362,24 @@ def group_resources(monkeypatch):
     return resources
 
 
-@pytest.mark.parametrize("legacy", [None, [], "old", {"_default": None}, {"_default": []}])
+@pytest.mark.parametrize(
+    "legacy", [None, [], "old", {}, {"_default": None}, {"_default": []}, {"_default": {}}]
+)
 @pytest.mark.parametrize("permission", ["member", "admin"])
+@pytest.mark.parametrize("host_version", ["4.29.4", "4.30.3"])
 async def test_group_legacy_container_falls_back_to_host_default(
-    setup, group_resources, legacy, permission
+    setup, group_resources, legacy, permission, host_version, monkeypatch
 ):
     _, bound, raw, manager = setup
     bound.is_group_chat = True
     group_resources.legacy_setting.return_value = legacy
+    if host_version == "4.29.4":
+        monkeypatch.setitem(sys.modules, "astrbot.core.resource_settings", None)
+        monkeypatch.setitem(
+            sys.modules,
+            "astrbot.core.provider.func_tool_manager",
+            SimpleNamespace(sp=SimpleNamespace(global_get=AsyncMock(return_value=legacy))),
+        )
     manager._default_permission = Mock(return_value=permission)
     manager._check_tool_permission = AsyncMock(return_value=None)
     raw.handler = AsyncMock(return_value="ok")
@@ -321,13 +387,33 @@ async def test_group_legacy_container_falls_back_to_host_default(
     assert result["isError"] is (permission == "admin")
     manager._default_permission.assert_called_once_with("query")
     if permission == "member":
-        manager._check_tool_permission.assert_awaited_once_with(
-            "query", bound.run_context, "astrbot/tools/query"
-        )
+        args = ("query", bound.run_context)
+        if host_version == "4.30.3":
+            args += ("astrbot/tools/query",)
+        manager._check_tool_permission.assert_awaited_once_with(*args)
         raw.handler.assert_awaited_once_with(bound.event)
     else:
         manager._check_tool_permission.assert_not_awaited()
         raw.handler.assert_not_awaited()
+
+
+async def test_legacy_host_policy_read_failure_denies_before_callback(setup, monkeypatch):
+    _, bound, raw, manager = setup
+    bound.is_group_chat = True
+    monkeypatch.setitem(sys.modules, "astrbot.core.resource_settings", None)
+    monkeypatch.setitem(
+        sys.modules,
+        "astrbot.core.provider.func_tool_manager",
+        SimpleNamespace(
+            sp=SimpleNamespace(global_get=AsyncMock(side_effect=OSError("sensitive policy path")))
+        ),
+    )
+    manager._default_permission = Mock(return_value="member")
+    raw.handler = AsyncMock(return_value="unexpected")
+    result = await invoke(setup)
+    assert result["isError"] and "sensitive policy path" not in str(result)
+    manager._default_permission.assert_not_called()
+    raw.handler.assert_not_awaited()
 
 
 @pytest.mark.parametrize("checker_raises", [False, True])
@@ -423,7 +509,7 @@ async def test_group_member_policy_still_requires_active_speaker_permission(setu
     tool.handler = AsyncMock(return_value="unexpected")
     result = await invoke(setup)
     assert result["isError"]
-    assert "member unavailable for this sender" in result["content"][0]["text"]
+    assert result["content"][0]["text"] == "工具权限不足。"
     manager._check_tool_permission.assert_awaited_once_with(
         "query", bound.run_context, "astrbot/tools/query"
     )

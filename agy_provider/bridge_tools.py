@@ -33,7 +33,8 @@ except ImportError:
 def unwrap_known_host_tool(tool: Any) -> tuple[Any, Any, str | None]:
     """Only remove the host's exact permission wrapper, keeping its security metadata."""
     if type(tool) is _PermissionGuardedTool:
-        return tool._wrapped, tool._mgr, tool.resource_ref.key
+        resource = getattr(tool, "resource_ref", None)
+        return tool._wrapped, tool._mgr, resource.key if resource is not None else None
     return tool, None, None
 
 

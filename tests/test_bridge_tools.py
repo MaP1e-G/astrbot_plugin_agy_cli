@@ -39,6 +39,14 @@ def test_guard_reveals_blocked_inner_tools_but_unknown_proxy_stays_blocked():
     assert tools.classify_bridge_tool(Guard(Unknown(raw))) == (False, "unknown_proxy")
 
 
+def test_4294_guard_without_resource_ref_keeps_manager():
+    raw = Tool()
+    guarded = Guard(raw)
+    del guarded.resource_ref
+    assert tools.classify_bridge_tool(guarded) == (True, "")
+    assert tools.unwrap_known_host_tool(guarded) == (raw, guarded._mgr, None)
+
+
 def test_catalog_prioritizes_active_turn_blocks_over_global_and_lints_missing():
     blocked = Tool()
     blocked.active = False

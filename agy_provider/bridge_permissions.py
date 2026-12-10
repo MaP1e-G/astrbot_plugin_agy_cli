@@ -31,7 +31,18 @@ async def group_policy_block_reason(
         if resources is None:
             if raw is tool and not hasattr(manager, "_check_tool_permission"):
                 return ""  # Pre-permission hosts authorize local tools through their turn tool set.
-            return "policy_unavailable"
+            if not callable(getattr(manager, "_check_tool_permission", None)):
+                return "policy_unavailable"
+            # AstrBot 4.29.4 has name-based permissions and no resource_settings module.
+            host = import_module("astrbot.core.provider.func_tool_manager")
+            legacy = await host.sp.global_get("tool_permissions", {})
+            defaults = legacy.get("_default", {}) if isinstance(legacy, dict) else {}
+            permission = defaults.get(raw.name) if isinstance(defaults, dict) else None
+            if permission is None:
+                permission = manager._default_permission(raw.name)
+            if not isinstance(permission, str):
+                return "policy_unavailable"
+            return "admin" if permission == "admin" else ""
         if not callable(getattr(manager, "_check_tool_permission", None)):
             return "policy_unavailable"
         if resource_key is None and raw is tool:

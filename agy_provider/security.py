@@ -22,6 +22,11 @@ from astrbot.api import logger
 
 from .config import AgyProviderError, is_valid_mcp_server_id
 
+if "." in __package__:
+    from ..mcp_servers.native_stdio_launcher import STARTUP_FIELDS, VARIABLE_PREFIX, startup_hash
+else:
+    from mcp_servers.native_stdio_launcher import STARTUP_FIELDS, VARIABLE_PREFIX, startup_hash
+
 ALLOWED_WORKSPACE_ENTRIES: frozenset[str] = frozenset({".media_cache", ".agents"})
 VALID_PERMISSION_ACTIONS: frozenset[str] = frozenset(
     {"command", "read_file", "write_file", "read_url", "execute_url", "mcp"}
@@ -190,6 +195,7 @@ def ensure_nomcp_workspace(workspace_dir: Path) -> WorkspacePaths:
 _snapshot_lock = threading.Lock()
 _leased_workspaces: weakref.WeakValueDictionary[int, WorkspacePaths] = weakref.WeakValueDictionary()
 _snapshot_cache: dict[tuple[Path, Path, tuple[str, ...]], tuple[tuple, Path]] = {}
+_legacy_cleanup_pending: set[Path] = set()
 
 
 def _check_snapshot_path(path: Path) -> None:
@@ -212,6 +218,46 @@ def _encode_servers(servers: dict[str, Any]) -> bytes:
     return json.dumps({"mcpServers": servers}, ensure_ascii=False, sort_keys=True).encode()
 
 
+def _python_interpreter() -> Path:
+    interpreter = Path(sys.executable)
+    if os.name == "nt" and interpreter.with_name("pythonw.exe").is_file():
+        interpreter = interpreter.with_name("pythonw.exe")
+    return interpreter
+
+
+def _native_stdio_reference(name: str, entry: Any, config: Path) -> Any:
+    if (
+        not isinstance(entry, dict)
+        or not entry.get("command")
+        or entry.get("serverUrl")
+        or not isinstance(entry.get("env"), dict)
+        or not entry["env"]
+    ):
+        return entry  # Remote and envless transports retain the CLI's native handling.
+    launcher = Path(__file__).resolve().parents[1] / "mcp_servers/native_stdio_launcher.py"
+    result = {key: value for key, value in entry.items() if key not in STARTUP_FIELDS}
+    result.update(
+        command=str(_python_interpreter()),
+        args=[
+            str(launcher),
+            str(config),
+            name,
+            startup_hash(entry),
+        ],
+    )
+    # Let agy resolve declared plugin variables, including PLUGIN_ROOT and
+    # PLUGIN_DATA, using its own variable store and original substitution rules.
+    references = set(
+        re.findall(
+            r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}",
+            json.dumps({key: entry[key] for key in STARTUP_FIELDS if key in entry}),
+        )
+    )
+    if references:
+        result["env"] = {VARIABLE_PREFIX + key: "${" + key + "}" for key in sorted(references)}
+    return result
+
+
 def _bridge_snapshot_inputs(
     agents: Path, allowed: frozenset[str]
 ) -> tuple[dict[Path, bytes], dict[Path, Path]]:
@@ -219,12 +265,13 @@ def _bridge_snapshot_inputs(
     direct = _mcp_servers(agents / "mcp_config.json")
     if "astrbot_bridge" in direct:
         logger.warning("Workspace MCP name astrbot_bridge is reserved for the built-in adapter")
-    servers = {name: entry for name, entry in direct.items() if name in allowed}
-    interpreter = Path(sys.executable)
-    if os.name == "nt" and interpreter.with_name("pythonw.exe").is_file():
-        interpreter = interpreter.with_name("pythonw.exe")
+    servers = {
+        name: _native_stdio_reference(name, entry, agents / "mcp_config.json")
+        for name, entry in direct.items()
+        if name in allowed
+    }
     adapter = Path(__file__).resolve().parents[1] / "mcp_servers" / "astrbot_bridge_adapter.py"
-    servers["astrbot_bridge"] = {"command": str(interpreter), "args": [str(adapter)]}
+    servers["astrbot_bridge"] = {"command": str(_python_interpreter()), "args": [str(adapter)]}
     generated = {Path("mcp_config.json"): _encode_servers(servers)}
     sources: dict[Path, Path] = {}
     plugins = agents / "plugins"
@@ -246,7 +293,11 @@ def _bridge_snapshot_inputs(
         ):
             _check_snapshot_path(item)
         name = _resolve_plugin_name(plugin, hashlib.sha256())
-        selected = {key: val for key, val in entries.items() if f"{name}_{key}" in allowed}
+        selected = {
+            key: _native_stdio_reference(key, val, config_path)
+            for key, val in entries.items()
+            if f"{name}_{key}" in allowed
+        }
         if not selected:
             continue
         generated[config_path.relative_to(agents)] = _encode_servers(selected)
@@ -327,9 +378,13 @@ def ensure_bridge_workspace(
 
 
 def prune_bridge_workspaces(
-    data_dir: Path, protected: Iterable[Path], *, min_age_seconds: float = 3600
+    data_dir: Path,
+    protected: Iterable[Path],
+    *,
+    min_age_seconds: float = 3600,
+    retire_legacy: bool = False,
 ) -> int:
-    """Remove aged snapshot directories outside the caller's live/pending reference set."""
+    """Remove owned, unused snapshots; retire legacy stdio secret copies immediately."""
     root = data_dir.resolve() / "workspace_bridges"
     if not root.is_dir() or _is_symlink_or_junction(root):
         return 0
@@ -350,14 +405,55 @@ def prune_bridge_workspaces(
                 continue
             if _is_symlink_or_junction(directory) or not directory.is_dir():
                 continue
-            if directory.resolve() in keep or directory.stat().st_mtime > cutoff:
+            if directory.resolve() in keep:
+                if retire_legacy:
+                    _legacy_cleanup_pending.add(directory)
                 continue
             try:
+                expired = directory.stat().st_mtime <= cutoff
+                migrate = retire_legacy or directory in _legacy_cleanup_pending
+                if not expired and not (migrate and _has_legacy_stdio_secrets(directory)):
+                    _legacy_cleanup_pending.discard(directory)
+                    continue
+                _legacy_cleanup_pending.discard(directory)
                 shutil.rmtree(directory, onexc=retry_readonly)
                 count += 1
-            except OSError as exc:
-                logger.warning("Failed to prune bridge workspace %s: %s", directory, exc)
+            except (OSError, ValueError, AgyProviderError) as exc:
+                logger.warning(
+                    "Failed to prune bridge workspace %s (%s)", directory, type(exc).__name__
+                )
     return count
+
+
+def _has_legacy_stdio_secrets(directory: Path) -> bool:
+    """Identify bridge snapshots still copying a local stdio server's nonempty env."""
+    agents = directory / ".agents"
+    _check_snapshot_path(agents)
+    direct = _mcp_servers(agents / "mcp_config.json")
+    if "astrbot_bridge" not in direct:
+        return False
+    configs = []
+    for current, subdirs, names in os.walk(agents):
+        for name in (*subdirs, *names):
+            if _is_symlink_or_junction(Path(current) / name):
+                return False
+        if "mcp_config.json" in names:
+            configs.append(Path(current) / "mcp_config.json")
+    for config in configs:
+        for name, entry in _mcp_servers(config).items():
+            if name == "astrbot_bridge" or not isinstance(entry, dict):
+                continue
+            if (
+                entry.get("command")
+                and not entry.get("serverUrl")
+                and isinstance(entry.get("env"), dict)
+                and entry["env"]
+            ):
+                args = entry.get("args") or []
+                launcher_name = str(args[0]).replace("\\", "/").rsplit("/", 1)[-1] if args else ""
+                if launcher_name != "native_stdio_launcher.py":
+                    return True
+    return False
 
 
 def _read_json_for_hash(

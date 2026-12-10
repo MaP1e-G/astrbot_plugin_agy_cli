@@ -204,10 +204,13 @@ async def _invoke_locked(binding, tool, params, rpc_cancel_event, deadline):
                 return _result(f"群聊工具权限受限 ({reason})。", True)
         checker = getattr(manager, "_check_tool_permission", None)
         if callable(checker):
-            denied = await checker(raw.name, context, key)
+            if key is None:
+                denied = await checker(raw.name, context)
+            else:
+                denied = await checker(raw.name, context, key)
             check_active()
             if denied is not None:
-                return _result(str(denied), True)
+                return _result("工具权限不足。", True)
         elif (
             manager is None
             or raw is not tool

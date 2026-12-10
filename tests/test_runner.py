@@ -2420,13 +2420,16 @@ async def test_disabled_bridge_prunes_old_snapshots_at_next_cold_start(
     tmp_path, fake_process_factory
 ):
     make_factory, _ = fake_process_factory
-    pool, _ = _make_pool(
+    pool, workspace_dir = _make_pool(
         tmp_path, make_factory(lambda *_: FakeAgyProcess(scripted_turns=[_success_events("ok")]))
     )
-    root = tmp_path / "plugin_data" / "workspace_bridges"
-    old, recent = root / "wb_0000000000000001", root / "wb_0000000000000002"
-    old.mkdir(parents=True)
-    recent.mkdir()
+    from agy_provider.security import ensure_bridge_workspace, init_workspace
+
+    workspace = init_workspace(workspace_dir)
+    data = tmp_path / "plugin_data"
+    old = ensure_bridge_workspace(workspace_dir, data, []).workspace_dir
+    workspace.mcp_config_path.write_text('{"mcpServers":{"echo":{"command":"echo"}}}')
+    recent = ensure_bridge_workspace(workspace_dir, data, ["echo"]).workspace_dir
     os.utime(old, (1, 1))
     try:
         await pool.run_turn(provider_id="p", provider_config={}, session_id="chat", prompt="hello")
@@ -2503,6 +2506,10 @@ async def test_concurrent_bridge_cold_starts_use_model_specific_mcp_snapshots(tm
             assert entries[server] == native[server]
             plugin_config = cwd / ".agents/plugins/demo/mcp_config.json"
             assert plugin_config.exists() == (server == "google_lens")
+            if plugin_config.exists():
+                assert json.loads(plugin_config.read_bytes())["mcpServers"] == {
+                    "reader": {"command": "read"}
+                }
             allowed = json.loads(settings.read_bytes())["permissions"]["allow"]
             assert f"mcp({server}/*)" in allowed and "mcp(astrbot_bridge/*)" in allowed
             assert ("mcp(demo_reader/*)" in allowed) == plugin_config.exists()

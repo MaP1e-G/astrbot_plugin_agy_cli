@@ -30,6 +30,7 @@ if __package__:
         clear_active_llm_event,
         clear_canonical_session,
     )
+    from .agy_provider.security import prune_bridge_workspaces
 else:
     from agy_provider import bridge_context
     from agy_provider.bridge_service import BridgeService
@@ -44,6 +45,7 @@ else:
         clear_active_llm_event,
         clear_canonical_session,
     )
+    from agy_provider.security import prune_bridge_workspaces
 
 
 def _resolve_plugin_data_dir() -> Path:
@@ -120,6 +122,15 @@ class Main(Star):
 
     async def _initialize(self) -> None:
         runtime_cfg = RUNTIME_CONFIG_STORE.update(getattr(self, "config", None))
+        plugin_data_dir = _resolve_plugin_data_dir()
+        # One startup migration also runs with Bridge disabled and before any chat.
+        # Live leases survive until their process exits; later maintenance retries them.
+        try:
+            await asyncio.to_thread(
+                prune_bridge_workspaces, plugin_data_dir, (), retire_legacy=True
+            )
+        except OSError as exc:
+            logger.warning("Bridge workspace startup cleanup failed (%s)", type(exc).__name__)
         if runtime_cfg.bridge_enabled:
             if __package__:
                 from .agy_provider.bridge_executor import execute_bridge_tool
@@ -142,7 +153,7 @@ class Main(Star):
             )
         await self._call_log_service.start(
             runtime_cfg,
-            data_dir=_resolve_plugin_data_dir(),
+            data_dir=plugin_data_dir,
             providers_getter=self._collect_provider_statuses,
             config_getter=lambda: call_log_config_dict(RUNTIME_CONFIG_STORE.get()),
         )
