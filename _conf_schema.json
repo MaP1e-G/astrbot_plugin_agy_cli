@@ -152,6 +152,108 @@
       }
     }
   },
+  "multimodal_attachments": {
+    "type": "object",
+    "description": "多模态附件读取（视频 / 音频 / 文件）",
+    "hint": "控制本轮直发与引用附件的原生读取，副本在本轮结束后立即删除。",
+    "collapsed": true,
+    "items": {
+      "enable_video_read": {
+        "type": "bool",
+        "description": "读取视频附件",
+        "default": true,
+        "hint": "副本本轮结束即删。"
+      },
+      "max_video_mb": {
+        "type": "int",
+        "description": "视频上限（MiB）",
+        "default": 20,
+        "hint": "副本本轮结束即删。有效范围 1–200。"
+      },
+      "max_video_seconds": {
+        "type": "int",
+        "description": "视频时长上限（秒，0 关闭）",
+        "default": 120,
+        "hint": "副本本轮结束即删。有效范围 0–3600。"
+      },
+      "enable_audio_read": {
+        "type": "bool",
+        "description": "读取音频附件",
+        "default": true,
+        "hint": "副本本轮结束即删。"
+      },
+      "max_audio_mb": {
+        "type": "int",
+        "description": "音频上限（MiB）",
+        "default": 10,
+        "hint": "副本本轮结束即删。有效范围 1–100。"
+      },
+      "max_audio_seconds": {
+        "type": "int",
+        "description": "音频时长上限（秒，0 关闭）",
+        "default": 180,
+        "hint": "副本本轮结束即删。有效范围 0–3600。"
+      },
+      "enable_file_read": {
+        "type": "bool",
+        "description": "读取文件附件",
+        "default": true,
+        "hint": "副本本轮结束即删。"
+      },
+      "max_file_mb": {
+        "type": "int",
+        "description": "文件上限（MiB）",
+        "default": 5,
+        "hint": "副本本轮结束即删。有效范围 1–50。"
+      },
+      "allowed_file_extensions": {
+        "type": "list",
+        "description": "文件扩展名白名单",
+        "default": [
+          "txt",
+          "md",
+          "json",
+          "jsonl",
+          "yaml",
+          "yml",
+          "toml",
+          "csv",
+          "tsv",
+          "log",
+          "xml",
+          "html",
+          "css",
+          "js",
+          "ts",
+          "py",
+          "java",
+          "c",
+          "cpp",
+          "h",
+          "go",
+          "rs",
+          "sql",
+          "sh",
+          "ps1",
+          "ini",
+          "cfg",
+          "diff",
+          "patch",
+          "pdf"
+        ],
+        "hint": "副本本轮结束即删。",
+        "items": {
+          "type": "string"
+        }
+      },
+      "max_attachments_per_turn": {
+        "type": "int",
+        "description": "单轮附件数量上限",
+        "default": 4,
+        "hint": "同时限制成功副本数量与时长探测次数，失败探测计入探测次数；未变化文件复用探测结果。有效范围 1–20。"
+      }
+    }
+  },
   "pool_and_reliability": {
     "description": "进程池、并发与熔断",
     "type": "object",

@@ -6,15 +6,26 @@ import asyncio
 import hashlib
 import html
 import json
+import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from astrbot.api import logger
 
+from .attachment_history import restore_message_spans
+from .attachment_notices import (
+    NoticeMatch,
+    NoticeMatcher,
+    NoticeObservation,
+    capture_notice_blocks,
+    notice_block_digest,
+    notice_pattern,
+)
+from .attachments import TurnAttachmentManager
 from .media import (
     CachedMedia,
     MediaCacheManager,
@@ -102,6 +113,9 @@ class NormalizedPart:
     image_url: str = ""
     image_id: str | None = None
     no_save: bool = False
+    confirmed_notices: tuple[str, ...] = field(default=(), compare=False, repr=False)
+    confirmed_spans: tuple[NoticeMatch, ...] = field(default=(), compare=False, repr=False)
+    notice_origin_confirmed: bool = field(default=False, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,6 +125,9 @@ class NormalizedMessage:
     role: str
     parts: tuple[NormalizedPart, ...]
     stripped_indices: frozenset[int] = field(default_factory=frozenset)
+    attachment_sources: tuple[tuple[str, str], ...] = ()
+    attachment_notices: tuple[str, ...] = ()
+    require_notice_origins: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +138,16 @@ class ContextSyncPayload:
     system_hash: str
     messages: tuple[NormalizedMessage, ...]
     incoming_fps: tuple[str, ...]
+
+    @property
+    def has_attachments(self) -> bool:
+        return any(
+            msg.attachment_sources
+            or any(
+                _ATTACHMENT_NOTICE_RE.search(part.text) for part in msg.parts if part.kind == "text"
+            )
+            for msg in self.messages
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -304,13 +331,24 @@ def _try_align_from(
     parts: Sequence[NormalizedPart],
     extras: Sequence[NormalizedPart],
     start_idx: int,
+    positions: dict[int, int] | None = None,
+    extend_text_indices: frozenset[int] = frozenset(),
 ) -> set[int] | None:
     p_pos = start_idx
     seg_extra_imgs: list[NormalizedPart] = []
     strip_set: set[int] = set()
 
-    for ex in extras:
+    for extra_index, ex in enumerate(extras):
         if ex.kind == "image":
+            if (
+                p_pos < len(parts)
+                and parts[p_pos].kind == "text"
+                and parts[p_pos].text == "[Image]"
+            ):
+                if ex.no_save:
+                    strip_set.add(p_pos)
+                p_pos += 1
+                continue
             seg_extra_imgs.append(ex)
             continue
 
@@ -324,13 +362,18 @@ def _try_align_from(
 
         candidate = parts[p_pos]
         if ex.kind == "text":
-            if candidate.kind != "text" or candidate.text != ex.text:
+            if candidate.kind != "text" or not (
+                candidate.text == ex.text
+                or (extra_index in extend_text_indices and candidate.text.startswith(ex.text))
+            ):
                 return None
         elif candidate.kind != ex.kind:
             return None
 
         if ex.no_save:
             strip_set.add(p_pos)
+        if positions is not None:
+            positions[extra_index] = p_pos
 
         # Bounded segment before a matched non-image anchor: no persistent image_urls here.
         unmatched_ex, unmatched_pt = _match_images_by_identity(
@@ -361,7 +404,9 @@ def _compute_strip_indices(
         return frozenset(direct)
 
     has_non_image_extra = any(ex.kind != "image" for ex in extras)
-    if not has_non_image_extra and parts[0].kind == "image":
+    if (extras[0].kind == "image" and parts[0].kind == "text" and parts[0].text == "[Image]") or (
+        not has_non_image_extra and parts[0].kind == "image"
+    ):
         candidates = (0, 1)
     else:
         candidates = (1, 0)
@@ -397,6 +442,13 @@ def build_sync_payload(
     *,
     prompt: str | None = None,
     image_urls: Iterable[str] | None = None,
+    audio_urls: Iterable[str] | None = None,
+    attachment_sources: Sequence[tuple[str, str]] = (),
+    attachment_notices: Sequence[str] = (),
+    attachment_notice_origins: Sequence[tuple[int, str]] = (),
+    attachment_notice_history: Sequence[str] = (),
+    attachment_notice_blocks: Mapping[str, tuple[str, ...]] | None = None,
+    attachment_notice_messages: Mapping[str, tuple[NoticeObservation, ...]] | None = None,
     contexts: Sequence[Any] | None = None,
     system_prompt: str | None = None,
     extra_user_content_parts: Sequence[Any] | None = None,
@@ -404,12 +456,17 @@ def build_sync_payload(
     """Normalize inputs into Render View messages and Fingerprint View turn hashes."""
     image_list = [u for u in (image_urls or []) if isinstance(u, str) and u.strip()]
     raw_extras = list(extra_user_content_parts or [])
-    norm_extras = [
-        norm for item in raw_extras if (norm := _normalize_single_part(item)) is not None
+    extra_entries = [
+        (index, norm)
+        for index, item in enumerate(raw_extras)
+        if (norm := _normalize_single_part(item)) is not None
     ]
+    norm_extras = [norm for _, norm in extra_entries]
+    extra_lookup = {raw_index: index for index, (raw_index, _) in enumerate(extra_entries)}
 
     system_chunks: list[str] = []
     non_system_msgs: list[NormalizedMessage] = []
+    independent_blocks: list[tuple[int, tuple[NormalizedPart, ...]]] = []
     reading_leading_system = True
 
     for raw_msg in contexts or ():
@@ -434,6 +491,12 @@ def build_sync_payload(
             continue
 
         reading_leading_system = False
+        if (
+            role == "user"
+            and isinstance(content, Sequence)
+            and not isinstance(content, (str, bytes, bytearray))
+        ):
+            independent_blocks.append((len(non_system_msgs), parts))
         direct_strip = frozenset(idx for idx, pt in enumerate(parts) if pt.no_save)
         non_system_msgs.append(
             NormalizedMessage(role=role, parts=parts, stripped_indices=direct_strip)
@@ -445,10 +508,15 @@ def build_sync_payload(
     system_text = "\n\n".join(system_chunks).strip()
     system_hash = hashlib.sha256(normalize_system_text(system_text).encode("utf-8")).hexdigest()
 
+    audio_list = [u for u in (audio_urls or ()) if isinstance(u, str) and u.strip()]
     append_new_turn = (
-        (prompt is not None) or bool(image_list) or (not non_system_msgs and bool(norm_extras))
+        (prompt is not None)
+        or bool(image_list)
+        or (not non_system_msgs and bool(norm_extras or audio_list))
+        or (bool(audio_list) and non_system_msgs[-1].role != "user")
     )
 
+    extra_start = 0
     if append_new_turn:
         new_parts: list[NormalizedPart] = []
         if prompt is not None and prompt.strip():
@@ -458,6 +526,7 @@ def build_sync_payload(
         elif prompt is not None and not norm_extras:
             new_parts.append(NormalizedPart(kind="text", text=prompt))
 
+        extra_start = len(new_parts)
         new_parts.extend(norm_extras)
         for img_url in image_list:
             new_parts.append(NormalizedPart(kind="image", image_url=img_url, no_save=False))
@@ -480,6 +549,163 @@ def build_sync_payload(
             stripped_indices=stripped,
         )
 
+    if audio_list and non_system_msgs and non_system_msgs[-1].role == "user":
+        last = non_system_msgs[-1]
+        present = {
+            m.group(4)
+            for part in last.parts
+            if part.kind == "text"
+            for m in [_ATTACHMENT_NOTICE_RE.fullmatch(part.text)]
+            if m is not None
+            if m.group(1) == "Audio"
+        }
+        added = tuple(
+            NormalizedPart(kind="text", text=f"[Audio Attachment: path {url}]")
+            for url in dict.fromkeys(audio_list)
+            if url not in present
+        )
+        parts = last.parts or (NormalizedPart(kind="text", text="[音频]"),)
+        stripped = last.stripped_indices
+        if not append_new_turn:
+            stripped = stripped | frozenset(range(len(parts), len(parts) + len(added)))
+        non_system_msgs[-1] = NormalizedMessage(
+            role="user", parts=parts + added, stripped_indices=stripped
+        )
+
+    if non_system_msgs and non_system_msgs[-1].role == "user":
+        last = non_system_msgs[-1]
+        non_system_msgs[-1] = NormalizedMessage(
+            role=last.role,
+            parts=last.parts,
+            stripped_indices=last.stripped_indices,
+            attachment_sources=tuple(
+                dict.fromkeys((*attachment_sources, *(("Audio", url) for url in audio_list)))
+            ),
+        )
+    independent_notices = []
+    confirmed_spans = restore_message_spans(
+        non_system_msgs, attachment_notice_messages or {}, bool(attachment_notices)
+    )
+    extra_notices = capture_notice_blocks(norm_extras, known=attachment_notices)
+    origin_spans: dict[int, tuple[NoticeMatch, ...]] = {}
+    if attachment_notice_origins and non_system_msgs and non_system_msgs[-1].role == "user":
+        parts = non_system_msgs[-1].parts
+        normalized_origins = {
+            extra_lookup[index]: original
+            for index, original in attachment_notice_origins
+            if index in extra_lookup
+        }
+        if append_new_turn:
+            positions = {index: extra_start + index for index in normalized_origins}
+        else:
+            alignments = {}
+            for start_index in (1, 0):
+                candidate = {}
+                if (
+                    _try_align_from(
+                        parts, norm_extras, start_index, candidate, frozenset(normalized_origins)
+                    )
+                    is not None
+                ):
+                    key = tuple((index, candidate.get(index)) for index in normalized_origins)
+                    alignments[key] = candidate
+            # Ambiguous alignment is redaction-only; never choose another block's file.
+            positions = next(iter(alignments.values())) if len(alignments) == 1 else {}
+        for extra_index, original in normalized_origins.items():
+            part_index = positions.get(extra_index)
+            if part_index is not None and part_index < len(parts):
+                position = parts[part_index].text.find(original)
+                if position >= 0:
+                    origin_spans[part_index] = (
+                        NoticeMatch(position, position + len(original), original),
+                    )
+    for index, parts in independent_blocks:
+        current = not append_new_turn and index == len(non_system_msgs) - 1
+        legacy_snapshot = (
+            attachment_notices
+            if current and len(attachment_notices) == 1 and not attachment_notice_origins
+            else ()
+        )
+        for part_index, part in enumerate(parts):
+            if part.kind != "text":
+                continue
+            key = (index, part_index)
+            if current and part_index in origin_spans:
+                spans = origin_spans[part_index]
+            elif legacy_snapshot and legacy_snapshot[0] in part.text:
+                original = legacy_snapshot[0]
+                position = part.text.find(original)
+                spans = (NoticeMatch(position, position + len(original), original),)
+            elif key in confirmed_spans:
+                spans = confirmed_spans[key]
+            else:
+                restored = (
+                    attachment_notice_blocks.get(notice_block_digest(part.text))
+                    if attachment_notice_blocks
+                    else None
+                )
+                originals = restored or capture_notice_blocks((part,), known=legacy_snapshot)
+                matcher = notice_pattern(originals)
+                spans = tuple(matcher.finditer(part.text)) if matcher is not None else ()
+            if spans:
+                confirmed_spans[key] = spans
+                independent_notices.extend(span.text for span in spans)
+    audio_notices = tuple(f"[Audio Attachment: path {url}]" for url in audio_list)
+    if non_system_msgs and non_system_msgs[-1].role == "user":
+        current_index = len(non_system_msgs) - 1
+        for part_index, part in enumerate(non_system_msgs[-1].parts):
+            if part.kind != "text":
+                continue
+            key = (current_index, part_index)
+            if part_index in origin_spans:
+                confirmed_spans[key] = origin_spans[part_index]
+            elif (
+                not attachment_notice_origins
+                and len(attachment_notices) == 1
+                and attachment_notices[0] in part.text
+            ):
+                original = attachment_notices[0]
+                position = part.text.find(original)
+                confirmed_spans[key] = (NoticeMatch(position, position + len(original), original),)
+            elif key not in confirmed_spans and part.text in (*extra_notices, *audio_notices):
+                confirmed_spans[key] = (NoticeMatch(0, len(part.text), part.text),)
+    notices = tuple(
+        dict.fromkeys(
+            (
+                *attachment_notices,
+                *attachment_notice_history,
+                *extra_notices,
+                *audio_notices,
+                *independent_notices,
+                *(span.text for spans in confirmed_spans.values() for span in spans),
+            )
+        )
+    )
+    non_system_msgs = [
+        NormalizedMessage(
+            role=msg.role,
+            parts=tuple(
+                replace(
+                    part,
+                    confirmed_notices=tuple(
+                        span.text for span in confirmed_spans.get((index, part_index), ())
+                    ),
+                    confirmed_spans=confirmed_spans.get((index, part_index), ()),
+                    notice_origin_confirmed=(
+                        index == len(non_system_msgs) - 1
+                        and (part_index in origin_spans or part.text in audio_notices)
+                    ),
+                )
+                for part_index, part in enumerate(msg.parts)
+            ),
+            stripped_indices=msg.stripped_indices,
+            attachment_sources=msg.attachment_sources,
+            attachment_notices=notices,
+            require_notice_origins=bool(attachment_notice_origins)
+            and index == len(non_system_msgs) - 1,
+        )
+        for index, msg in enumerate(non_system_msgs)
+    ]
     incoming_fps = tuple(_compute_message_fp(msg) for msg in non_system_msgs)
     return ContextSyncPayload(
         system_text=system_text,
@@ -633,6 +859,286 @@ async def _annotate_qq_forward_images(
     return "".join(out_parts)
 
 
+_ATTACHMENT_NOTICE_RE = re.compile(
+    r"\[(Video|Audio|File) Attachment(?: in quoted message)?: "
+    r"(?:name (.*?), )?(path|ref) (.*?)\]",
+    re.DOTALL,
+)
+_ATTACHMENT_HEADER_RE = re.compile(r"\[(Video|Audio|File) Attachment(?: in quoted message)?: ")
+_ATTACHMENT_SOURCE_FIELD_RE = re.compile(
+    r"(?:, |: )(path|ref) (?=(?:[A-Za-z]:[\\/]|[/\\]|[A-Za-z][\w+.-]*://))"
+)
+
+
+def _attachment_notice_end(text: str, start: int, limit: int) -> int:
+    """Bracket fallback for malformed or opaque notices without a local path/URI."""
+    depth = 0
+    for index in range(start, limit):
+        if text[index] == "[":
+            depth += 1
+        elif text[index] == "]":
+            if depth == 0:
+                return index + 1
+            depth -= 1
+    return limit
+
+
+def _query_notice_end(text: str, start: int, limit: int) -> int:
+    """Query brackets belong to array keys/values, independently of filename brackets."""
+    depth = 0
+    for index in range(start, limit):
+        if text[index] == "[":
+            depth += 1
+        elif text[index] == "]":
+            if depth:
+                depth -= 1
+            elif index + 1 < limit and (
+                text[index + 1].isascii()
+                and (text[index + 1].isalnum() or text[index + 1] in "&=%[]_-/")
+            ):
+                continue
+            else:
+                if index + 1 < limit and not text[index + 1].isspace():
+                    # Without an original block boundary this could still be
+                    # query data. Prefer redacting the uncertain legacy tail.
+                    return limit
+                return index + 1
+    return limit
+
+
+def _named_source_end(
+    text: str, start: int, limit: int, name: str, *, reference: bool, candidate_limit: int
+) -> int | None:
+    """Match a literal repeated basename without enumerating later prose fields."""
+    query = text.find("?", start, limit) if reference else -1
+    path_limit = query if query >= 0 else limit
+    cursor = start
+    while name and (position := text.find(name, cursor, path_limit)) >= 0:
+        if position >= candidate_limit:
+            return None
+        end = position + len(name)
+        boundary = position == start or text[position - 1] in "/\\"
+        if boundary and end == path_limit and query >= 0:
+            return _query_notice_end(text, query + 1, limit)
+        if boundary and end < limit and text[end] == "]":
+            return end + 1
+        cursor = end
+    return None
+
+
+def _source_notice_end(
+    text: str, start: int, limit: int, name: str, *, reference: bool, require_extension: bool
+) -> int:
+    # Audio has no repeated display name; File names can differ from cache names.
+    # Follow the source lexically once. A bracket inside a filename is not an end
+    # when the filename continues or its final extension has not been reached.
+    dot = -1
+    end = limit
+    for index in range(start, limit):
+        char = text[index]
+        if reference and char == "?":
+            end = _query_notice_end(text, index + 1, limit)
+            break
+        if char in "/\\":
+            dot = -1
+        elif char == ".":
+            dot = index
+        elif char == "]":
+            extension = text[dot + 1 : index] if dot >= 0 and index - dot <= 33 else ""
+            continues = index + 1 < limit and (
+                text[index + 1].isalnum()
+                or text[index + 1] in "_/\\"
+                or (text[index + 1] == "." and index + 2 < limit and text[index + 2].isalnum())
+            )
+            if not continues and (
+                (dot < 0 and not require_extension)
+                or re.fullmatch(r"[A-Za-z0-9_+-]{1,32}", extension)
+            ):
+                end = index + 1
+                break
+    if name:
+        # A repeated name may span a bracket inside the filename, but cannot
+        # begin in already-closed following prose (e.g. a cache-name alias).
+        named_end = _named_source_end(
+            text, start, limit, name, reference=reference, candidate_limit=end
+        )
+        if named_end is not None:
+            return named_end
+    return end
+
+
+def _attachment_notice_spans(text: str) -> Iterable[tuple[int, int, str]]:
+    """Parse one source at a time; only the next-header search traverses later prose.
+
+    Filename brackets and query brackets have separate rules. This parser only
+    redacts text; staging still requires a standalone notice and trusted sources.
+    """
+    cursor = 0
+    while header := _ATTACHMENT_HEADER_RE.search(text, cursor):
+        next_header = _ATTACHMENT_HEADER_RE.search(text, header.end())
+        limit = next_header.start() if next_header else len(text)
+        source_field = _ATTACHMENT_SOURCE_FIELD_RE.search(text, header.start(), limit)
+        if source_field is None:
+            end = _attachment_notice_end(text, header.end(), limit)
+        else:
+            name = (
+                text[header.end() + 5 : source_field.start()]
+                if text.startswith("name ", header.end())
+                else ""
+            )
+            end = _source_notice_end(
+                text,
+                source_field.end(),
+                limit,
+                name,
+                reference=source_field.group(1) == "ref",
+                require_extension=header.group(1) == "Audio",
+            )
+        yield header.start(), end, header.group(1)
+        cursor = end
+
+
+def get_astrbot_attachment_temp_dir() -> Path | None:
+    """Resolve generic host temp without requiring the 4.30 image preparation module."""
+    try:
+        from astrbot.core.utils.astrbot_path import get_astrbot_data_path, get_astrbot_temp_path
+
+        # The host temp helper resolves links. Inspect the lexical directory
+        # entry first, and preserve it for the per-file link checks as well.
+        root = Path(get_astrbot_data_path()) / "temp"
+        if root.is_symlink() or getattr(root, "is_junction", lambda: False)():
+            return None
+        if root.resolve() != Path(get_astrbot_temp_path()):
+            return None
+        return root
+    except (ImportError, OSError, ValueError):
+        return None
+
+
+async def _render_authorized_attachment(
+    text: str, manager: TurnAttachmentManager, sources: tuple[tuple[str, str], ...]
+) -> str | None:
+    # Source markers may occur inside legitimate names and paths. Match the
+    # already authorized path at the end before extracting the display name.
+    for kind, source_path in sorted(sources, key=lambda source: len(source[1]), reverse=True):
+        for quoted in ("", " in quoted message"):
+            header = f"[{kind} Attachment{quoted}: "
+            if not text.startswith(header):
+                continue
+            for spelling in dict.fromkeys(
+                (source_path, str(Path(source_path)), Path(source_path).as_posix())
+            ):
+                suffix = f"path {spelling}]"
+                if os.path.normcase(text[-len(suffix) :]) != os.path.normcase(suffix):
+                    continue
+                prefix = text[len(header) : -len(suffix)]
+                if kind == "Audio" and not prefix:
+                    return await manager.render(kind, source_path)
+                if prefix.startswith("name ") and prefix.endswith(", "):
+                    return await manager.render(kind, source_path, prefix[5:-2])
+    return None
+
+
+async def _rewrite_attachment_notices(
+    text: str,
+    manager: TurnAttachmentManager | None,
+    *,
+    current: bool,
+    sources: tuple[tuple[str, str], ...] = (),
+    known_notices: NoticeMatcher | None = None,
+    confirmed_notices: NoticeMatcher | None = None,
+) -> str:
+    if current and manager is not None and known_notices is None and confirmed_notices is None:
+        hint = await _render_authorized_attachment(text, manager, sources)
+        if hint is not None:
+            return hint
+    matcher = confirmed_notices or known_notices
+    if matcher is not None:
+        fallback = known_notices if confirmed_notices is not None else None
+        fallback_sources = () if confirmed_notices is not None else sources
+        pieces = []
+        end = 0
+        for match in matcher.finditer(text):
+            # Unknown legacy fragments still degrade, but known host boundaries
+            # are literal: never parse a URL, path or following prose again.
+            pieces.append(
+                await _rewrite_attachment_notices(
+                    text[end : match.start],
+                    manager,
+                    current=current,
+                    sources=fallback_sources,
+                    known_notices=fallback,
+                )
+            )
+            header = _ATTACHMENT_HEADER_RE.match(match.text)
+            assert header is not None
+            hint = (
+                await _render_authorized_attachment(match.text, manager, sources)
+                if current and manager is not None
+                else None
+            )
+            pieces.append(
+                hint
+                if hint is not None
+                else _attachment_placeholder(
+                    header.group(1),
+                    match.text,
+                    current=current,
+                    sources=sources,
+                    manager=manager,
+                )
+            )
+            end = match.end
+        pieces.append(
+            await _rewrite_attachment_notices(
+                text[end:],
+                manager,
+                current=current,
+                sources=fallback_sources,
+                known_notices=fallback,
+            )
+        )
+        return "".join(pieces)
+    text = sanitize_internal_media_paths(
+        text,
+        known_media_roots=(manager.turn_dir.parent.parent,) if manager is not None else (),
+    )
+    pieces: list[str] = []
+    end = 0
+    for start, stop, kind in _attachment_notice_spans(text):
+        pieces.append(text[end:start])
+        pieces.append(
+            _attachment_placeholder(
+                kind, text[start:stop], current=current, sources=sources, manager=manager
+            )
+        )
+        end = stop
+    pieces.append(text[end:])
+    return "".join(pieces)
+
+
+def _attachment_placeholder(
+    kind: str,
+    notice: str,
+    *,
+    current: bool,
+    sources: tuple[tuple[str, str], ...],
+    manager: TurnAttachmentManager | None,
+) -> str:
+    match = _ATTACHMENT_NOTICE_RE.fullmatch(notice)
+    source = match.group(3) if match else "path"
+    label = {"Video": "视频", "Audio": "音频", "File": "文件"}[kind]
+    if not current:
+        return f"[{label}附件：历史轮次附件，未重新加载；如需查看请重新引用该消息]"
+    if source == "ref":
+        return f"[{label}附件：宿主机未缓存本地文件，无法直接读取]"
+    if not sources:
+        return f"[{label}附件：缺少当前消息的可信附件来源，未加载]"
+    if manager is None:
+        return f"[{label}附件：本地附件读取不可用]"
+    return f"[{label}附件：通知未匹配独立可信附件，未加载]"
+
+
 def get_default_astrbot_temp_dir() -> Path | None:
     """Return AstrBot's temp directory when AstrBot 4.30+ image_input is active, else None."""
     try:
@@ -734,6 +1240,9 @@ async def _render_message_text(
     extract_forward_images: bool = False,
     max_forward_images: int = MAX_FORWARD_IMAGES_PER_TURN,
     allowed_original_image_dir: Path | None = None,
+    attachment_manager: TurnAttachmentManager | None = None,
+    is_current_user_turn: bool = False,
+    known_notices: NoticeMatcher | None = None,
 ) -> str:
     pieces: list[str] = []
     img_idx_box = [0]
@@ -760,7 +1269,22 @@ async def _render_message_text(
                     rendered_text = _rewrite_astrbot_image_notice(part.text)
                     if rendered_text is None:
                         continue
-                rendered_text = sanitize_internal_media_paths(rendered_text)
+                rendered_text = await _rewrite_attachment_notices(
+                    rendered_text,
+                    attachment_manager,
+                    current=is_current_user_turn,
+                    sources=(
+                        msg.attachment_sources
+                        if not msg.require_notice_origins or part.notice_origin_confirmed
+                        else ()
+                    ),
+                    known_notices=known_notices,
+                    confirmed_notices=(
+                        NoticeMatcher((), spans=part.confirmed_spans)
+                        if part.confirmed_spans
+                        else notice_pattern(part.confirmed_notices)
+                    ),
+                )
                 if extract_forward_images and msg.role == "user" and max_forward_images > 0:
                     rendered_text = await _annotate_qq_forward_images(
                         rendered_text,
@@ -819,9 +1343,13 @@ async def render_prompt_for_agy(
     proxy: str = "",
     max_forward_images: int = MAX_FORWARD_IMAGES_PER_TURN,
     allowed_original_image_dir: Path | None = None,
+    attachment_manager: TurnAttachmentManager | None = None,
 ) -> str:
     """Render messages_to_send into agy stdin prompt text, ingesting images only for sent turns."""
     rendered_turns: list[tuple[str, str]] = []
+    known_notices = notice_pattern(
+        text for msg in plan.messages_to_send for text in msg.attachment_notices
+    )
     last_idx = len(plan.messages_to_send) - 1
     for idx, msg in enumerate(plan.messages_to_send):
         is_current_user_turn = idx == last_idx and msg.role == "user"
@@ -830,6 +1358,9 @@ async def render_prompt_for_agy(
             media_cache,
             proxy=proxy,
             extract_forward_images=is_current_user_turn,
+            is_current_user_turn=is_current_user_turn,
+            known_notices=known_notices,
+            attachment_manager=attachment_manager,
             max_forward_images=max_forward_images,
             allowed_original_image_dir=(allowed_original_image_dir if msg.role == "user" else None),
         )

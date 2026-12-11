@@ -9,9 +9,13 @@ import io
 import ipaddress
 import os
 import re
+import shutil
 import socket
 import struct
+import threading
 import time
+import uuid
+import weakref
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
@@ -586,6 +590,60 @@ def _read_local_image_bytes(stripped: str) -> bytes | None:
         return None
 
 
+_REAPING_TURN_PREFIX = ".reaping_turn_"
+
+
+class ActiveAttachmentLeases:
+    """Shared live turn leases coordinated between event-loop and image-prune workers."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._paths: set[Path] = set()
+
+    def acquire(self, path: Path) -> None:
+        with self._lock:
+            self._paths.add(path.resolve())
+
+    def release(self, path: Path) -> None:
+        with self._lock:
+            self._paths.discard(path.resolve())
+
+    def remove_orphan(self, path: Path) -> None:
+        """Atomically detach an unleased orphan under lock, then delete off-lock."""
+        reaping_path: Path | None = None
+        with self._lock:
+            if path.resolve() in self._paths:
+                return
+            candidate = path.parent / f"{_REAPING_TURN_PREFIX}{uuid.uuid4().hex}_{path.name}"
+            try:
+                os.rename(path, candidate)
+                reaping_path = candidate
+            except OSError:
+                return
+        try:
+            os.utime(reaping_path, None)
+        except OSError:
+            pass
+        shutil.rmtree(reaping_path, ignore_errors=True)
+
+
+_SHARED_LEASES_LOCK = threading.Lock()
+_SHARED_ATTACHMENT_LEASES: weakref.WeakValueDictionary[Path, ActiveAttachmentLeases] = (
+    weakref.WeakValueDictionary()
+)
+
+
+def get_shared_attachment_leases(root: Path) -> ActiveAttachmentLeases:
+    """Return the process-wide lease registry for a resolved media_sessions root."""
+    key = root.resolve()
+    with _SHARED_LEASES_LOCK:
+        leases = _SHARED_ATTACHMENT_LEASES.get(key)
+        if leases is None:
+            leases = ActiveAttachmentLeases()
+            _SHARED_ATTACHMENT_LEASES[key] = leases
+        return leases
+
+
 class MediaCacheManager:
     """Validates, sanitizes, and atomically persists input images in .media_cache/."""
 
@@ -599,16 +657,21 @@ class MediaCacheManager:
         prune_root: Path | None = None,
         use_abs_read_path: bool = False,
         protected_dirs: Collection[Path] = (),
+        protected_session_dirs: Collection[Path] = (),
+        attachment_leases: ActiveAttachmentLeases | None = None,
         empty_dir_grace_seconds: float = 3600.0,
     ) -> None:
         self.media_cache_dir = media_cache_dir
         self._prune_root = prune_root if prune_root is not None else media_cache_dir
         self._use_abs_read_path = use_abs_read_path
         self._protected_dirs = tuple(protected_dirs)
+        self._protected_session_dirs = tuple(protected_session_dirs)
+        self._attachment_leases = attachment_leases
         self._empty_dir_grace_seconds = max(0.0, float(empty_dir_grace_seconds))
         self.max_files = max(1, int(max_files))
         self.max_bytes = max(1, int(max_bytes_mb)) * 1024 * 1024
         self._http_fetcher = http_fetcher or _default_http_fetcher
+        self.ingested_count: int = 0
 
     def _persist_sanitized_image(self, raw: bytes, image_ref: str) -> CachedMedia | None:
         if len(raw) > MAX_IMAGE_BYTES:
@@ -640,6 +703,7 @@ class MediaCacheManager:
                     raise
             self.prune()
 
+        self.ingested_count += 1
         return CachedMedia(
             path=target,
             filename=filename,
@@ -677,9 +741,47 @@ class MediaCacheManager:
             return 0
 
         now = time.time()
+        grace_seconds = max(3600.0, self._empty_dir_grace_seconds)
+        protected = tuple(p.resolve() for p in self._protected_dirs)
+        protected_turns = (
+            protected
+            if self._attachment_leases is not None
+            else (*protected, *(p.resolve() for p in self._protected_session_dirs))
+        )
+        # Turn directories are never subject to image LRU eviction. Expired orphan
+        # directories can be reclaimed after a crash, once their grace period ends.
+        for turn in root.rglob("turn_*"):
+            if turn.is_symlink() or not turn.is_dir():
+                continue
+            resolved = turn.resolve()
+            if any(resolved.is_relative_to(p) for p in protected_turns):
+                continue
+            try:
+                if now - turn.stat().st_mtime > grace_seconds:
+                    if self._attachment_leases is None:
+                        shutil.rmtree(turn, ignore_errors=True)
+                    else:
+                        self._attachment_leases.remove_orphan(turn)
+            except OSError:
+                pass
+        for reaping in root.rglob(f"{_REAPING_TURN_PREFIX}*"):
+            if reaping.is_symlink() or not reaping.is_dir():
+                continue
+            try:
+                if now - reaping.stat().st_mtime > grace_seconds:
+                    shutil.rmtree(reaping, ignore_errors=True)
+            except OSError:
+                pass
         entries: list[tuple[float, int, Path]] = []
         removed = 0
         for entry in root.rglob("*"):
+            if any(
+                part.startswith(("turn_", _REAPING_TURN_PREFIX))
+                for part in entry.relative_to(root).parts
+            ):
+                continue
+            if any(entry.resolve().is_relative_to(p) for p in protected):
+                continue
             if not entry.is_file():
                 continue
             try:
@@ -710,7 +812,7 @@ class MediaCacheManager:
 
         if root != self.media_cache_dir:
             protected_resolved: set[Path] = {self.media_cache_dir.resolve()}
-            for pdir in self._protected_dirs:
+            for pdir in (*self._protected_dirs, *self._protected_session_dirs):
                 try:
                     protected_resolved.add(pdir.resolve())
                 except OSError:

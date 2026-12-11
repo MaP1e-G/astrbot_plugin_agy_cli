@@ -19,6 +19,11 @@ from astrbot.core.provider.register import provider_cls_map, provider_registry
 
 if __package__:
     from .agy_provider import bridge_context
+    from .agy_provider.attachment_sources import (
+        bind_attachment_sources,
+        clear_attachment_sources,
+        observe_attachment_materialization,
+    )
     from .agy_provider.bridge_service import BridgeService
     from .agy_provider.bridge_tools import build_mcp_tool_schemas, format_chat_bridge_tools
     from .agy_provider.call_log_service import CallLogService, call_log_config_dict
@@ -38,6 +43,11 @@ if __package__:
     from .agy_provider.security import prune_bridge_workspaces
 else:
     from agy_provider import bridge_context
+    from agy_provider.attachment_sources import (
+        bind_attachment_sources,
+        clear_attachment_sources,
+        observe_attachment_materialization,
+    )
     from agy_provider.bridge_service import BridgeService
     from agy_provider.bridge_tools import build_mcp_tool_schemas, format_chat_bridge_tools
     from agy_provider.call_log_service import CallLogService, call_log_config_dict
@@ -278,14 +288,21 @@ class Main(Star):
             except Exception as exc:
                 logger.warning("Failed to stop CallLogService during unload: %s", exc)
             clear_active_llm_event()
+            clear_attachment_sources()
             clear_canonical_session()
             bridge_context.clear_context()
             await self._stop_bridge()
             _unregister_provider_adapter()
 
+    @filter.on_waiting_llm_request(priority=1000)
+    async def observe_agy_attachments(self, event: AstrMessageEvent) -> None:
+        """Observe materialization after host wakeup/admission, before input assembly."""
+        observe_attachment_materialization(event)
+
     @filter.on_llm_request()
     async def on_agy_llm_request(self, event: AstrMessageEvent, req: Any) -> None:
         """Bind active chat event so AgyCliProvider can push pre-tool progress messages."""
+        bind_attachment_sources(event, req)
         umo = getattr(event, "unified_msg_origin", None)
         bind_canonical_session(
             (getattr(req, "session_id", None), umo, getattr(event, "session_id", None)),
@@ -356,6 +373,7 @@ class Main(Star):
         ) -> None:
             clear_canonical_session()
             bridge_context.clear_context()
+            clear_attachment_sources()
 
     @filter.on_llm_response()
     async def on_agy_llm_response(self, event: AstrMessageEvent, resp: Any) -> None:
@@ -364,6 +382,7 @@ class Main(Star):
         clear_canonical_session()
         bridge_context.clear_context()
         clear_active_llm_event()
+        clear_attachment_sources()
 
     def _iter_managed_providers(self) -> list[AgyCliProvider]:
         pm = getattr(self.context, "provider_manager", None)

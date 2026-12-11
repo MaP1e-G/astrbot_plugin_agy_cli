@@ -455,6 +455,11 @@ def _ensure_astrbot_stubs() -> None:
             return deco
 
         on_agent_begin = on_llm_request
+        event_message_type = on_llm_request
+        on_waiting_llm_request = on_llm_request
+
+        class EventMessageType:
+            ALL = "all"
 
         @staticmethod
         def on_llm_response(*_args: Any, **_kwargs: Any):

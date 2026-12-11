@@ -50,6 +50,18 @@ CONFIG_GROUPS: dict[str, tuple[str, ...]] = {
         "media_cache_max_files",
         "media_cache_max_bytes_mb",
     ),
+    "multimodal_attachments": (
+        "enable_video_read",
+        "max_video_mb",
+        "max_video_seconds",
+        "enable_audio_read",
+        "max_audio_mb",
+        "max_audio_seconds",
+        "enable_file_read",
+        "max_file_mb",
+        "allowed_file_extensions",
+        "max_attachments_per_turn",
+    ),
     "pool_and_reliability": (
         "max_warm_processes",
         "max_turns_per_session",
@@ -298,9 +310,84 @@ def _bridge_tool_names(raw: object) -> tuple[str, ...]:
     return tuple(name for name in _coerce_str_tuple(raw) if re.fullmatch(r"[\w.-]+", name))
 
 
+DEFAULT_ALLOWED_FILE_EXTENSIONS = (
+    "txt",
+    "md",
+    "json",
+    "jsonl",
+    "yaml",
+    "yml",
+    "toml",
+    "csv",
+    "tsv",
+    "log",
+    "xml",
+    "html",
+    "css",
+    "js",
+    "ts",
+    "py",
+    "java",
+    "c",
+    "cpp",
+    "h",
+    "go",
+    "rs",
+    "sql",
+    "sh",
+    "ps1",
+    "ini",
+    "cfg",
+    "diff",
+    "patch",
+    "pdf",
+)
+
+
+def _file_extensions(raw: object) -> tuple[str, ...]:
+    items = (raw,) if isinstance(raw, str) else raw if isinstance(raw, (list, tuple)) else ()
+    return tuple(
+        dict.fromkeys(
+            cleaned
+            for item in items
+            if isinstance(item, str)
+            for entry in _expand_mcp_server_token(item)
+            for token in entry.split(",")
+            if re.fullmatch(r"[a-z0-9]+", cleaned := token.strip().lower().lstrip("."))
+        )
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class MultimodalAttachmentConfig:
+    """Immutable per-turn attachment policy."""
+
+    enable_video_read: bool = True
+    max_video_mb: int = 20
+    max_video_seconds: int = 120
+    enable_audio_read: bool = True
+    max_audio_mb: int = 10
+    max_audio_seconds: int = 180
+    enable_file_read: bool = True
+    max_file_mb: int = 5
+    allowed_file_extensions: tuple[str, ...] = DEFAULT_ALLOWED_FILE_EXTENSIONS
+    max_attachments_per_turn: int = 4
+
+
 @dataclass(frozen=True, slots=True)
 class PluginRuntimeConfig:
     """Validated plugin-level runtime and security configuration."""
+
+    enable_video_read: bool = True
+    max_video_mb: int = 20
+    max_video_seconds: int = 120
+    enable_audio_read: bool = True
+    max_audio_mb: int = 10
+    max_audio_seconds: int = 180
+    enable_file_read: bool = True
+    max_file_mb: int = 5
+    allowed_file_extensions: tuple[str, ...] = DEFAULT_ALLOWED_FILE_EXTENSIONS
+    max_attachments_per_turn: int = 4
 
     executable: str = "auto"
     workspace_dir: str = ""
@@ -335,6 +422,21 @@ class PluginRuntimeConfig:
     call_log_max_records: int = 2000
     call_log_retention_days: int = 14
 
+    def attachment_config(self) -> MultimodalAttachmentConfig:
+        """Return the attachment policy without affecting process compatibility."""
+        return MultimodalAttachmentConfig(
+            enable_video_read=self.enable_video_read,
+            max_video_mb=self.max_video_mb,
+            max_video_seconds=self.max_video_seconds,
+            enable_audio_read=self.enable_audio_read,
+            max_audio_mb=self.max_audio_mb,
+            max_audio_seconds=self.max_audio_seconds,
+            enable_file_read=self.enable_file_read,
+            max_file_mb=self.max_file_mb,
+            allowed_file_extensions=self.allowed_file_extensions,
+            max_attachments_per_turn=self.max_attachments_per_turn,
+        )
+
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any] | None) -> PluginRuntimeConfig:
         """Build a validated config from grouped or legacy flat mappings, applying safe defaults."""
@@ -344,6 +446,24 @@ class PluginRuntimeConfig:
         flat = flatten_plugin_config(raw)
         executable = _coerce_str(flat.get("executable"), "auto") or "auto"
         return cls(
+            enable_video_read=_coerce_bool(flat.get("enable_video_read"), True),
+            max_video_mb=_coerce_int(flat.get("max_video_mb"), 20, minimum=1, maximum=200),
+            max_video_seconds=_coerce_int(
+                flat.get("max_video_seconds"), 120, minimum=0, maximum=3600
+            ),
+            enable_audio_read=_coerce_bool(flat.get("enable_audio_read"), True),
+            max_audio_mb=_coerce_int(flat.get("max_audio_mb"), 10, minimum=1, maximum=100),
+            max_audio_seconds=_coerce_int(
+                flat.get("max_audio_seconds"), 180, minimum=0, maximum=3600
+            ),
+            enable_file_read=_coerce_bool(flat.get("enable_file_read"), True),
+            max_file_mb=_coerce_int(flat.get("max_file_mb"), 5, minimum=1, maximum=50),
+            allowed_file_extensions=_file_extensions(
+                flat.get("allowed_file_extensions", DEFAULT_ALLOWED_FILE_EXTENSIONS)
+            ),
+            max_attachments_per_turn=_coerce_int(
+                flat.get("max_attachments_per_turn"), 4, minimum=1, maximum=20
+            ),
             executable=executable,
             workspace_dir=_coerce_str(flat.get("workspace_dir"), ""),
             default_effort=_coerce_effort(flat.get("default_effort")),
