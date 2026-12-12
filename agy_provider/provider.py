@@ -15,6 +15,7 @@ from astrbot.api import logger
 from astrbot.api.provider import LLMResponse, Provider
 from astrbot.core.message.message_event_result import MessageChain
 
+from .attachment_sources import acquire_attachment_sources, release_attachment_sources
 from .bridge_context import BridgeContext, consume_context
 from .cli_exec import (
     build_subprocess_env,
@@ -28,6 +29,7 @@ from .config import (
     prepare_provider_config,
     resolve_effective_provider_options,
 )
+from .protocol import sanitize_internal_media_paths
 from .runner import AgyProcessPool, CallLogRecorder, ProcessFactoryFn
 from .security import McpDiscoveryRoots
 
@@ -187,6 +189,7 @@ class AgyCliProvider(Provider):
         models_runner: ModelsRunnerFn | None = None,
         mcp_discovery_roots: McpDiscoveryRoots | None = None,
         temp_dir: Path | None = None,
+        allowed_attachment_dir: Path | None = None,
         graceful_close_timeout: float = 2.0,
         call_log_recorder: CallLogRecorder | None = None,
     ) -> None:
@@ -204,6 +207,7 @@ class AgyCliProvider(Provider):
             process_factory=process_factory,
             mcp_discovery_roots=mcp_discovery_roots,
             temp_dir=temp_dir,
+            allowed_attachment_dir=allowed_attachment_dir,
             graceful_close_timeout=graceful_close_timeout,
             call_log_recorder=call_log_recorder,
         )
@@ -253,6 +257,9 @@ class AgyCliProvider(Provider):
     async def reset(self, scope: str = "all") -> dict[str, int | bool]:
         """Reset circuit breaker and/or warm sessions."""
         return await self._pool.reset(scope)
+
+    def _known_media_roots(self) -> tuple[Path, ...]:
+        return (self._data_dir / "media_sessions",)
 
     def _fallback_models(self) -> list[str]:
         current = self.get_model().strip()
@@ -383,30 +390,71 @@ class AgyCliProvider(Provider):
         **kwargs: Any,
     ) -> LLMResponse:
         """Execute a non-streaming turn via AgyProcessPool."""
-        del audio_urls, func_tool, tool_calls_result, tool_choice
+        del func_tool, tool_calls_result, tool_choice
         conversation_id, abort_signal, persist = self._extract_turn_kwargs(kwargs)
         effective_session_id = self._canonicalize_session_id(session_id, persist)
         provider_id = str(self.provider_config.get("id") or "agy_cli")
         effective_model = (model or "").strip() or self.get_model()
 
-        return await self._pool.run_turn(
-            provider_id=provider_id,
-            provider_config=self.provider_config,
-            prompt=prompt,
-            session_id=effective_session_id,
+        source_binding = acquire_attachment_sources(
+            effective_session_id,
             conversation_id=conversation_id,
-            image_urls=image_urls,
+            prompt=prompt,
             contexts=contexts,
-            system_prompt=system_prompt,
-            model=effective_model,
             extra_user_content_parts=extra_user_content_parts,
-            request_max_retries=request_max_retries,
-            abort_signal=abort_signal,
-            persist=persist,
-            on_progress_text=self._build_progress_sender(effective_session_id, persist),
-            bridge_context=self._turn_bridge(effective_session_id, persist),
-            is_stream=False,
+            conversation_id_supplied="conversation_id" in kwargs or "conversation" in kwargs,
         )
+        try:
+            response = await self._pool.run_turn(
+                provider_id=provider_id,
+                provider_config=self.provider_config,
+                prompt=prompt,
+                session_id=effective_session_id,
+                conversation_id=conversation_id,
+                image_urls=image_urls,
+                audio_urls=audio_urls,
+                attachment_sources=source_binding.sources if source_binding else (),
+                attachment_notices=source_binding.notices if source_binding else (),
+                attachment_notice_origins=source_binding.resolved_notice_origins()
+                if source_binding
+                else (),
+                attachment_notice_request_id=source_binding.notice_request_id
+                if source_binding
+                else None,
+                attachment_notice_conversation_id=(
+                    source_binding.conversation_id if source_binding else conversation_id
+                ),
+                contexts=contexts,
+                system_prompt=system_prompt,
+                model=effective_model,
+                extra_user_content_parts=extra_user_content_parts,
+                request_max_retries=request_max_retries,
+                abort_signal=abort_signal,
+                persist=persist,
+                on_progress_text=self._build_progress_sender(effective_session_id, persist),
+                bridge_context=self._turn_bridge(effective_session_id, persist),
+                is_stream=False,
+            )
+            if response.role == "err":
+                response.completion_text = sanitize_internal_media_paths(
+                    response.completion_text,
+                    known_media_roots=self._known_media_roots(),
+                )
+            release_attachment_sources(source_binding)
+            return response
+        except asyncio.CancelledError:
+            release_attachment_sources(source_binding)
+            raise
+        except Exception as exc:
+            if abort_signal is not None and abort_signal.is_set():
+                release_attachment_sources(source_binding)
+            detail = (
+                sanitize_internal_media_paths(
+                    str(exc), known_media_roots=self._known_media_roots()
+                ).strip()
+                or "agy 执行失败"
+            )
+            raise AgyProviderError(detail) from exc
 
     async def text_chat_stream(
         self,
@@ -425,34 +473,76 @@ class AgyCliProvider(Provider):
         **kwargs: Any,
     ) -> AsyncGenerator[LLMResponse, None]:
         """Execute a streaming turn via AgyProcessPool."""
-        del audio_urls, func_tool, tool_calls_result, tool_choice
+        del func_tool, tool_calls_result, tool_choice
         conversation_id, abort_signal, persist = self._extract_turn_kwargs(kwargs)
         effective_session_id = self._canonicalize_session_id(session_id, persist)
         provider_id = str(self.provider_config.get("id") or "agy_cli")
         effective_model = (model or "").strip() or self.get_model()
 
-        async with contextlib.aclosing(
-            self._pool.stream_turn(
-                provider_id=provider_id,
-                provider_config=self.provider_config,
-                prompt=prompt,
-                session_id=effective_session_id,
-                conversation_id=conversation_id,
-                image_urls=image_urls,
-                contexts=contexts,
-                system_prompt=system_prompt,
-                model=effective_model,
-                extra_user_content_parts=extra_user_content_parts,
-                request_max_retries=request_max_retries,
-                abort_signal=abort_signal,
-                persist=persist,
-                on_progress_text=None,
-                bridge_context=self._turn_bridge(effective_session_id, persist),
-                is_stream=True,
+        source_binding = acquire_attachment_sources(
+            effective_session_id,
+            conversation_id=conversation_id,
+            prompt=prompt,
+            contexts=contexts,
+            extra_user_content_parts=extra_user_content_parts,
+            conversation_id_supplied="conversation_id" in kwargs or "conversation" in kwargs,
+        )
+        try:
+            async with contextlib.aclosing(
+                self._pool.stream_turn(
+                    provider_id=provider_id,
+                    provider_config=self.provider_config,
+                    prompt=prompt,
+                    session_id=effective_session_id,
+                    conversation_id=conversation_id,
+                    image_urls=image_urls,
+                    audio_urls=audio_urls,
+                    attachment_sources=source_binding.sources if source_binding else (),
+                    attachment_notices=source_binding.notices if source_binding else (),
+                    attachment_notice_origins=source_binding.resolved_notice_origins()
+                    if source_binding
+                    else (),
+                    attachment_notice_request_id=source_binding.notice_request_id
+                    if source_binding
+                    else None,
+                    attachment_notice_conversation_id=(
+                        source_binding.conversation_id if source_binding else conversation_id
+                    ),
+                    contexts=contexts,
+                    system_prompt=system_prompt,
+                    model=effective_model,
+                    extra_user_content_parts=extra_user_content_parts,
+                    request_max_retries=request_max_retries,
+                    abort_signal=abort_signal,
+                    persist=persist,
+                    on_progress_text=None,
+                    bridge_context=self._turn_bridge(effective_session_id, persist),
+                    is_stream=True,
+                )
+            ) as stream:
+                async for chunk in stream:
+                    if chunk.role == "err":
+                        chunk.completion_text = sanitize_internal_media_paths(
+                            chunk.completion_text,
+                            known_media_roots=self._known_media_roots(),
+                        )
+                    if not chunk.is_chunk:
+                        release_attachment_sources(source_binding)
+                    yield chunk
+            release_attachment_sources(source_binding)
+        except (asyncio.CancelledError, GeneratorExit):
+            release_attachment_sources(source_binding)
+            raise
+        except Exception as exc:
+            if abort_signal is not None and abort_signal.is_set():
+                release_attachment_sources(source_binding)
+            detail = (
+                sanitize_internal_media_paths(
+                    str(exc), known_media_roots=self._known_media_roots()
+                ).strip()
+                or "agy 执行失败"
             )
-        ) as stream:
-            async for chunk in stream:
-                yield chunk
+            raise AgyProviderError(detail) from exc
 
     async def test(self, timeout: float = 45.0) -> None:
         """Verify live connectivity; explicitly raise AgyProviderError on error or empty reply."""

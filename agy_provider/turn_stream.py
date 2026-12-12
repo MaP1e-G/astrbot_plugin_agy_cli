@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import astrbot.core.message.components as Comp
@@ -47,6 +48,9 @@ class PromptAttemptState:
     """Mutable per-attempt streaming accumulator across one NDJSON prompt round."""
 
     emitted_any_chunk: bool = False
+    emitted_stream_chunks: list[str] = field(default_factory=list)
+    buffered_after_emit_chunks: list[str] = field(default_factory=list)
+    suppressed_after_emit: bool = False
     stderr_start_seq: int = 0
     streamed_chunks: list[str] = field(default_factory=list)
     sent_progress_segments: list[str] = field(default_factory=list)
@@ -217,10 +221,16 @@ async def stream_single_prompt(
     capture_thinking: bool = False,
     capture_tools: bool = False,
     on_prompt_written: Callable[[str], None] | None = None,
+    buffer_text: bool = False,
+    should_buffer_text: Callable[[], bool] | None = None,
+    known_media_roots: Sequence[str | Path] = (),
 ) -> AsyncGenerator[LLMResponse, None]:
     """Write one NDJSON user turn and yield streaming chunks until RESULT or retryable exit."""
     state.stderr_start_seq = active_handle.stderr_seq
     state.streamed_chunks.clear()
+    state.emitted_stream_chunks.clear()
+    state.buffered_after_emit_chunks.clear()
+    state.suppressed_after_emit = False
     state.post_progress_chunks.clear()
     state.turn_tool_errors.clear()
     state.turn_result = None
@@ -283,6 +293,9 @@ async def stream_single_prompt(
     pending_step_segments: list[str] = []
     current_step_buf: list[str] = []
 
+    def _is_buffering_text() -> bool:
+        return buffer_text or (should_buffer_text is not None and should_buffer_text())
+
     def _seal_current_step() -> None:
         if not current_step_buf:
             return
@@ -293,11 +306,15 @@ async def stream_single_prompt(
 
     async def _flush_pre_tool_progress() -> None:
         _seal_current_step()
-        if on_progress_text is None or not pending_step_segments:
+        if on_progress_text is None or _is_buffering_text() or not pending_step_segments:
             pending_step_segments.clear()
             return
         segments = [
-            s for raw in pending_step_segments if (s := sanitize_internal_media_paths(raw).strip())
+            s
+            for raw in pending_step_segments
+            if (
+                s := sanitize_internal_media_paths(raw, known_media_roots=known_media_roots).strip()
+            )
         ]
         pending_step_segments.clear()
         candidate = "\n".join(segments).strip()
@@ -429,15 +446,20 @@ async def stream_single_prompt(
             current_full_step_text = ""
             state.streamed_chunks.append(ev.text_delta)
             if on_progress_text is not None:
-                current_step_buf.append(ev.text_delta)
+                if not _is_buffering_text():
+                    current_step_buf.append(ev.text_delta)
                 state.post_progress_chunks.append(ev.text_delta)
-            else:
+            elif not _is_buffering_text():
                 state.emitted_any_chunk = True
+                state.emitted_stream_chunks.append(ev.text_delta)
                 yield LLMResponse(
                     role="assistant",
                     result_chain=MessageChain([Comp.Plain(ev.text_delta)]),
                     is_chunk=True,
                 )
+            elif state.emitted_any_chunk:
+                state.suppressed_after_emit = True
+                state.buffered_after_emit_chunks.append(ev.text_delta)
         elif ev.kind == StreamEventKind.TEXT_FULL and ev.text_full:
             if (
                 ev.step_id
@@ -462,16 +484,23 @@ async def stream_single_prompt(
                 current_full_step_text = ev.text_full
                 state.streamed_chunks.append(delta)
                 if on_progress_text is not None:
-                    current_step_buf.append(delta)
+                    if not _is_buffering_text():
+                        current_step_buf.append(delta)
                     state.post_progress_chunks.append(delta)
-                else:
+                elif not _is_buffering_text():
                     state.emitted_any_chunk = True
+                    state.emitted_stream_chunks.append(delta)
                     yield LLMResponse(
                         role="assistant",
                         result_chain=MessageChain([Comp.Plain(delta)]),
                         is_chunk=True,
                     )
+                elif state.emitted_any_chunk:
+                    state.suppressed_after_emit = True
+                    state.buffered_after_emit_chunks.append(delta)
         elif ev.kind == StreamEventKind.RESULT:
+            if on_progress_text is None and state.emitted_any_chunk and _is_buffering_text():
+                state.suppressed_after_emit = True
             state.turn_result = ev
             return
 
@@ -524,6 +553,43 @@ def finalize_turn_success(
     )
 
 
+def compute_unsent_stream_suffix(
+    final_text: str,
+    emitted_chunks: Sequence[str],
+    buffered_chunks: Sequence[str] = (),
+    *,
+    known_media_roots: Sequence[str | Path] = (),
+) -> str:
+    """Compute the remaining sanitized text to deliver after mid-turn streaming->buffer switch."""
+    if not final_text:
+        return ""
+    emitted = "".join(emitted_chunks)
+    if not emitted:
+        return final_text
+
+    if final_text.startswith(emitted):
+        suffix = final_text[len(emitted) :]
+    else:
+        emitted_l = emitted.lstrip()
+        if emitted_l and final_text.startswith(emitted_l):
+            suffix = final_text[len(emitted_l) :]
+        else:
+            emitted_s = emitted.strip()
+            if emitted_s and final_text.startswith(emitted_s):
+                suffix = final_text[len(emitted_s) :]
+                if emitted.endswith((" ", "\t")) and suffix.startswith((" ", "\t")):
+                    suffix = suffix[1:]
+            else:
+                buffered_clean = sanitize_internal_media_paths(
+                    "".join(buffered_chunks), known_media_roots=known_media_roots
+                )
+                suffix = strip_sent_progress_prefix(
+                    final_text, [emitted], [buffered_clean] if buffered_clean else ()
+                )
+
+    return sanitize_internal_media_paths(suffix, known_media_roots=known_media_roots)
+
+
 def evaluate_turn_result(
     *,
     active_handle: Any,
@@ -538,6 +604,7 @@ def evaluate_turn_result(
     clock: Callable[[], float],
     circuit_breaker: CircuitBreaker,
     on_usage: Callable[[TokenUsage], None] | None = None,
+    known_media_roots: Sequence[str | Path] = (),
 ) -> LLMResponse | None:
     """Process a terminal RESULT event: return final LLMResponse, None to retry, or raise."""
     turn_result = attempt_state.turn_result
@@ -570,17 +637,24 @@ def evaluate_turn_result(
         return None
 
     raw_final_text = sanitize_internal_media_paths(
-        resolve_final_response_text(turn_result.response, attempt_state.streamed_chunks)
+        resolve_final_response_text(turn_result.response, attempt_state.streamed_chunks),
+        known_media_roots=known_media_roots,
     ).strip()
     if attempt_state.sent_progress_segments:
+        joined_post = sanitize_internal_media_paths(
+            "".join(attempt_state.post_progress_chunks),
+            known_media_roots=known_media_roots,
+        )
         final_text = strip_sent_progress_prefix(
             raw_final_text,
             attempt_state.sent_progress_segments,
-            [sanitize_internal_media_paths(c) for c in attempt_state.post_progress_chunks],
+            [joined_post] if joined_post else (),
         )
     else:
         final_text = raw_final_text
-    final_text = sanitize_internal_media_paths(final_text).strip()
+    final_text = sanitize_internal_media_paths(
+        final_text, known_media_roots=known_media_roots
+    ).strip()
     if final_text:
         return finalize_turn_success(
             active_handle=active_handle,

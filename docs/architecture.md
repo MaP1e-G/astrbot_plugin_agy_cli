@@ -33,13 +33,18 @@ flowchart LR
 
 | 模块 | 核心职责 |
 |---|---|
-| [`main.py`](../main.py) | AstrBot `Star` 入口：注册/注销 `agy_cli_chat_completion` 适配器、配置热重载（跨重载清池并保留非受管 Provider）、`on_llm_request` / `on_llm_response` 事件绑定、`/agy` 管理员指令。 |
-| [`agy_provider/provider.py`](../agy_provider/provider.py) | `AgyCliProvider` 适配器：实现 `text_chat()`、`text_chat_stream()`、`get_models()`、`test()`、`terminate()`，以及基于 `contextvars.ContextVar` 的任务级事件绑定（杜绝同群并发串台）。 |
-| [`agy_provider/runner.py`](../agy_provider/runner.py) | `AgyProcessPool`：进程池生命周期（LRU 淘汰、空闲 TTL 清理、轮次上限回收、并发信号量与每会话互斥锁、不可逆卸载与重置串行化、无状态临时配置与媒体回收）。 |
-| [`agy_provider/turn_stream.py`](../agy_provider/turn_stream.py) | 单轮 NDJSON I/O 编排：带 `deadline` / `abort_signal` / `shutdown_event` 的 `await_io()`、按步骤分段缓存与限时先发过渡句、无正文空回复单层追问、权限拒绝双通道识别。 |
-| [`agy_provider/protocol.py`](../agy_provider/protocol.py) | NDJSON 协议解析：事件归一化（`init` / `tool_call` / `tool_error` / `thinking` / `text_delta` / `text_full` / `result`）、累计 Token 用量增量计算、错误分类、过渡句去重裁剪。 |
-| [`agy_provider/context_sync.py`](../agy_provider/context_sync.py) | 双视图上下文同步（Render View / Fingerprint View）、Checkpoint 过滤（兼容 AstrBot 4.24–4.30+）、QQ 合并转发图片提取（去重与单轮上限 8 张）、AstrBot 4.30+ 原图安全还原与不可达路径剥离。 |
-| [`agy_provider/media.py`](../agy_provider/media.py) | 媒体入库管线：5 种来源读取（本地路径 / `file://` / `data:` / `base64://` / HTTP）、魔数校验、PNG 块白名单与 JPEG 元数据剥离、手机竖拍 EXIF 旋正、`_SafeResolver` SSRF 防护与每会话 LRU 淘汰。 |
+| [`main.py`](../main.py) | AstrBot `Star` 入口：注册/注销 `agy_cli_chat_completion` 适配器、配置热重载（跨重载清池并保留非受管 Provider）、`on_waiting_llm_request` / `on_llm_request` / `on_llm_response` 事件与附件来源绑定、`/agy` 管理员指令。 |
+| [`agy_provider/provider.py`](../agy_provider/provider.py) | `AgyCliProvider` 适配器：实现 `text_chat()`、`text_chat_stream()`、`get_models()`、`test()`、`terminate()`，任务级 `ContextVar` 事件与附件来源绑定，以及 Provider 出口统一错误脱敏。 |
+| [`agy_provider/runner.py`](../agy_provider/runner.py) | `AgyProcessPool`：进程池生命周期（LRU 淘汰、空闲 TTL 清理、轮次上限回收、并发信号量与每会话互斥锁、不可逆卸载与重置串行化、无状态临时配置与媒体回收、单轮附件清理及实时目录租约）。 |
+| [`agy_provider/turn_stream.py`](../agy_provider/turn_stream.py) | 单轮 NDJSON I/O 编排：带 `deadline` / `abort_signal` / `shutdown_event` 的 `await_io()`、按步骤分段缓存与限时先发过渡句、媒体上下文缓冲切换与补发未交付增量、无正文空回复单层追问、权限拒绝双通道识别。 |
+| [`agy_provider/protocol.py`](../agy_provider/protocol.py) | NDJSON 协议解析：事件归一化（`init` / `tool_call` / `tool_error` / `thinking` / `text_delta` / `text_full` / `result`）、累计 Token 用量增量计算、错误分类、过渡句去重裁剪，并重导出路径脱敏接口。 |
+| [`agy_provider/media_sanitizer.py`](../agy_provider/media_sanitizer.py) | 结构化分层媒体路径脱敏：按合法 JSON 字符串字面量 → Markdown 链接边界 → 已知 `media_sessions` 根目录 → 无引号自由文本四层正向管线剥离图片与附件缓存路径，兼顾外链保真与隐私优先。 |
+| [`agy_provider/context_sync.py`](../agy_provider/context_sync.py) | 双视图上下文同步（Render View / Fingerprint View）、Checkpoint 过滤（兼容 AstrBot 4.24–4.30+）、QQ 合并转发图片提取（去重与单轮上限 8 张）、AstrBot 4.30+ 原图安全还原与多模态附件通知渲染/降级。 |
+| [`agy_provider/media.py`](../agy_provider/media.py) | 媒体入库管线：5 种来源读取（本地路径 / `file://` / `data:` / `base64://` / HTTP）、魔数校验、PNG 块白名单与 JPEG 元数据剥离、手机竖拍 EXIF 旋正、`_SafeResolver` SSRF 防护、每会话 LRU 淘汰与活跃附件目录实时租约协同。 |
+| [`agy_provider/attachments.py`](../agy_provider/attachments.py) | 多模态附件核心管线：宿主机 `temp` 路径逐级软链/Junction 与 UNC 防护、视频/音频/文件原生格式魔数与文本采样、独立 WAV 容器完整性校验、纯 Python + 可选 `ffprobe` 时长探测、`TurnAttachmentManager` 单轮 64 KiB 流式复制与抗取消清理。 |
+| [`agy_provider/attachment_sources.py`](../agy_provider/attachment_sources.py) | 附件来源授权观察器：在 `on_waiting_llm_request` / `on_llm_request` 阶段按真实消息与引用组件实例绑定原始宿主请求身份（支持回退候选与无正文首段），阻断纯文本/RAG 通知伪造授权。 |
+| [`agy_provider/attachment_notices.py`](../agy_provider/attachment_notices.py) | 附件通知精确边界解析与有界内存脱敏索引（单池上限 256 条 / 262144 字符），在单次渲染内用字面量匹配器精确移除七类直发/引用通知并保留紧邻正文。 |
+| [`agy_provider/attachment_history.py`](../agy_provider/attachment_history.py) | 多模态历史消息观察边界恢复：同时记录渲染视图与持久化视图，支持结构化与折叠历史按唯一观察顺序恢复精确边界，不保存普通正文、不授予历史文件读取权限。 |
 | [`agy_provider/security.py`](../agy_provider/security.py) | 纵深安全边界：洁净工作区校验（仅允许 `.media_cache` / `.agents`，拦截软链/Junction）、三来源 MCP 发现、最小权限 `--settings` 原子写入与旧配置回收、每会话隔离目录分配。 |
 | [`agy_provider/cli_exec.py`](../agy_provider/cli_exec.py) | `agy` 可执行文件自动探测、命令行参数组装、代理环境变量构建、`CircuitBreaker` 熔断器、跨平台进程树强杀。 |
 | [`agy_provider/config.py`](../agy_provider/config.py) | 运行期配置模型与校验、`RuntimeConfigStore` 原子快照、`modalities` 裁剪、`--effort` 后缀解析与有效配置签名计算。 |
@@ -75,6 +80,13 @@ AstrBot 在每次对话时可能向 `contexts` 注入动态时间戳、LivingMem
 - **分段缓存与去重**：按步骤分段缓存文本，收到 `TOOL_CALL` / `TOOL_ERROR` 时立即推送（单轮最多 2 次）；最终答复通过 `strip_sent_progress_prefix()` 剥离已推送片段，避免重复输出。
 - **不拖垮最终答复**：推送调用通过 `await_io()` 施加独立短超时（上限 `5.0s`，且为后续读取 CLI 结果预留至少 `min(5.0s, remaining * 0.5)`）。若平台发送卡住超时，自动取消该次推送并保留文字在最终答复中发出。
 - **安全与流式避让**：开启 AstrBot 流式输出（`text_chat_stream()`）或开启回复内容审核（`content_safety.also_use_in_response`）时自动停用提前推送，保证原生流式分片与宿主审核链路完整。
+
+### 3.4 多模态附件生命周期、统一输出交付与分层脱敏
+
+- **可信来源绑定与精确边界恢复**：`attachment_sources.py` 在 `on_waiting_llm_request` 中观察真实消息与引用组件的宿主机落盘结果，并在 `on_llm_request` 中将来源与原始额外内容块序号绑定到原始宿主请求（兼容 AstrBot 4.24 省略 Provider 对话 ID、无正文附件首段、以及回退候选的模态转换）；辅助调用无法抢先消费，普通正文与 RAG 中的文本通知绝不授予文件读取权限。`attachment_notices.py` 与 `attachment_history.py` 按会话/对话维护纯内存、有界（最多 256 条通知 / 262144 字符 / 256 条消息观察）的脱敏索引，按渲染视图与持久化视图唯一顺序恢复结构化或折叠历史中的精确通知边界；索引不参与指纹、不保存额外正文，且在关联通知淘汰或 Provider 关闭时立即失效清理。
+- **纵深校验、单轮副本与并发租约**：`attachments.py` 通过 `get_astrbot_temp_path()`（与 4.30 原图模块解耦，支持 `4.24–4.30+`）校验宿主 `temp` 根目录及逐级路径的软链/Junction 与 UNC 属性，在工作线程执行元数据、魔数/文本采样与独立于时长上限的 WAV 容器完整性校验（并在副本上复检），采用纯 Python 容器头优先 + 可选 `ffprobe`（5 秒超时、受单轮时间预算与 `max_attachments_per_turn` 探测次数上限约束）探测时长。合规附件由 `TurnAttachmentManager` 按 64 KiB 分块懒复制到 `media_sessions/<scope>/turn_<token>/att_<n>_<digest><ext>`，复用会话读权限；进程池持有线程安全的实时目录租约，`MediaCacheManager` 原子协同避让活跃轮次并回收超龄孤儿目录；`runner.py` 在成功、异常、重试、流式关闭与重复取消全路径中等待句柄和探测进程退出后再删除副本。
+- **统一输出交付契约**：进入尝试前缓存本轮 `payload.has_attachments`，并实时跟踪暖进程 `has_media_context` 与本轮 `media_cache.ingested_count`。只要会话已接触图片或附件（含轮中桥接工具返回 `ImageContent`），立即缓冲文本并抑制后续工具前进度推送；若本轮先发出了普通流式增量、随后在轮中切入缓冲，终态全量脱敏后会计算未交付的已脱敏后缀并补发一次 `is_chunk=True`，再提交完整终态 `is_chunk=False`，保证 AstrBot 宿主展示层在全部事件顺序下均完整、零泄漏且正文恰好交付一次。非流式工具前进度后的残余分片先拼接再整体脱敏，CLI 报错与失败回复同样在交付出口统一脱敏。
+- **结构化分层脱敏（`media_sanitizer.py`）**：按「① 合法 JSON 双引号字符串字面量（`json.loads` 解码 → 脱敏 → `json.dumps` 写回） → ② Markdown 链接边界（保护完整外链、剥离本地媒体链接） → ③ 已知 `media_sessions` 根目录精确匹配 → ④ 无引号自由文本兜底」四层正向处理，遵循**结构化语法优先保真、无引号裸文本隐私优先**的契约，统一覆盖图片与 `turn_*/att_*` 副本路径、相对路径及含特殊字符的本地目录。
 
 ---
 

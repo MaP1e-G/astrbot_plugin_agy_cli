@@ -10,7 +10,7 @@
 
 ## 1. Plugin-Level Global Settings
 
-Plugin settings are organized into **6 collapsible groups** in the AstrBot WebUI (the first core runtime group expands by default; the remaining 5 specialized groups start collapsed). Legacy flat config files are migrated automatically and atomically to the grouped structure on plugin load.
+Plugin settings are organized into **7 collapsible groups** in the AstrBot WebUI (the first core runtime group expands by default; the remaining 6 specialized groups start collapsed). Legacy flat config files are migrated automatically and atomically to the grouped structure on plugin load.
 
 ### Runtime & Model Defaults (`cli_runtime`, expanded by default)
 
@@ -88,6 +88,33 @@ Host tools with the `admin` policy are blocked for every group member. Administr
 
 ---
 
+### Native Multimodal Attachments (`multimodal_attachments`)
+
+| Key | Type | Default | Valid Range / Fallback | Description |
+|---|---|---|---|---|
+| `enable_video_read` | `bool` | `true` | boolean | Enable reading direct and quoted video attachments on the current turn. |
+| `max_video_mb` | `int` | `20` | `1..200` (invalid falls back to `20`) | Maximum size per video file (MiB). |
+| `max_video_seconds` | `int` | `120` | `0..3600` (invalid falls back to `120`; `0` disables duration check) | Maximum video duration in seconds. |
+| `enable_audio_read` | `bool` | `true` | boolean | Enable reading direct and quoted audio / voice attachments on the current turn. |
+| `max_audio_mb` | `int` | `10` | `1..100` (invalid falls back to `10`) | Maximum size per audio file (MiB). |
+| `max_audio_seconds` | `int` | `180` | `0..3600` (invalid falls back to `180`; `0` disables duration check) | Maximum audio duration in seconds. |
+| `enable_file_read` | `bool` | `true` | boolean | Enable reading direct and quoted PDF and plain-text / source files on the current turn. |
+| `max_file_mb` | `int` | `5` | `1..50` (invalid falls back to `5`) | Maximum size per file (MiB). |
+| `allowed_file_extensions` | `list[string]` | see below (30 items) | Lowercased, leading `.` stripped, deduplicated; empty disables file reading | File extension allowlist; accepts WebUI list entries, comma-separated strings, and pasted JSON arrays. |
+| `max_attachments_per_turn` | `int` | `4` | `1..20` (invalid falls back to `4`) | Max non-image attachments staged per turn (deduplicated by canonical source path); also caps per-turn duration-probe attempts. |
+
+Default file extensions (30 items):
+
+`txt, md, json, jsonl, yaml, yml, toml, csv, tsv, log, xml, html, css, js, ts, py, java, c, cpp, h, go, rs, sql, sh, ps1, ini, cfg, diff, patch, pdf`
+
+> **Behavior, Security & Compatibility Notes**:
+> - **Provenance & historical degradation**: Only local `temp` files materialized from actual current-turn message/quoted components or explicit `audio_urls` are authorized (captionless attachments are supported); text notices in user prose or RAG output are redacted only and never grant file access. A symlinked/junctioned host `data/temp` root safely disables attachment staging. Historical replays render safe placeholders; quoting an attachment again stages a fresh copy for that turn.
+> - **Supported formats, integrity & duration probing**: Supports `MP4 / MOV / WEBM / MPEG / MPG / AVI / WMV / FLV / 3GP / MKV` video, `WAV / MP3 / M4A / OGG / OPUS / FLAC / AAC / AIFF / AIF / WEBM / AMR` audio, and `PDF` plus allowlisted text/source files; raw QQ `SILK` and Office containers require upstream conversion. Duration probing uses pure-Python container parsers first with optional 5-second `ffprobe` fallback (sharing the provider timeout and honoring aborts), passing unknown durations leniently when size and format checks succeed; WAV container integrity validation always runs even when `max_audio_seconds` is `0`.
+> - **Disposable copies, live leases & complete redaction**: Valid attachments stream in 64 KiB chunks into a session-scoped per-turn folder and are deleted immediately across success, error, timeout, retry, stream close, and cancellation after open handles and probe subprocesses exit, protected from concurrent image-cache pruning by live directory leases. Turns or warm sessions touching images or attachments automatically buffer until the terminal result and deliver fully sanitized text (covering streaming mode and CLI error replies) while preserving normal HTTP(S) links.
+> - **Compatibility & config signature**: Works on AstrBot `4.24.0 – 4.30+` and text-only provider configs (`modalities` does not suppress attachment toggles). All 10 keys are excluded from `compute_config_sig()` so in-memory policy updates preserve warm processes; saving settings in WebUI triggers the host's normal full plugin reload.
+
+---
+
 ## 2. Provider & Per-Model Settings in AstrBot
 
 | Field | Scope | Description |
@@ -125,7 +152,7 @@ Example `custom_extra_body` JSON on a model card (e.g. a dedicated image-caption
 
 | AstrBot Host Setting | Behavior |
 |---|---|
-| `provider_settings.streaming_response` | **Recommended: keep off (`false`)**. When enabled, AstrBot calls `text_chat_stream()`, which disables `send_pre_tool_progress` and streams raw chunks before full-reply path sanitization can run. |
+| `provider_settings.streaming_response` | **Recommended: keep off (`false`)**. When enabled, AstrBot calls `text_chat_stream()`, which disables `send_pre_tool_progress`; turns or warm sessions that touch images or attachments automatically buffer until the terminal result and deliver the complete, fully sanitized answer. |
 | `content_safety.also_use_in_response` | When `true`, pre-tool progress push yields automatically so the full reply goes through AstrBot's `ResultDecorateStage` safety check. Input-only keyword filtering (`internal_keywords.enable`) does **not** disable pre-tool progress. |
 | `platform_settings.reply_with_quote` | Pre-tool progress messages follow the host's quote-reply setting (fallback default `false`). |
 | `provider_settings.image_compress_options.max_size` | AstrBot 4.30+ pre-compresses images to longest edge `1280` by default. This plugin safely restores uncompressed static originals from AstrBot `temp` (while keeping 3×3 animation montages), so tall screenshots remain crisp without raising the global cap. |

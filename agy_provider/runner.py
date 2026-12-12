@@ -9,13 +9,17 @@ import time
 import uuid
 from collections import OrderedDict, deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+import astrbot.core.message.components as Comp
 from astrbot.api import logger
+from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.provider.entities import LLMResponse
 
+from .attachment_notices import NoticeIndex
+from .attachments import TurnAttachmentManager
 from .bridge_context import BridgeContext
 from .bridge_service import ActiveTurnBinding, BridgeService, ProcessBridgeSession
 from .call_log_telemetry import (
@@ -52,11 +56,12 @@ from .context_sync import (
     ContextSyncPlan,
     WarmSessionSnapshot,
     build_sync_payload,
+    get_astrbot_attachment_temp_dir,
     get_default_astrbot_temp_dir,
     plan_context_sync,
     render_prompt_for_agy,
 )
-from .media import MediaCacheManager
+from .media import MediaCacheManager, get_shared_attachment_leases
 from .protocol import UsageTracker
 from .security import (
     McpDiscoveryRoots,
@@ -78,6 +83,8 @@ from .turn_stream import (
     EMPTY_REPLY_FOLLOWUP_PROMPT,
     PromptAttemptState,
     RequestAbortedError,
+    await_io,
+    compute_unsent_stream_suffix,
     evaluate_turn_result,
     stream_single_prompt,
 )
@@ -128,6 +135,7 @@ class SessionHandle:
     bridge_service: BridgeService | None = None
     bridge_slot: ProcessBridgeSession | None = field(default=None, repr=False)
     bridge_workspace: WorkspacePaths | None = None
+    has_media_context: bool = False
 
     @property
     def alive(self) -> bool:
@@ -174,6 +182,7 @@ class AgyProcessPool:
         clock: Callable[[], float] | None = None,
         mcp_discovery_roots: McpDiscoveryRoots | None = None,
         temp_dir: Path | None = None,
+        allowed_attachment_dir: Path | None = None,
         graceful_close_timeout: float = 2.0,
         idle_reap_poll_max_seconds: float = 5.0,
         settings_max_files: int = 128,
@@ -187,6 +196,7 @@ class AgyProcessPool:
         self._clock = clock or time.monotonic
         self._mcp_discovery_roots = mcp_discovery_roots
         self._temp_dir = temp_dir
+        self._allowed_attachment_dir = allowed_attachment_dir
         self._graceful_close_timeout = max(0.01, float(graceful_close_timeout))
         self._idle_reap_poll_max_seconds = max(0.01, float(idle_reap_poll_max_seconds))
         self._settings_max_files = max(1, int(settings_max_files))
@@ -199,6 +209,8 @@ class AgyProcessPool:
         self._pending_warm_spawns: int = 0
         self._session_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._session_lock_refs: dict[tuple[str, str], int] = {}
+        self._attachment_notice_index = NoticeIndex()
+        self._attachment_leases = get_shared_attachment_leases(self._data_dir / "media_sessions")
         self._pool_lock = asyncio.Lock()
         self._models_without_effort: set[str] = set()
         self._audited_global_settings: bool = False
@@ -838,6 +850,12 @@ class AgyProcessPool:
         session_id: str | None = None,
         conversation_id: str | None = None,
         image_urls: Sequence[str] | None = None,
+        audio_urls: Sequence[str] | None = None,
+        attachment_sources: Sequence[tuple[str, str]] = (),
+        attachment_notices: Sequence[str] = (),
+        attachment_notice_origins: Sequence[tuple[int, str]] = (),
+        attachment_notice_request_id: str | None = None,
+        attachment_notice_conversation_id: str | None = None,
         contexts: Sequence[Any] | None = None,
         system_prompt: str | None = None,
         model: str | None = None,
@@ -870,6 +888,7 @@ class AgyProcessPool:
             attempt_state=attempt_state,
         )
         active_handle: SessionHandle | None = None
+        attachment_manager: TurnAttachmentManager | None = None
 
         try:
             if self._terminated or self._closing:
@@ -916,13 +935,70 @@ class AgyProcessPool:
             custom_extra = provider_config.get("custom_extra_body")
             extra_map = custom_extra if isinstance(custom_extra, Mapping) else None
 
+            notice_scope = (
+                session_id or "",
+                attachment_notice_conversation_id or conversation_id or "",
+            )
+            indexed_notices: tuple[str, ...] = ()
+            if not is_stateless and session_id:
+                indexed_notices = self._attachment_notice_index.remember(notice_scope, ())
             payload = build_sync_payload(
                 prompt=prompt,
                 image_urls=image_urls,
+                audio_urls=audio_urls,
+                attachment_sources=attachment_sources,
+                attachment_notices=attachment_notices,
+                attachment_notice_origins=attachment_notice_origins,
+                attachment_notice_history=indexed_notices,
+                attachment_notice_messages=(
+                    self._attachment_notice_index.message_observations(notice_scope)
+                    if not is_stateless and session_id
+                    else None
+                ),
                 contexts=contexts,
                 system_prompt=system_prompt,
                 extra_user_content_parts=extra_user_content_parts,
             )
+            if not is_stateless and session_id:
+                current_notices = tuple(
+                    dict.fromkeys(
+                        text for msg in payload.messages for text in msg.attachment_notices
+                    )
+                )
+                observed_notices = tuple(
+                    dict.fromkeys(
+                        text
+                        for msg in payload.messages
+                        for part in msg.parts
+                        for text in part.confirmed_notices
+                    )
+                )
+                # Candidates that were not observed in this input must not
+                # refresh LRU age or evict the newly confirmed current notice.
+                known = self._attachment_notice_index.remember(notice_scope, observed_notices)
+                if payload.messages and payload.messages[-1].role == "user":
+                    self._attachment_notice_index.remember_message(
+                        notice_scope,
+                        attachment_notice_request_id or uuid.uuid4().hex,
+                        (
+                            (part.text, part.confirmed_spans)
+                            for part in payload.messages[-1].parts
+                            if part.kind == "text"
+                        ),
+                        persistent_parts=(
+                            (part.text, part.confirmed_spans)
+                            for index, part in enumerate(payload.messages[-1].parts)
+                            if part.kind == "text"
+                            and index not in payload.messages[-1].stripped_indices
+                        ),
+                    )
+                notices = tuple(dict.fromkeys((*known, *current_notices)))
+                payload = replace(
+                    payload,
+                    messages=tuple(
+                        replace(msg, attachment_notices=notices) for msg in payload.messages
+                    ),
+                )
             collector.payload = payload
 
             self._in_flight_turns += 1
@@ -992,6 +1068,16 @@ class AgyProcessPool:
                         async with semaphore:
                             if self._closing or turn_epoch != self._pool_epoch:
                                 raise AgyProviderError("agy 进程池正在关闭或已重置")
+                            deadline = self._clock() + opts.timeout
+
+                            def check_turn_active() -> None:
+                                if self._closing or self._shutdown_event.is_set():
+                                    raise AgyProviderError("agy 进程池正在关闭或已重置")
+                                if abort_signal is not None and abort_signal.is_set():
+                                    raise RequestAbortedError("agy 请求已中止")
+                                if self._clock() >= deadline:
+                                    raise TimeoutError("等待 agy 响应超时")
+
                             reused = False
                             pooled = False
 
@@ -1046,13 +1132,29 @@ class AgyProcessPool:
                                     )
                                     collector.bind_handle(active_handle, plan)
 
+                                    if attachment_manager is not None:
+                                        await self._run_shielded(
+                                            asyncio.to_thread(attachment_manager.cleanup)
+                                        )
+                                    attachment_manager = TurnAttachmentManager(
+                                        session_media_dir=setup.media_cache_dir,
+                                        config=runtime_cfg.attachment_config(),
+                                        leases=self._attachment_leases,
+                                        check_active=check_turn_active,
+                                        allowed_root=(
+                                            self._allowed_attachment_dir
+                                            or get_astrbot_attachment_temp_dir()
+                                        ),
+                                    )
                                     media_cache = MediaCacheManager(
                                         setup.media_cache_dir,
                                         max_files=runtime_cfg.media_cache_max_files,
                                         max_bytes_mb=runtime_cfg.media_cache_max_bytes_mb,
                                         prune_root=setup.media_sessions_root,
                                         use_abs_read_path=True,
-                                        protected_dirs=self._collect_protected_media_dirs(
+                                        attachment_leases=self._attachment_leases,
+                                        protected_dirs=(attachment_manager.turn_dir,),
+                                        protected_session_dirs=self._collect_protected_media_dirs(
                                             setup.media_cache_dir
                                         ),
                                         empty_dir_grace_seconds=max(
@@ -1062,18 +1164,26 @@ class AgyProcessPool:
                                     supports_image = "image" in clamp_modalities(
                                         provider_config.get("modalities")
                                     )
-                                    rendered_prompt = await render_prompt_for_agy(
-                                        plan,
-                                        media_cache,
-                                        proxy=opts.proxy,
-                                        max_forward_images=(
-                                            MAX_FORWARD_IMAGES_PER_TURN if supports_image else 0
+                                    rendered_prompt = await await_io(
+                                        render_prompt_for_agy(
+                                            plan,
+                                            media_cache,
+                                            attachment_manager=attachment_manager,
+                                            proxy=opts.proxy,
+                                            max_forward_images=(
+                                                MAX_FORWARD_IMAGES_PER_TURN if supports_image else 0
+                                            ),
+                                            allowed_original_image_dir=(
+                                                get_default_astrbot_temp_dir()
+                                                if supports_image
+                                                else None
+                                            ),
                                         ),
-                                        allowed_original_image_dir=(
-                                            get_default_astrbot_temp_dir()
-                                            if supports_image
-                                            else None
-                                        ),
+                                        deadline=deadline,
+                                        clock=self._clock,
+                                        is_closing=lambda: self._closing,
+                                        shutdown_event=self._shutdown_event,
+                                        abort_signal=abort_signal,
                                     )
 
                                     try:
@@ -1092,7 +1202,6 @@ class AgyProcessPool:
                                         raise RequestAbortedError("agy 请求已中止")
 
                                     active_handle.last_used_at = self._clock()
-                                    deadline = self._clock() + opts.timeout
                                     slot = active_handle.bridge_slot
                                     binding = None
                                     if bridge_service is not None:
@@ -1103,7 +1212,8 @@ class AgyProcessPool:
                                             event=bridge_context.event,
                                             run_context=bridge_context.run_context,
                                             host_tools_by_name=bridge_context.host_tools_by_name,
-                                            deadline=time.monotonic() + opts.timeout,
+                                            deadline=time.monotonic()
+                                            + max(0.0, deadline - self._clock()),
                                             cancel_event=asyncio.Event(),
                                             media_cache_dir=setup.media_cache_dir,
                                             media_cache=media_cache,
@@ -1124,6 +1234,23 @@ class AgyProcessPool:
                                             )
                                     collector.empty_retry_used = 0
                                     current_prompt = rendered_prompt
+                                    turn_has_attachments = payload.has_attachments
+                                    if turn_has_attachments or media_cache.ingested_count > 0:
+                                        active_handle.has_media_context = True
+
+                                    def _turn_has_media_context(
+                                        _handle: SessionHandle = active_handle,
+                                        _cache: MediaCacheManager = media_cache,
+                                        _has_attachments: bool = turn_has_attachments,
+                                    ) -> bool:
+                                        if (
+                                            _has_attachments
+                                            or _handle.has_media_context
+                                            or _cache.ingested_count > 0
+                                        ):
+                                            _handle.has_media_context = True
+                                            return True
+                                        return False
 
                                     while True:
                                         async for chunk in stream_single_prompt(
@@ -1140,7 +1267,12 @@ class AgyProcessPool:
                                             shutdown_event=self._shutdown_event,
                                             circuit_breaker=self.circuit_breaker,
                                             drain_stderr_briefly=self._drain_stderr_briefly,
-                                            on_progress_text=on_progress_text,
+                                            on_progress_text=(
+                                                None
+                                                if _turn_has_media_context()
+                                                else on_progress_text
+                                            ),
+                                            should_buffer_text=_turn_has_media_context,
                                             turn_started_at=collector.turn_started_at,
                                             capture_thinking=collector.capture_thinking,
                                             capture_tools=collector.capture_tools,
@@ -1149,8 +1281,12 @@ class AgyProcessPool:
                                                 if collector.empty_retry_used == 0
                                                 else None
                                             ),
+                                            known_media_roots=(setup.media_sessions_root,),
                                         ):
                                             yield chunk
+
+                                        if media_cache.ingested_count > 0:
+                                            active_handle.has_media_context = True
 
                                         if attempt_state.retry_without_effort:
                                             break
@@ -1168,6 +1304,7 @@ class AgyProcessPool:
                                             clock=self._clock,
                                             circuit_breaker=self.circuit_breaker,
                                             on_usage=collector.add_usage,
+                                            known_media_roots=(setup.media_sessions_root,),
                                         )
                                         if final_response is not None:
                                             if bridge_service and slot and binding:
@@ -1187,6 +1324,24 @@ class AgyProcessPool:
                                             if pooled:
                                                 self._ensure_reaper_started(runtime_cfg)
                                             collector.emit_once()
+                                            if (
+                                                attempt_state.emitted_any_chunk
+                                                and attempt_state.suppressed_after_emit
+                                            ):
+                                                unsent_suffix = compute_unsent_stream_suffix(
+                                                    final_response.completion_text or "",
+                                                    attempt_state.emitted_stream_chunks,
+                                                    attempt_state.buffered_after_emit_chunks,
+                                                    known_media_roots=(setup.media_sessions_root,),
+                                                )
+                                                if unsent_suffix:
+                                                    yield LLMResponse(
+                                                        role="assistant",
+                                                        result_chain=MessageChain(
+                                                            [Comp.Plain(unsent_suffix)]
+                                                        ),
+                                                        is_chunk=True,
+                                                    )
                                             yield final_response
                                             return
                                         if attempt_state.retry_without_effort:
@@ -1271,6 +1426,8 @@ class AgyProcessPool:
             collector.mark_exception(exc)
             raise
         finally:
+            if attachment_manager is not None:
+                await self._run_shielded(asyncio.to_thread(attachment_manager.cleanup))
             collector.emit_once()
 
     async def run_turn(
@@ -1282,6 +1439,12 @@ class AgyProcessPool:
         session_id: str | None = None,
         conversation_id: str | None = None,
         image_urls: Sequence[str] | None = None,
+        audio_urls: Sequence[str] | None = None,
+        attachment_sources: Sequence[tuple[str, str]] = (),
+        attachment_notices: Sequence[str] = (),
+        attachment_notice_origins: Sequence[tuple[int, str]] = (),
+        attachment_notice_request_id: str | None = None,
+        attachment_notice_conversation_id: str | None = None,
         contexts: Sequence[Any] | None = None,
         system_prompt: str | None = None,
         model: str | None = None,
@@ -1303,6 +1466,12 @@ class AgyProcessPool:
                 session_id=session_id,
                 conversation_id=conversation_id,
                 image_urls=image_urls,
+                audio_urls=audio_urls,
+                attachment_sources=attachment_sources,
+                attachment_notices=attachment_notices,
+                attachment_notice_origins=attachment_notice_origins,
+                attachment_notice_request_id=attachment_notice_request_id,
+                attachment_notice_conversation_id=attachment_notice_conversation_id,
                 contexts=contexts,
                 system_prompt=system_prompt,
                 model=model,
@@ -1400,6 +1569,8 @@ class AgyProcessPool:
                         )
                 closed_total += await _sweep_once()
             finally:
+                if shutdown:
+                    self._attachment_notice_index.clear()
                 if not shutdown and not self._terminated:
                     self._shutdown_event.clear()
                     self._closing = False

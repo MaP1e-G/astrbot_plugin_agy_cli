@@ -10,7 +10,7 @@
 
 ## 1. 插件级全局配置
 
-插件配置在 AstrBot WebUI 中按 **6 个折叠分组**组织（首个基础分组默认展开，其余 5 个专题分组默认收起，按需展开）。旧版本扁平配置文件会在插件加载时自动无损迁移至分组结构，无需手工重配。
+插件配置在 AstrBot WebUI 中按 **7 个折叠分组**组织（首个基础分组默认展开，其余 6 个专题分组默认收起，按需展开）。旧版本扁平配置文件会在插件加载时自动无损迁移至分组结构，无需手工重配。
 
 ### 运行环境与模型默认（`cli_runtime`，默认展开）
 
@@ -88,6 +88,33 @@
 
 ---
 
+### 多模态附件读取（`multimodal_attachments`）
+
+| 配置项 | 类型 | 默认值 | 校验范围 / 回退 | 说明 |
+|---|---|---|---|---|
+| `enable_video_read` | `bool` | `true` | boolean | 启用当轮直发/引用视频附件读取。 |
+| `max_video_mb` | `int` | `20` | `1..200`（非法回退 `20`） | 单个视频大小上限（MiB）。 |
+| `max_video_seconds` | `int` | `120` | `0..3600`（非法回退 `120`；`0` 关闭时长校验） | 单个视频时长上限（秒）。 |
+| `enable_audio_read` | `bool` | `true` | boolean | 启用当轮直发/引用音频与语音附件读取。 |
+| `max_audio_mb` | `int` | `10` | `1..100`（非法回退 `10`） | 单个音频大小上限（MiB）。 |
+| `max_audio_seconds` | `int` | `180` | `0..3600`（非法回退 `180`；`0` 关闭时长校验） | 单个音频时长上限（秒）。 |
+| `enable_file_read` | `bool` | `true` | boolean | 启用当轮直发/引用 PDF 与纯文本/源码文件读取。 |
+| `max_file_mb` | `int` | `5` | `1..50`（非法回退 `5`） | 单个文件大小上限（MiB）。 |
+| `allowed_file_extensions` | `list[string]` | 见下（30 项） | 自动小写、去前导 `.`、去重；空列表禁用文件读取 | 允许读取的文件后缀白名单；同时支持 WebUI 列表项、逗号分隔字符串与粘贴 JSON 数组。 |
+| `max_attachments_per_turn` | `int` | `4` | `1..20`（非法回退 `4`） | 单轮允许移交读取的非图片附件总数上限（同规范源路径去重），同时限制单轮时长探测次数。 |
+
+默认文件扩展名（30 项）：
+
+`txt, md, json, jsonl, yaml, yml, toml, csv, tsv, log, xml, html, css, js, ts, py, java, c, cpp, h, go, rs, sql, sh, ps1, ini, cfg, diff, patch, pdf`
+
+> **运行行为、安全与兼容性说明**：
+> - **来源授权与历史降级**：仅当轮真实消息/引用组件落盘的本地 `temp` 文件及显式 `audio_urls` 可授权读取（无正文附件同样支持）；正文与 RAG 中的文本通知仅脱敏降级，绝不授予文件访问权。宿主 `data/temp` 根目录若为符号链接或 Junction，附件读取会自动安全降级。历史重放始终渲染为安全中文占位，用户再次引用时作为当轮附件重新拷贝读取。
+> - **原生格式、完整性与时长探测**：视频支持 `MP4 / MOV / WEBM / MPEG / MPG / AVI / WMV / FLV / 3GP / MKV`，音频支持 `WAV / MP3 / M4A / OGG / OPUS / FLAC / AAC / AIFF / AIF / WEBM / AMR`，文件支持 `PDF` 及白名单内纯文本/源码；原始 QQ `SILK` 与 Office 容器需上游转换。时长优先用纯 Python 解析容器头，缺失时可选调用 `ffprobe`（5 秒超时，共用服务商超时预算并响应中止），未知时长在大小与格式合规前提下宽松放行；WAV 容器完整性校验独立于时长上限，将 `max_audio_seconds` 设为 `0` 仍会拦截截断的 WAV。
+> - **单轮即删、并发保护与整段脱敏**：合规附件按 64 KiB 分块流式复制到会话媒体目录下的单轮临时子目录，成功、异常、超时、重试、流式关闭与取消均会等待文件句柄与探测进程退出后立即删除，并通过实时目录租约防止并发图片缓存清理误删。涉及图片或附件上下文的轮次会自动缓冲正文至终态并做完整路径脱敏（覆盖流式输出与失败回复文案），同时保留正常的 HTTP(S) 外链。
+> - **兼容性与配置签名**：兼容 AstrBot `4.24.0 ~ 4.30+` 与纯文本 Provider（附件读取完全由本组开关控制，不受 `modalities` 缺少 `"image"` 影响）。全部 10 项配置均**不**计入 `compute_config_sig()`，运行期内存更新不会使暖进程失效；在 WebUI 中保存插件配置会触发宿主常规完整插件重载。
+
+---
+
 ## 2. AstrBot 服务商与单模型级配置
 
 在 AstrBot 的 `agy_cli_chat_completion` 服务商或具体模型卡片中，可单独配置以下参数：
@@ -127,7 +154,7 @@
 
 | AstrBot 宿主配置项 | 联动表现 |
 |---|---|
-| `provider_settings.streaming_response` | **推荐保持关闭（`false`）**。开启时走 `text_chat_stream()` 原生分片输出，会自动停用 `send_pre_tool_progress` 过渡句先发，且已实时发出的中间分片无法事后做整段路径脱敏。 |
+| `provider_settings.streaming_response` | **推荐保持关闭（`false`）**。开启时走 `text_chat_stream()` 原生分片输出，会自动停用 `send_pre_tool_progress` 过渡句先发；当轮或所在暖会话涉及图片或附件时会自动切换为缓冲模式，在终态完成整段内部路径脱敏后再完整交付。 |
 | `content_safety.also_use_in_response` | 开启（`true`）时自动暂停提前推送过渡句，确保完整回复进入 AstrBot `ResultDecorateStage` 审核；仅开启输入关键词审核（`internal_keywords.enable`）不影响过渡句。 |
 | `platform_settings.reply_with_quote` | 过渡句先发时自动跟随宿主当前的引用回复开关（默认兜底 `false`）。 |
 | `provider_settings.image_compress_options.max_size` | AstrBot 4.30+ 默认按最长边 `1280` 预压缩图片；本插件会自动从宿主 `temp` 安全还原未压缩静态原图（保留动图 3×3 拼贴），无需强行调大宿主上限即可看清超长截图。 |
