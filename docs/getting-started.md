@@ -73,11 +73,11 @@ mklink /J "%USERPROFILE%\.astrbot\data\plugins\astrbot_plugin_agy_cli" "%CD%"
 
 ## 4. 可选插件设置建议
 
-进入 **「插件 → Antigravity CLI Provider → 配置」**，以下几项最常按需调整（全部 18 项详见 [配置参考](configuration.md)）：
+进入 **「插件 → Antigravity CLI Provider → 配置」**（WebUI 中按 7 个折叠分组组织，全部 42 项配置详见 [配置参考](configuration.md)），以下几项最常按需调整：
 
 - **`executable`**：默认 `"auto"`，自动探测 `PATH` 与 `%LOCALAPPDATA%\agy\bin\agy.exe`；若安装在非默认路径可填绝对路径。
 - **`workspace_dir`**：留空时默认使用 `<plugin_data_dir>/workspace` 作为隔离工作区。**切勿指向 AstrBot `data/` 或业务代码目录**（插件会校验工作区根目录仅允许 `.media_cache` 和 `.agents`，脏目录会拒绝启动）。
-- **`send_pre_tool_progress`**：默认开启（`true`）。**建议在 AstrBot 中保持关闭「流式输出（`streaming_response`）」使用本插件**：关闭流式输出后，既可享受模型调用工具前的即时过渡句引用回复，也能确保整段回复在发出前完成完整的本机缓存路径脱敏。
+- **`send_pre_tool_progress`**：默认开启（`true`）。**建议在 AstrBot 中保持关闭「流式输出（`streaming_response`）」使用本插件**：关闭流式输出可完整启用模型调用工具前的即时过渡句引用回复（涉及图片或附件的轮次即使开启流式也会自动缓冲并做整段路径脱敏后交付）。
 - **`enabled_mcp_servers`**：默认 `[]`（最小权限，禁用全部 MCP）。如需启用内置的 Google Lens 识图或 MemeWiki 热梗词典，请按 [MCP 扩展指南](../mcp_servers/README.md) 配置 `.agents/mcp_config.json` 后在此白名单中添加 `google_lens`、`memewiki`。
 
 ---
@@ -103,7 +103,7 @@ mklink /J "%USERPROFILE%\.astrbot\data\plugins\astrbot_plugin_agy_cli" "%CD%"
   - 插件已对自身启动的 `agy`、`taskkill` 统一附加 `CREATE_NO_WINDOW` + `SW_HIDE`，并建议在 `.agents/mcp_config.json` 中改用 `pythonw.exe` 运行本地 MCP，常规对话与 15 分钟内的连续冷启动不会弹出窗口。
   - 官方 `agy.exe` 内置了 15 分钟冷却周期的后台自动更新检查器（`auto_updater`）。当距上次检查超过 15 分钟后再次冷启动 `agy.exe`（例如 `/new` 开新会话、暖进程空闲回收后重建、或触发无状态图片转述）时，`agy.exe` 会脱离当前隐藏控制台拉起独立后台更新子进程，导致 Windows 下瞬间闪出一个命令行黑框并可能短暂抢占焦点。
   - 目前官方 `agy` CLI 未提供关闭该后台自动更新检查的命令行参数、`settings.json` 配置项或公开环境变量；适当调大插件配置中的 `idle_ttl_seconds` 可减少日常暖会话重建带来的冷启动频率。
-- **流式输出与缓存路径脱敏**：建议在 AstrBot 中关闭「流式输出（`streaming_response`）」，避免流式分片边界绕过完整路径脱敏，同时完整保留非流式模式下的工具前过渡句即时推送。
+- **流式输出与工具前过渡句**：建议在 AstrBot 中关闭「流式输出（`streaming_response`）」，以保留非流式模式下的工具前过渡句即时推送；若开启流式，涉及图片或附件的轮次仍会自动缓冲并在终态完成完整路径脱敏后交付。
 
 ---
 

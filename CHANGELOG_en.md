@@ -12,26 +12,36 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ## [Unreleased]
 
+### Roadmap
+- Optimize subprocess overhead for high-frequency stateless image captioning (`provider_ltm_settings.image_caption_provider_id`), such as per-model concurrency limits, optional lightweight stateless reuse, or small-sticker throttling.
+- Convert QQ forwarded animated GIFs into 3×3 keyframe montages or short MP4 clips for multi-frame comprehension.
+
+---
+
+## [1.2.0] - 2026-12-12
+
 ### Added
 
 - **Native Multimodal Attachment Reading (Video / Audio / File)**:
-  - **Seventh collapsible configuration group**: Added `multimodal_attachments` to `_conf_schema.json` with 10 controls (per-kind toggles, size caps, audio/video duration limits, a 30-extension default file allowlist, and `max_attachments_per_turn`), enabled by default with conservative caps; all attachment settings are excluded from `compute_config_sig()` so in-memory updates never invalidate warm processes.
+  - **Dedicated collapsible configuration group**: Added `multimodal_attachments` (7th group) to `_conf_schema.json` with 10 controls (per-kind toggles, size caps, audio/video duration limits, a 30-extension default file allowlist, and `max_attachments_per_turn`), enabled by default with conservative caps; all attachment settings are excluded from `compute_config_sig()` so in-memory updates never invalidate warm processes.
   - **Provenance-bound authorization & defense-in-depth validation**: Added `attachment_sources.py`, `attachments.py`, `attachment_notices.py`, and `attachment_history.py`. Only local `temp` files produced by actual current-turn message/quoted components or explicit `audio_urls` are authorized (plain text and RAG notices never grant file access). Enforces component-by-component symlink/junction and UNC guards, native container magic/text sampling, WAV container integrity validation independent of duration limits, and pure-Python container duration probing (with optional 5-second `ffprobe` fallback and lenient pass-through when duration is unknown).
   - **Disposable per-turn staging & live lease protection**: Valid attachments stream in 64 KiB chunks into `<session_media_dir>/turn_<token>/att_<n>_<digest><ext>`, inheriting per-session read permissions. Shielded cleanup awaits open handles and probe subprocess exits before deleting copies across success, error, timeout, retry, stream close, and repeated cancellation, while pool-level live directory leases protect active turn folders from concurrent image-cache pruning.
   - **Safe historical degradation & full host compatibility**: Historical replays and disabled/oversized/unsupported/uncached attachments strip host paths into clear placeholders without disturbing Fingerprint View warm hits. Includes a bounded in-memory message-observation index for exact boundary recovery across structured and collapsed histories, and supports AstrBot `4.24.0 – 4.30+` including direct `audio_urls`.
+- **Collapsible WebUI Configuration Groups & Legacy Auto-Migration**:
+  - Reorganized all plugin settings in `_conf_schema.json` into 7 collapsible object groups (`cli_runtime` expanded by default; 6 specialized groups collapsed by default) for cleaner WebUI navigation.
+  - Atomically migrates legacy flat on-disk config files during plugin load before `AstrBotConfig` prunes unknown top-level keys, while `PluginRuntimeConfig.from_mapping()` accepts both grouped and flat mappings transparently.
 
 ### Changed & Hardened
 
 - **Unified output delivery contract (streaming, mid-turn buffering, and terminal delivery)**: Unified `turn_stream.py` and `runner.py` delivery semantics whenever a turn or warm session touches images or attachments. When a stream emits opening text deltas and switches to buffering mid-turn (e.g., after a bridged tool returns an image), the terminal phase computes and emits the unsent sanitized catch-up `is_chunk=True` suffix before yielding the complete `is_chunk=False` response, ensuring AstrBot's `present_turn` delivers complete, zero-leak answers exactly once across all event orderings. Non-streaming post-progress chunks are joined before sanitization, and CLI failure replies are uniformly sanitized at provider delivery boundaries.
 - **Structured layered media path sanitizer (`agy_provider/media_sanitizer.py`)**: Extracted media path sanitization out of `protocol.py` into a dedicated 4-layer forward pipeline (valid JSON double-quoted string literal decode/sanitize/re-encode → Markdown link boundary protection/stripping → known `media_sessions` root matching → privacy-first unquoted bare-text fallback), covering image and `turn_*/att_*` paths, relative paths, and special directory characters under a clear structured-fidelity / unquoted-privacy precedence contract.
+- **MCP Bridge `4.29.4` compatibility & secret isolation**:
+  - Supported AstrBot `4.29.4` `_PermissionGuardedTool` without `resource_ref`, 2-argument `_check_tool_permission`, and `sp.global_get` group policy checks; redacted sender IDs from permission-denial messages returned to `agy`.
+  - Added `mcp_servers/native_stdio_launcher.py` so env-bearing local stdio MCP servers read their `env` secrets from the original config at launch rather than persisting secrets such as `SERPAPI_API_KEYS` into `workspace_bridges` snapshots, with automatic legacy snapshot retirement on startup.
 
 ### Verification
 
-- Offline automated suite: `900 passed` (`pytest`, excluding `live_agy`) + real AstrBot `4.30.3` host-compat suite: `41 passed` (`unittest`, including the attachment host matrix and real `present_turn` streaming delivery) + `ruff check` / `ruff format --check` / Python 3.12 `compileall` all green.
-
-### Roadmap
-- Optimize subprocess overhead for high-frequency stateless image captioning (`provider_ltm_settings.image_caption_provider_id`), such as per-model concurrency limits, optional lightweight stateless reuse, or small-sticker throttling.
-- Convert QQ forwarded animated GIFs into 3×3 keyframe montages or short MP4 clips for multi-frame comprehension.
+- Offline automated suite: `900 passed` (`pytest`, excluding `live_agy`) + real AstrBot `4.30.3` host-compat suite: `41 passed` (`unittest`, covering the attachment host matrix, grouped config migration, and real `present_turn` streaming delivery) + `ruff check` / `ruff format --check` / Python 3.12 `compileall` all green; end-to-end verified on live `agy 1.5.29` + AstrBot `4.30.3` + QQ group chat (video/text/audio native reading, consecutive warm hits, unsupported-file degradation, historical cold replay, and zero `turn_*` remnants).
 
 ---
 

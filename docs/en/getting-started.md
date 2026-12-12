@@ -73,11 +73,11 @@ To unmount, disable the plugin in AstrBot WebUI first, then use Command Prompt t
 
 ## 4. Recommended Optional Settings
 
-Open **Plugins → Antigravity CLI Provider → Configuration** (see [Configuration Reference](configuration.md) for all 18 options):
+Open **Plugins → Antigravity CLI Provider → Configuration** (organized into 7 collapsible groups in the WebUI; see [Configuration Reference](configuration.md) for all 42 options). The most commonly adjusted keys are:
 
 - **`executable`**: Defaults to `"auto"` (probes `PATH` and Windows `%LOCALAPPDATA%\agy\bin\agy.exe`); set an absolute path if installed elsewhere.
 - **`workspace_dir`**: Leave blank to use `<plugin_data_dir>/workspace`. **Never point this at AstrBot `data/` or a project directory** — startup refuses any workspace root containing entries other than `.media_cache` and `.agents`.
-- **`send_pre_tool_progress`**: Defaults to `true`. **Keeping AstrBot streaming (`streaming_response`) turned off is recommended**: non-streaming mode enables immediate pre-tool progress messages (with message quoting) and ensures complete outbound sanitization of internal cache paths before delivery.
+- **`send_pre_tool_progress`**: Defaults to `true`. **Keeping AstrBot streaming (`streaming_response`) turned off is recommended**: non-streaming mode enables immediate pre-tool progress messages with message quoting (turns involving images or attachments automatically buffer and deliver fully sanitized answers even when streaming is enabled).
 - **`enabled_mcp_servers`**: Defaults to `[]` (deny all MCP servers). To enable the bundled Google Lens or MemeWiki MCP servers, follow the [MCP Servers Guide](../../mcp_servers/README.md) to configure `.agents/mcp_config.json` and add `google_lens` / `memewiki` to this allowlist.
 
 ---
@@ -103,7 +103,7 @@ Open **Plugins → Antigravity CLI Provider → Configuration** (see [Configurat
   - The plugin already applies `CREATE_NO_WINDOW` and `SW_HIDE` to `agy` and `taskkill`, and recommends `pythonw.exe` in `.agents/mcp_config.json` for local MCP servers, so regular warm turns and cold starts within 15 minutes do not open console windows.
   - However, `agy.exe` includes a built-in background auto-updater (`auto_updater`) with a 15-minute cooldown. On the first cold start after ≥15 minutes (such as `/new`, warm-pool eviction, or stateless image captioning), `agy.exe` spawns a detached background update subprocess outside the hidden console, which briefly flashes a console window and may momentarily steal focus on Windows.
   - Official `agy` CLI currently exposes no documented CLI flag, `settings.json` option, or environment variable to disable this background check. Raising `idle_ttl_seconds` reduces how often warm sessions expire and cold-start.
-- **Streaming & internal path sanitization**: Keep AstrBot streaming (`streaming_response`) turned off so outbound replies undergo full-message path sanitization without chunk-boundary leaks and pre-tool progress messages remain active.
+- **Streaming & pre-tool progress**: Keep AstrBot streaming (`streaming_response`) turned off to retain immediate pre-tool progress messages; when streaming is enabled, turns involving images or attachments still buffer automatically and deliver complete sanitized replies.
 
 ---
 

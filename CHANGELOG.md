@@ -10,26 +10,36 @@
 
 ## [Unreleased]
 
-### 新增功能
-
-- **原生多模态附件读取（Video / Audio / File）**：
-  - **第 7 个折叠配置分组**：在 `_conf_schema.json` 新增默认折叠分组 `multimodal_attachments`（10 项开关、单文件大小上限、音视频时长上限、30 项默认文件扩展名白名单与单轮总数上限 `max_attachments_per_turn`），默认全开并配备保守限额；所有附件配置不计入 `compute_config_sig()`，运行期内存更新不使暖进程池失效。
-  - **来源绑定与纵深安全校验**：新增 `attachment_sources.py`、`attachments.py`、`attachment_notices.py` 与 `attachment_history.py`，仅接受当轮真实消息/引用组件转换的本地 `temp` 文件及显式 `audio_urls` 授权读取（正文与 RAG 通知绝不授权）；执行逐级软链/Junction 与 UNC 防护、原生格式魔数与文本采样校验、独立于时长开关的 WAV 容器完整性校验，以及纯 Python 容器头时长探测（可选 `ffprobe` 5 秒补充，未知时长宽松放行）。
-  - **单轮读完即删与并发租约保护**：合规附件按 64 KiB 分块流式复制至 `<session_media_dir>/turn_<token>/att_<n>_<digest><ext>`，复用每会话读取权限；覆盖成功、异常、超时、重试、流式关闭与重复取消全路径，在等待句柄与探测子进程退出后立即删除副本，并通过进程池级实时目录租约防止并发图片缓存清理误删活跃目录。
-  - **历史安全降级与全版本兼容**：历史轮次重放与关闭/超限/不支持/未缓存附件一律剥离宿主机路径并输出清晰中文占位，同时保持 Fingerprint View 零扰动不破坏暖会话命中；支持有界内存消息观察边界恢复（兼顾结构化与折叠历史），兼容 AstrBot `4.24.0 ~ 4.30+` 与直传 `audio_urls`。
-
-### 架构优化与加固
-
-- **统一输出交付契约（流式 / 缓冲切换 / 终态）**：统一 `turn_stream.py` 与 `runner.py` 在含图片或附件上下文下的缓冲与增量交付规则；对先输出普通流式增量、随后因轮中工具返回图片切入缓冲的会话，在终态全量脱敏后先补发未交付的已脱敏后缀增量再提交完整终态，确保 AstrBot 宿主展示层在所有事件顺序下均完整、零泄漏且正文恰好交付一次；非流式工具前进度后的残余文本拼接后整体脱敏，CLI 报错与失败回复在交付边界统一脱敏。
-- **结构化分层媒体路径脱敏（`agy_provider/media_sanitizer.py`）**：从 `protocol.py` 抽离独立脱敏模块，按「合法 JSON 双引号字符串字面量解码/脱敏/回写 → Markdown 链接边界保护与剥离 → 已知 `media_sessions` 根目录精确匹配 → 无引号自由文本隐私优先兜底」四层正向管线处理，完整覆盖图片与 `turn_*/att_*` 副本路径、相对路径及含特殊字符目录，并明确结构化外链保真与无引号裸文本隐私优先的裁决边界。
-
-### 验证
-
-- 离线自动化测试 `900 passed`（`pytest`，排除 `live_agy`）+ AstrBot `4.30.3` 真实宿主兼容测试 `41 passed`（`unittest`，覆盖附件宿主矩阵与真实 `present_turn` 流式交付）+ `ruff check` / `ruff format --check` / Python 3.12 `compileall` 全部通过。
-
 ### 后续规划（Roadmap）
 - 优化高频无状态图说（`provider_ltm_settings.image_caption_provider_id`）的子进程启动开销（如单模型并发上限覆盖、可选轻量无状态复用池或小表情包节流）。
 - 为 QQ 合并转发中的动图增加 3×3 关键帧拼贴或短 MP4 封装，改善多帧动态画面理解。
+
+---
+
+## [1.2.0] - 2026-12-12
+
+### 新增功能
+
+- **原生多模态附件读取（Video / Audio / File）**：
+  - **独立折叠配置分组**：在 `_conf_schema.json` 新增第 7 个默认折叠分组 `multimodal_attachments`（10 项开关、单文件大小上限、音视频时长上限、30 项默认文件扩展名白名单与单轮总数上限 `max_attachments_per_turn`），默认全开并配备保守限额；所有附件配置不计入 `compute_config_sig()`，运行期内存更新不使暖进程池失效。
+  - **来源绑定与纵深安全校验**：新增 `attachment_sources.py`、`attachments.py`、`attachment_notices.py` 与 `attachment_history.py`，仅接受当轮真实消息/引用组件转换的本地 `temp` 文件及显式 `audio_urls` 授权读取（正文与 RAG 通知绝不授权）；执行逐级软链/Junction 与 UNC 防护、原生格式魔数与文本采样校验、独立于时长开关的 WAV 容器完整性校验，以及纯 Python 容器头时长探测（可选 `ffprobe` 5 秒补充，未知时长宽松放行）。
+  - **单轮读完即删与并发租约保护**：合规附件按 64 KiB 分块流式复制至 `<session_media_dir>/turn_<token>/att_<n>_<digest><ext>`，复用每会话读取权限；覆盖成功、异常、超时、重试、流式关闭与重复取消全路径，在等待句柄与探测子进程退出后立即删除副本，并通过进程池级实时目录租约防止并发图片缓存清理误删活跃目录。
+  - **历史安全降级与全版本兼容**：历史轮次重放与关闭/超限/不支持/未缓存附件一律剥离宿主机路径并输出清晰中文占位，同时保持 Fingerprint View 零扰动不破坏暖会话命中；支持有界内存消息观察边界恢复（兼顾结构化与折叠历史），兼容 AstrBot `4.24.0 ~ 4.30+` 与直传 `audio_urls`。
+- **WebUI 折叠分组配置与旧配置自动迁移**：
+  - 将插件全部配置收拢为 7 个清晰的折叠对象分组（首个 `cli_runtime` 分组默认展开，其余 6 个专题分组按需展开），大幅改善 WebUI 配置体验。
+  - 在插件加载阶段自动原子迁移既有扁平配置文件（防止宿主裁剪未知顶层键），同时在 `PluginRuntimeConfig.from_mapping()` 中保持分组与旧扁平字典双向兼容。
+
+### 架构优化与安全加固
+
+- **统一输出交付契约（流式 / 缓冲切换 / 终态）**：统一 `turn_stream.py` 与 `runner.py` 在含图片或附件上下文下的缓冲与增量交付规则；对先输出普通流式增量、随后因轮中工具返回图片切入缓冲的会话，在终态全量脱敏后先补发未交付的已脱敏后缀增量再提交完整终态，确保 AstrBot 宿主展示层在所有事件顺序下均完整、零泄漏且正文恰好交付一次；非流式工具前进度后的残余文本拼接后整体脱敏，CLI 报错与失败回复在交付边界统一脱敏。
+- **结构化分层媒体路径脱敏（`agy_provider/media_sanitizer.py`）**：从 `protocol.py` 抽离独立脱敏模块，按「合法 JSON 双引号字符串字面量解码/脱敏/回写 → Markdown 链接边界保护与剥离 → 已知 `media_sessions` 根目录精确匹配 → 无引号自由文本隐私优先兜底」四层正向管线处理，完整覆盖图片与 `turn_*/att_*` 副本路径、相对路径及含特殊字符目录，并明确结构化外链保真与无引号裸文本隐私优先的裁决边界。
+- **MCP Bridge `4.29.4` 兼容与密钥隔离加固**：
+  - 适配 AstrBot `4.29.4` 无 `resource_ref` 的 `_PermissionGuardedTool`、两参数 `_check_tool_permission` 与 `sp.global_get` 群聊策略查询；权限拒绝时返回固定文案并隐藏平台发言人 ID。
+  - 新增 `mcp_servers/native_stdio_launcher.py`，对含非空 `env` 的本地 stdio MCP 在启动时动态回读原配置并注入环境变量，避免 `SERPAPI_API_KEYS` 等凭据被写入 `workspace_bridges` 快照；插件初始化时自动退休旧版含凭据快照。
+
+### 验证
+
+- 离线自动化测试 `900 passed`（`pytest`，排除 `live_agy`）+ AstrBot `4.30.3` 真实宿主兼容测试 `41 passed`（`unittest`，覆盖附件宿主矩阵、分组配置迁移与真实 `present_turn` 流式交付）+ `ruff check` / `ruff format --check` / Python 3.12 `compileall` 全部通过；已在真实 `agy 1.5.29` + AstrBot `4.30.3` + QQ 群完成视频/文档/语音原生读取、连续暖命中、降级与副本零残留端到端联调。
 
 ---
 
