@@ -342,13 +342,18 @@ async def test_image_result_is_ingested_under_the_bound_session(setup, tmp_path)
     assert image_file.as_posix() in response["content"][0]["text"]
     assert not old.exists()
     assert protected.is_dir()
-    from agy_provider.media import ImageBudget
+    from agy_provider.media import ImageBudget, ImageStats
 
-    binding.image_budget = ImageBudget(1)
+    stats = ImageStats()
+    binding.image_budget = ImageBudget(1, stats=stats)
     assert binding.image_budget.take("direct")
     response = await invoke(setup)
     assert binding.image_budget.notice in response["content"][0]["text"]
     assert binding.image_budget.permission_denied
+    assert stats.bridge == stats.blocked == 1
+    binding.image_budget = ImageBudget(None, stats=stats)
+    await invoke(setup)
+    assert stats.bridge == 2 and stats.allowed == 1 and stats.failed == 0
 
 
 @pytest.mark.parametrize(

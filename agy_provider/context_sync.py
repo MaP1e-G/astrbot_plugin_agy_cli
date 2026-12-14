@@ -783,6 +783,7 @@ async def _annotate_qq_forward_images(
     img_idx_box: list[int],
     forward_seen: dict[str, tuple[int, CachedMedia | None]],
     first_announced: set[str],
+    counted_rejections: set[str],
     max_forward_images: int,
     budget: ImageBudget,
 ) -> str:
@@ -836,6 +837,9 @@ async def _annotate_qq_forward_images(
     for match, url in matched_items:
         key = _qq_forward_image_dedup_key(url)
         if key in rejected or key not in forward_seen:
+            if budget.stats is not None and key not in counted_rejections:
+                budget.stats.observe("forward", allowed=False)
+                counted_rejections.add(key)
             out_parts.append(text[cursor : match.start(1)])
             out_parts.append(
                 budget.notice
@@ -850,6 +854,8 @@ async def _annotate_qq_forward_images(
         assigned_idx, cached = forward_seen[key]
         if key not in first_announced:
             first_announced.add(key)
+            if budget.stats is not None:
+                budget.stats.observe("forward", allowed=True, failed=cached is None)
             if cached is not None:
                 hint = format_media_prompt_hint(
                     assigned_idx,
@@ -1261,6 +1267,7 @@ async def _render_message_text(
     part_img_ord = 0
     forward_seen: dict[str, tuple[int, CachedMedia | None]] = {}
     first_announced: set[str] = set()
+    counted_rejections: set[str] = set()
     image_part_count = sum(1 for p in msg.parts if p.kind == "image")
     orig_paths_by_ord = (
         _extract_astrbot_original_image_paths(msg.parts)
@@ -1298,6 +1305,20 @@ async def _render_message_text(
                     ),
                 )
                 if budget.limit == 0 or (budget.limit is not None and not is_current_user_turn):
+                    if budget.stats is not None:
+                        for match in _QQ_FORWARD_IMAGE_ATTACH_RE.finditer(rendered_text):
+                            url = html.unescape(match.group(1)).strip()
+                            try:
+                                if not _is_allowed_qq_forward_image_url(url):
+                                    continue
+                                key = _qq_forward_image_dedup_key(url)
+                            except ValueError:
+                                continue
+                            if key not in counted_rejections:
+                                counted_rejections.add(key)
+                                budget.stats.observe(
+                                    "forward" if is_current_user_turn else "history", allowed=False
+                                )
                     rendered_text, skipped = _QQ_FORWARD_IMAGE_ATTACH_RE.subn(
                         budget.notice if is_current_user_turn else "[历史图片]", rendered_text
                     )
@@ -1311,6 +1332,7 @@ async def _render_message_text(
                         img_idx_box=img_idx_box,
                         forward_seen=forward_seen,
                         first_announced=first_announced,
+                        counted_rejections=counted_rejections,
                         max_forward_images=max_forward_images,
                         budget=budget,
                     )
@@ -1318,7 +1340,10 @@ async def _render_message_text(
         elif part.kind == "image":
             img_idx_box[0] += 1
             part_img_ord += 1
+            source = "current" if is_current_user_turn else "history"
             if not budget.take(f"image:{part_idx}"):
+                if budget.stats is not None:
+                    budget.stats.observe(source, allowed=False)
                 pieces.append(budget.notice if is_current_user_turn else "[历史图片]")
                 continue
             cached: CachedMedia | None = None
@@ -1337,6 +1362,8 @@ async def _render_message_text(
                         )
             if cached is None:
                 cached = await media_cache.ingest(part.image_url, proxy=proxy)
+            if budget.stats is not None:
+                budget.stats.observe(source, allowed=True, failed=cached is None)
             if cached is not None:
                 pieces.append(
                     format_media_prompt_hint(
@@ -1385,7 +1412,7 @@ async def render_prompt_for_agy(
             known_notices=known_notices,
             budget=image_budget
             if is_current_user_turn or image_budget is None
-            else ImageBudget(image_budget.limit),
+            else ImageBudget(image_budget.limit, stats=image_budget.stats),
             attachment_manager=attachment_manager,
             max_forward_images=max_forward_images,
             allowed_original_image_dir=(allowed_original_image_dir if msg.role == "user" else None),

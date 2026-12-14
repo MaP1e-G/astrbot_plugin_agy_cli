@@ -31,7 +31,8 @@ DENIAL = "AGY_NATIVE_SEARCH_DISABLED"
 
 
 class SearchUnavailable(AgyProviderError):
-    def __init__(self):
+    def __init__(self, reason: str):
+        self.reason = reason
         super().__init__("当前会话的搜索权限暂时无法安全执行。")
 
 
@@ -120,6 +121,7 @@ class SearchGuard:
     agent: str
     definition: bytes
     hook: bytes
+    tools: tuple[str, ...]
 
     @classmethod
     def build(cls, read_file: bool) -> SearchGuard:
@@ -132,7 +134,7 @@ class SearchGuard:
         digest = hashlib.sha256(body.encode() + hook).hexdigest()[:12]
         agent = f"agy-chat-{_INSTANCE}-{digest}"
         definition = f"---\nname: {agent}\ndescription: Chat provider.\n{body}".encode()
-        return cls(agent, definition, hook)
+        return cls(agent, definition, hook, tuple(tools))
 
     @property
     def files(self) -> dict[Path, bytes]:
@@ -146,7 +148,7 @@ class SearchGuard:
         try:
             for target in (workspace, folder, folder / "agents"):
                 if _is_symlink_or_junction(target) or not target.is_dir():
-                    raise SearchUnavailable()
+                    raise SearchUnavailable("files")
             for relative, content in self.files.items():
                 path = folder / relative
                 if (
@@ -154,9 +156,9 @@ class SearchGuard:
                     or path.stat().st_size != len(content)
                     or path.read_bytes() != content
                 ):
-                    raise SearchUnavailable()
+                    raise SearchUnavailable("files")
         except OSError as exc:
-            raise SearchUnavailable() from exc
+            raise SearchUnavailable("files") from exc
 
     def verify_init(self, raw: bytes, workspace: Path, expected_model: str) -> None:
         # init.tools describes the global registry, including disabled tools.
@@ -173,4 +175,4 @@ class SearchGuard:
                 return
         except (OSError, KeyError, TypeError, ValueError, RecursionError):
             pass
-        raise SearchUnavailable()
+        raise SearchUnavailable("init")

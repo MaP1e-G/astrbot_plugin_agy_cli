@@ -136,6 +136,10 @@ class PermissionRuntime:
     store: PermissionStore
     host: Any
 
+    @property
+    def blocked_reason(self) -> str:
+        return "policy_closed" if self.store.closed else "policy_damaged"
+
     def capture(self) -> tuple[PermissionSet, str | None, bool]:
         state = self.store.state
         if self.store.closed or state.status == "blocked":

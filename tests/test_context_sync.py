@@ -554,7 +554,14 @@ async def test_qq_forward_images_dedup_by_fileid_cap_8_host_allowlist_and_curren
         max_turns_per_session=20,
         warm_session=None,
     )
-    rendered = await render_prompt_for_agy(plan, media)
+    from agy_provider.media import ImageBudget, ImageStats
+
+    counts = ImageStats()
+    rendered = await render_prompt_for_agy(
+        plan, media, image_budget=ImageBudget(None, stats=counts)
+    )
+    assert counts.forward == counts.received == 10
+    assert counts.allowed == 8 and counts.blocked == 2 and counts.failed == 0
 
     # Exactly 8 unique current-turn QQ URLs fetched (OLD_FILE_ID, FID_1 dup, FID_9/10, evil ignored)
     assert len(fetched_urls) == 8

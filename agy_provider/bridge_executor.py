@@ -142,6 +142,8 @@ async def _consume(binding, raw, params, check_active):
                         elif isinstance(part, ImageContent):
                             budget = getattr(binding, "image_budget", None)
                             if budget and not budget.take():
+                                if budget.stats is not None:
+                                    budget.stats.observe("bridge", allowed=False)
                                 append(budget.notice)
                                 continue
                             cached = None
@@ -152,6 +154,8 @@ async def _consume(binding, raw, params, check_active):
                             ):
                                 mime = getattr(part, "mime_type", getattr(part, "mimeType", ""))
                                 cached = await cache.ingest(f"data:{mime};base64,{part.data}")
+                            if budget and budget.stats is not None:
+                                budget.stats.observe("bridge", allowed=True, failed=cached is None)
                             if cached:
                                 image_count += 1
                                 append(

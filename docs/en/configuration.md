@@ -16,7 +16,9 @@ Open **Extensions → AGY CLI** in the sidebar. The plugin gear opens global set
 >
 > Preview checks static settings only. Before sending chat content on a cold start, the plugin checks the internal agent, exact requested model and working directory reported by the CLI. It verifies the agent definition and hook file before each send. Failed checks block the turn. A future CLI might change tool filtering or hook behavior while keeping the same startup protocol. These checks may miss that change. Retest search denial in a test chat after upgrading.
 >
-> The internal agent allows only the required native reading tool, with an additional hook denying `search_web`. The CLI does not expose an independently verifiable effective tool list. A hook that crashes can allow search on its own. Choosing **Inherit** permits native search. Denying page access only limits direct URL reads. Neither setting controls network access by authorized third-party tools.
+> The plugin adds only the required native reading tool to the internal agent’s allowlist and uses a hook to deny `search_web`. The CLI does not expose an independently verifiable effective tool list. In tests with agy 1.5.30 and `gemini-4-hydrogen-high`, the model still listed `manage_task` with an empty allowlist. The plugin places no separate restriction on this tool. Its ability to execute tasks remains unverified.
+>
+> A hook that crashes can allow search on its own. Choosing **Inherit** permits native search. Denying page access only limits direct URL reads. Neither setting controls network access by authorized third-party tools.
 
 1. Map chats to base configurations in AstrBot. In **Extensions → AGY CLI**, create a policy. **Blank** inherits everything. **Text chat** disables web access, both tool lists and all media. **Image chat** additionally inherits image support. **Web Q&A** inherits page access and search only. Text and image templates trigger the search limitation above. Templates only initialize a draft.
 2. Open **Bindings**. Choose one policy per configuration and a fallback. Bindings use IDs. Copied or recreated configurations start unbound. Unbound, expired or unidentified calls use the fallback. Leave it empty to inherit model and plugin settings. A bound policy applies on its own. Copies start without bindings. Resolve every reference before deleting a policy.
@@ -99,6 +101,12 @@ Host tools with the `admin` policy are blocked for every group member. Administr
 
 ### Local Call Logs & Viewer (`call_log`)
 
+Open **Permissions & capabilities** in a new call's details to see its policy name, source, revision and media and web permissions. Search restrictions show startup verification or a warm process recheck. Native MCP servers, Bridge candidates and the Agent allowlist reflect plugin configuration. The CLI does not expose the final tool definitions. Check the tool events below for observed calls and results.
+
+- **Image counts** include direct and quoted images, history replayed in this request, deduplicated QQ forwards and images returned by Bridge tools. Received equals allowed plus blocked. Allowed counts include failed loads, which are also shown separately. These counts cannot confirm that the model read an image. Group captions and main replies are counted as separate requests.
+- **Local logs** retain the policy name. When `call_log_record_tools` is off or a request is blocked before input, the snapshot omits tool names. Each list stores up to 64 names of up to 128 characters each.
+- **Older records** retain their original count of image parts before rendering. The viewer never infers past decisions from the current policy.
+
 | Key | Type | Default | Valid Range / Fallback | Description |
 |---|---|---|---|---|
 | `call_log_enabled` | `bool` | `false` | boolean | **Master switch**: when enabled, asynchronously persists `agy` CLI call details to `<plugin_data_dir>/logs/call_logs.db` (SQLite WAL) and starts the local read-only Web viewer. When disabled, **no database file is created/written and no port is bound**, with zero hot-path overhead. |
@@ -110,6 +118,8 @@ Host tools with the `admin` policy are blocked for every group member. Administr
 | `call_log_record_raw_contexts` | `bool` | `false` | boolean | Sub-toggle (effective when `call_log_enabled=true`): additionally stores the normalized AstrBot `system_prompt` and full `messages` snapshot (images stored as metadata/truncated URL summaries without multi-MB base64 blobs). Disabled by default to save disk space. |
 | `call_log_max_records` | `int` | `2000` | `>= 50` (invalid falls back to `2000`) | Maximum number of call log records retained in SQLite; oldest records are pruned automatically once exceeded. |
 | `call_log_retention_days` | `int` | `14` | `>= 0` (invalid falls back to `14`; `0` disables age-based expiry) | Maximum retention age in days before old records are pruned automatically; `0` prunes strictly by `call_log_max_records`. |
+
+Select **Blocked** in the viewer to find requests stopped before sending and group captions skipped by policy. Search for `search_init` to find search guard startup failures or `revision=3` to find records mentioning that revision. Blocked entries retain diagnostic metadata such as model, provider, reason, policy revision and timing. They omit session identifiers, chat content and CLI output even when raw context logging is enabled. They count toward total requests and are excluded from success rates, warm/cold metrics and average latency. Requests sent to the model that receive a normal reply keep their usual logging behavior.
 
 > **Behavior, Privacy & Warm-Pool Notes**:
 > - **Master switch & sub-toggles**: When `call_log_enabled` is `false`, none of the sub-toggles collect or persist data. When `call_log_enabled` is `true`, each sub-toggle lets you selectively exclude sensitive or bulky payloads while keeping lightweight telemetry counters.

@@ -394,6 +394,8 @@ class AgyCliProvider(Provider):
         """Execute a non-streaming turn via AgyProcessPool."""
         del func_tool, tool_calls_result, tool_choice
         conversation_id, abort_signal, persist = self._extract_turn_kwargs(kwargs)
+        provider_id = str(self.provider_config.get("id") or "agy_cli")
+        effective_model = (model or "").strip() or self.get_model()
         # AstrBot 4.30 passes an unrelated UUID and no task tag to passive captions.
         # Only use caller identity to suppress work; it can never grant permission.
         runtime = self._config_store.permissions
@@ -403,10 +405,17 @@ class AgyCliProvider(Provider):
                 policies, cid, blocked = runtime.capture()
                 profile = policies.select(cid)
                 if blocked or (profile and "enable_image_read" in dict(profile.rules)):
+                    self._pool.record_skipped_caption(
+                        provider_id,
+                        effective_model,
+                        runtime.blocked_reason if blocked else "caption_disabled",
+                        policies.revision,
+                        profile=profile,
+                        bound=any(key == cid for key, _ in policies.bindings),
+                        count=len(image_urls),
+                    )
                     return LLMResponse(role="assistant", completion_text="")
         effective_session_id = self._canonicalize_session_id(session_id, persist)
-        provider_id = str(self.provider_config.get("id") or "agy_cli")
-        effective_model = (model or "").strip() or self.get_model()
 
         source_binding = acquire_attachment_sources(
             effective_session_id,

@@ -76,7 +76,7 @@ class TestHostPermissionSource(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await service.serialize_plugin_pages(plugin), [])
 
     async def test_real_caption_provider_suppresses_disabled_image(self):
-        from agy_provider.config import RuntimeConfigStore
+        from agy_provider.config import PluginRuntimeConfig, RuntimeConfigStore
         from agy_provider.permission_source import PermissionRuntime
         from agy_provider.permission_store import PermissionStore
         from agy_provider.permissions import PermissionSet, Profile
@@ -90,22 +90,30 @@ class TestHostPermissionSource(unittest.IsolatedAsyncioTestCase):
                     fallback_id="chat",
                 )
             )
-            runtime = RuntimeConfigStore()
+            runtime = RuntimeConfigStore(PluginRuntimeConfig(call_log_enabled=True))
             runtime.permissions = PermissionRuntime(store, SimpleNamespace())
-            pool = Mock()
+            records = []
             provider = AgyCliProvider(
                 {"id": "agy", "model": "mock"},
                 {},
                 config_store=runtime,
                 data_dir=Path(temp),
-                pool=pool,
+                call_log_recorder=records.append,
+                process_factory=Mock(side_effect=AssertionError("unexpected CLI launch")),
             )
             host = SimpleNamespace(get_provider_by_id=lambda _: provider)
             caption = await GroupChatContext(Mock(), host).get_image_caption(
                 "synthetic", "agy", "caption"
             )
             self.assertEqual(caption, "")
-            pool.run_turn.assert_not_called()
+            self.assertEqual(len(records), 1)
+            self.assertEqual(records[0]["status"], "blocked")
+            self.assertEqual(records[0]["error_kind"], "caption_disabled")
+            self.assertEqual(records[0]["capabilities"]["profile"], "Chat")
+            self.assertEqual(records[0]["capabilities"]["images"]["blocked"], 1)
+            self.assertTrue(records[0]["is_stateless"])
+            self.assertNotIn("synthetic", json.dumps(records))
+            await provider.terminate()
 
     async def test_plugin_dashboard_dispatch_and_unload(self):
         from astrbot.core.star.context import Context

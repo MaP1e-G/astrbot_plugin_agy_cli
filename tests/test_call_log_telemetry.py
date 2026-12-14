@@ -73,6 +73,7 @@ EXPECTED_CALL_LOG_KEYS: frozenset[str] = frozenset(
         "stderr_lines",
         "raw_contexts",
         "recorded_flags",
+        "capabilities",
     }
 )
 

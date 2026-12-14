@@ -121,7 +121,7 @@ class CallLogRecord:
     warm_hit: bool = False
     cold_reason: str = ""
     num_turns: int = 0
-    status: str = "success"  # "success" | "error" | "timeout" | "aborted"
+    status: str = "success"  # "success" | "error" | "timeout" | "aborted" | "blocked"
     error_kind: str = ""
     error_message: str = ""
     latency_ms: int = 0
@@ -214,10 +214,14 @@ class CallLogRecord:
   - `THINKING` 事件仅当 `capture_thinking=True` 且 `ev.thinking_text` 非空时追加到 `state.thinking_chunks`（对非 delta 重复全量文本做前缀去重）。
 
 ### 4.4 `agy_provider/runner.py` & `agy_provider/provider.py`
+
+调用详情的 `capabilities` 固定为请求当时的快照。内部存入 `recorded_flags_json` 的保留键 `_capabilities`，读取时分离。列表省略快照，对外 `recorded_flags` 保持布尔值，旧详情的 `capabilities` 为 null。原 `image_count` 仍指渲染前的图片项。新详情展示 `capabilities.images` 中的 received、allowed、blocked、failed，满足 received = allowed + blocked，failed 是 allowed 的子集。按重放历史、本轮图片、去重转发、Bridge 回图分组，重试时重新渲染同一输入不叠加。白名单及校验状态表示插件设置和可观测的检查，不能据此推导模型端工具定义。
+
 - 定义轻量 `CallLogRecorder` 协议（`Callable[[CallLogRecord], None]` 或对象具备 `record_call(record: CallLogRecord) -> None`），`AgyProcessPool.__init__` 与 `AgyCliProvider.__init__` 接受可选参数 `call_log_recorder: Callable[[CallLogRecord], None] | None = None`；未显式传入时，自动读取模块级注册的共享 recorder（由 `main.py` 随总开关动态绑定/解绑）。
 - `stream_turn()` 与 `run_turn()` 新增可选参数 `is_stream: bool = False`（`AgyCliProvider.text_chat_stream` 传 `is_stream=True`，`text_chat` 经 `run_turn` 传 `is_stream=False`）。
 - 仅当 `runtime_cfg.call_log_enabled` 为 `True` 且存在有效 recorder 时构造并提交 `CallLogRecord`；总开关为 `False` 时跳过所有大文本收集和序列化，**热路径零额外分配**。
 - 覆盖全部终态路径（均只记录 1 条完整记录，不重复记录）：
+  - 原生禁搜校验失败且本轮尚未写入 stdin、权限存储不可用、被策略跳过的被动图说使用 `status="blocked"`。在返回、抛出异常或交出最后一个流式结果前提交一次。仅保存基础诊断信息，`error_kind` 为固定原因码，`error_message` 含原因码和策略修订号。始终省略会话标识、消息、工具明细、stderr 和原始上下文。模型已接收本轮内容的请求仍按实际终态记录。
   - `status="success"`：正常返回终态 `LLMResponse`（含 `usage`、`final_text`、`progress_segments`、`num_turns`）。
   - `status="timeout"`：捕获 `TimeoutError`。
   - `status="aborted"`：捕获 `RequestAbortedError` 或 `asyncio.CancelledError` / `GeneratorExit`。
@@ -248,6 +252,7 @@ class CallLogRecord:
    - 返回 `200 OK` JSON：`{"ok": true, "host": "127.0.0.1", "port": <actual_port>, "started_at": <iso_str>}`。
 3. **`GET /api/status?window=24h`**
    - `window` 可选 `24h`（默认）、`7d`、`all`。
+   - `summary.blocked_count` 为窗口内的拦截数，计入 `total_calls`。成功率和暖命中率的分母为 `total_calls - blocked_count`，分母为零时前端显示破折号。冷暖筛选、冷暖计数、平均耗时和 TTFT 均排除拦截记录。通过 `GET /api/calls?status=blocked` 单独检索拦截记录。
    - 返回 `200 OK` JSON：
      ```json
      {

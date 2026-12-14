@@ -91,6 +91,7 @@ async def test_private_turn_http_execution_and_port_release(
     import asyncio
     import json
     from contextvars import ContextVar
+    from dataclasses import replace
     from pathlib import Path
 
     from aiohttp import ClientSession
@@ -158,6 +159,9 @@ async def test_private_turn_http_execution_and_port_release(
         runtime_overrides=cfg,
         process_factory=factory(build),
     )
+    logs = []
+    runtime.update(replace(runtime.get(), call_log_enabled=True))
+    provider.pool._call_log_recorder = logs.append
     event = SimpleNamespace(
         unified_msg_origin="private-session",
         is_private_chat=lambda: True,
@@ -213,6 +217,7 @@ async def test_private_turn_http_execution_and_port_release(
                 {"event": "result", "result": {"status": "SUCCESS", "response": "ok"}}
             )
             assert (await asyncio.wait_for(task, 4)).completion_text == "ok"
+            assert logs[-1]["capabilities"]["bridge_tools"] == []
             manager._check_tool_permission.assert_not_awaited()
             return
         url = env["AGY_BRIDGE_URL"]
@@ -269,6 +274,9 @@ async def test_private_turn_http_execution_and_port_release(
                 {"event": "result", "result": {"status": "SUCCESS", "response": "ok"}}
             )
             assert (await asyncio.wait_for(task, 4)).completion_text == "ok"
+            assert logs[-1]["capabilities"]["bridge_tools"] == ["lookup"]
+            assert logs[-1]["capabilities"]["source"] == ("binding" if policy else "inherit")
+            assert token not in json.dumps(logs[-1]["capabilities"])
             async with client.post(url + "/bridge/mcp", json=rpc, headers=headers) as response:
                 assert (await response.json())["result"]["isError"]
     finally:

@@ -19,7 +19,7 @@ import weakref
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import unquote, urljoin, urlparse
 from urllib.request import url2pathname
 
@@ -645,10 +645,38 @@ def get_shared_attachment_leases(root: Path) -> ActiveAttachmentLeases:
         return leases
 
 
+@dataclass(slots=True)
+class ImageStats:
+    """Outcomes for image candidates in one rendered turn. No URLs or cache paths."""
+
+    received: int = 0
+    allowed: int = 0
+    blocked: int = 0
+    failed: int = 0
+    current: int = 0
+    history: int = 0
+    forward: int = 0
+    bridge: int = 0
+
+    def observe(
+        self,
+        source: Literal["current", "history", "forward", "bridge"],
+        *,
+        allowed: bool,
+        failed: bool = False,
+    ) -> None:
+        self.received += 1
+        self.allowed += int(allowed)
+        self.blocked += int(not allowed)
+        self.failed += int(failed)
+        setattr(self, source, getattr(self, source) + 1)
+
+
 class ImageBudget:
     """Admission before download, shared by the input and tool results of one turn."""
 
-    def __init__(self, limit: int | None):
+    def __init__(self, limit: int | None, *, stats: ImageStats | None = None):
+        self.stats = stats
         self.limit = limit
         self.used = 0
         self.permission_denied = False

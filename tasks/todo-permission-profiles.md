@@ -243,6 +243,54 @@ Windows，Python 3.14.2。按规格 §9 跑完整离线套件，977 passed，18 
 - 按规格 §9 运行离线测试，1041 项通过，30 项 live_agy 未运行。AstrBot 4.30.3 宿主 48 项通过，包括模拟直发后的真实 runner 回退测试。Chrome 页面四档宽度、Ruff、Node 语法、Git 差异检查通过。Windows 本机 agy 以 `gemini-4-hydrogen-high` 覆盖 `effort=low`，实际启动校验通过，未写入聊天内容。未在真实群聊中制造异常。
 - 联调包 `astrbot_plugin_agy_cli-permission-preview-20261213-r5.zip` 沿用 1.2.0 元数据，57 个文件经 CRC、源码比对、Python 编译与 JSON 解析检查。SHA-256 为 `35cc4236f271c1f144692cf8f2e305e6b5c1258f5016ac3c7dc79c78f20ad967`。未安装、未发布。
 
+## 2026-12-14 · R6 权限拦截调用日志
+
+排查时需要回答三个问题。哪一轮在发送前被拦截，原因和策略修订号是什么？自动图说是否在调用 CLI 前被跳过？拦截有没有影响成功率、暖命中率和耗时统计？沿用本机只读观测页和现有 SQLite 表。验证日志关闭、记录器故障、内容脱敏、重复提交与历史兼容。
+
+- 已将 R5 单独提交为 `0416b14`。在此基础上新增 `blocked` 状态，支持按原因码、策略修订号搜索。发送前拦截只记录诊断元数据。总请求数包含拦截，成功率、冷暖统计与平均耗时排除拦截。
+- 离线 1056 项通过，30 项真实 CLI 测试未运行。AstrBot 4.30.3 宿主 48 项通过。使用临时目录实测 SQLite 与本机 HTTP 接口，Chrome 无头浏览器确认只有拦截时的列表和汇总显示，Node 验证中英文列表及详情切换。Ruff 和 Git 差异检查通过。
+- 联调包 `astrbot_plugin_agy_cli-permission-preview-20261214-r6.zip` 沿用 1.2.0 元数据，57 个文件通过 CRC、源码比对、Python 编译和 JSON 解析。SHA-256 为 `6617c8297b39799e244da17bedba09f2f0776f4be31740719cb9e96faf3d2408`。未安装到在线实例。
+
+- 2026-12-14 用户实机反馈确认群聊图说拦截日志通过。截图中图说请求显示 `caption_disabled · revision=6`，Token 和工具次数均为 0。主对话正常返回文字，工具次数为 0，回复提及图片占位提示。后者与图片过滤逻辑一致，截图无法独立验证 CLI 可用工具列表或实际收到的完整输入。
+- 同日只读核对两条调用详情。图说请求的发送消息数为 0。主对话的 `stdin_prompt` 长度与记录的字符数一致，历史图片和本轮图片均渲染为文字占位，工具事件为空。`image_count` 统计渲染前的图片项。系统提示词含工具使用建议，不能据此判断 CLI 最终授权。
+
+## 2026-12-14 · R7 调用详情中的权限与能力
+
+- 新调用记录请求当时的策略名称、来源、修订号和媒体开关，区分禁搜启动校验与暖进程复核。原生 MCP、Bridge 候选、Agent 白名单按实际插件配置分别展示，工具事件继续在原有轨迹区查看。旧记录不回填。两轮模型自述及 Prompt 内容差异无法独立验证内部工具定义。
+- 图片计数区分收到、放行、拦截、放行后失败。分别验证历史与当前图片占位、转发去重和上限、Bridge 回图、自动图说及重试。保留原始 `image_count` 字段用于旧版兼容。详情新增 `capabilities`，不变更表结构。
+- 离线 1060 项、AstrBot 4.30.3 宿主 48 项通过，30 项真实 CLI 测试未运行。Chrome 使用临时日志库及合成数据验证中英文详情和 365 像素窄栏，Node 验证语言切换及旧记录。Ruff、Git 差异检查通过。
+- `astrbot_plugin_agy_cli-permission-preview-20261214-r7.zip` 的 57 个文件经 CRC、源码比对、Python 编译及 JSON 解析。SHA-256 为 `4e3a2e2bfec7c7ec3fc65f0c2cdf2c5aeee8365bb1beede54b5406734cce1210`。联调包仍沿用 1.2.0 元数据，未安装到在线实例。
+
+## 2026-12-14 · R8 图片统计与 Agent 工具对照
+
+- 调用详情增加「图片处理统计」标题和「张」单位。收到包含本轮直传与引用、历史、转发和 Bridge 回图。加载失败计入放行。修订 9 的抽样主请求收到 4 张（本轮 1、历史 3），放行 4 张，工具轨迹另有 2 次调用（`read_file`、`search_web`）。
+- 在本机 AstrBot 4.30.3 用模拟群消息和替身 Provider 验证群聊上下文图说。开启群聊上下文感知、自动理解图片并指定图说模型后，未唤醒的直发图触发 1 次，唤醒时直发两图触发 2 次，仅引用旧图（含加文字唤醒）触发 0 次，引用加新图触发 1 次。已解析的指令、关闭图说、缺少图说模型或关闭上下文感知均为 0 次。主请求可另行提取引用图或使用先前群聊图说。
+- Windows、agy 1.5.30、`gemini-4-hydrogen-high`。各组独立进程、新工作区、新会话，同一条不含工具名的合成提示词，仅要求列名，关闭网页读取，无 Bridge 或外部 MCP。校验 init 的模型与 Agent，前六组各跑两遍，最后两组使用插件实际生成的禁搜 Agent 和 Hook 各跑一遍。
+
+| Agent 工具白名单 | 模型报告的工具（同组两次结果一致） |
+| --- | --- |
+| 空列表 | `manage_task` |
+| 仅 `manage_task` | `manage_task` |
+| 仅 `read_file` | `manage_task`、`read_file` |
+| 仅 `search_web` | `manage_task`、`search_web` |
+| `read_file`、`search_web` | `manage_task`、`read_file`、`search_web` |
+| CLI 默认（未指定 Agent） | 15 项，见下文 |
+| 插件禁搜 · 纯文字 | `manage_task` |
+| 插件禁搜 · 图文 | `manage_task`、`read_file` |
+
+默认组报告 `ask_question`、`define_subagent`、`edit_file`、`invoke_subagent`、`manage_subagents`、`manage_task`、`read_file`、`run_command`、`run_workflow`、`schedule`、`search_web`、`send_message`、`swarm`、`update_steps`、`write_file`。
+
+14 次 `init.tools` 均为 60 项且含 `manage_task`，排序后 JSON 的 SHA-256 前缀均为 `a498cd2f151a`。模型报告随白名单变化，14 次均列出 `manage_task`，工具事件为 0。不能据此还原模型收到的完整工具定义、认定任务可执行或外推到所有版本和模型。
+
+复现会消耗真实模型额度。以下两条命令依次执行 8 组并复测前 6 组，可用 `AGY_TEST_MODEL` 指定模型。
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q -s -m live_agy tests/agy_tool_inventory_probe.py
+.\.venv\Scripts\python.exe -m pytest -q -s -m live_agy tests/agy_tool_inventory_probe.py -k "not production"
+```
+
+离线回归 1060 项通过、30 项未选中。Chrome 已验证宽屏与窄屏布局。R8 联调包相对 R7 仅更新 `agy_provider/call_log_ui.html`。用户重新安装后确认日志界面调整生效。`manage_task` 的实测边界已写入中英文配置说明，暂不调整执行逻辑。
+
 ## 实机联调清单
 
 **2026-12-13 用户实机验收通过（4/4）**　页面与保存、群聊与私聊、搜索与热切换、兜底与重载均由用户确认通过。下列步骤保留供回归使用。普通重载与正在生成回复时重载是两个场景，后者仍列入发布前复核。
