@@ -21,9 +21,6 @@ build/
 
 # Internal development notes & drafts
 SPEC.md
+/SPEC-*.md
 docs/intent/
 tasks/
-!/tasks/
-/tasks/*
-!/tasks/plan-permission-profiles.md
-!/tasks/todo-permission-profiles.md
