@@ -550,8 +550,8 @@ class TestHostCompatCompressorAndFallback(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res3[-1].completion_text, "fallback success")
             await p3.terminate()
 
-        # 4. A Bridge reply already reached the user. A later CLI failure must not
-        # hand the very same turn to a fallback provider.
+        # 4. Once Bridge has replied, neither a late failure nor an empty success
+        # should trigger another attempt or hand the turn to a fallback provider.
         from dataclasses import replace
         from types import SimpleNamespace
         from unittest.mock import AsyncMock
@@ -566,30 +566,31 @@ class TestHostCompatCompressorAndFallback(unittest.IsolatedAsyncioTestCase):
             get_sender_id=lambda: "7",
         )
         req = SimpleNamespace(session_id="runner-s1", func_tool=ToolSet())
-        with tempfile.TemporaryDirectory() as td4:
+        for result in ({"status": "ERROR", "error": "late"}, {"status": "SUCCESS", "response": ""}):
+            with self.subTest(status=result["status"]), tempfile.TemporaryDirectory() as td4:
 
-            def direct_fail(proc, _line):
-                (slot,) = service._slots.values()
-                slot.active_turn.delivered = True
-                proc.stdout.feed_json(
-                    {"event": "result", "result": {"status": "ERROR", "error": "late"}}
+                def after_delivery(proc, _line, terminal=result):
+                    (slot,) = service._slots.values()
+                    slot.active_turn.delivered = True
+                    proc.stdout.feed_json({"event": "result", "result": terminal})
+
+                p4, procs4, _ = _build_host_provider(
+                    Path(td4), lambda idx: _HostFakeProc(7300 + idx, after_delivery)
                 )
-
-            p4, procs4, _ = _build_host_provider(
-                Path(td4), lambda idx: _HostFakeProc(7300 + idx, direct_fail)
-            )
-            self.addAsyncCleanup(p4.terminate)
-            store = p4._config_store
-            store.update(
-                replace(store.get(), bridge_enabled=True, enabled_bridge_tools=("lookup",))
-            )
-            capture_request(event, req, None, False, service)
-            capture_run(event, ContextWrapper(context=SimpleNamespace(event=event)))
-            fb4 = _RecordingFallbackProvider()
-            res4 = await _collect_runner(p4, fb4)
-            self.assertEqual(fb4.call_count, 0)
-            self.assertEqual(len(procs4), 1)
-            self.assertEqual(len(res4), 1)
-            self.assertEqual(res4[0].role, "assistant")
-            self.assertFalse(res4[0].completion_text)
-            await p4.terminate()
+                try:
+                    store = p4._config_store
+                    store.update(
+                        replace(store.get(), bridge_enabled=True, enabled_bridge_tools=("lookup",))
+                    )
+                    capture_request(event, req, None, False, service)
+                    capture_run(event, ContextWrapper(context=SimpleNamespace(event=event)))
+                    fb4 = _RecordingFallbackProvider()
+                    res4 = await _collect_runner(p4, fb4)
+                    self.assertEqual(fb4.call_count, 0)
+                    self.assertEqual(len(procs4), 1)
+                    self.assertEqual(len(procs4[0].stdin_lines), 1)
+                    self.assertEqual(len(res4), 1)
+                    self.assertEqual(res4[0].role, "assistant")
+                    self.assertFalse(res4[0].completion_text)
+                finally:
+                    await p4.terminate()
