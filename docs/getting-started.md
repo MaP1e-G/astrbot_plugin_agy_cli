@@ -41,7 +41,9 @@ agy models
 
 - **AstrBot Desktop (Windows)** 默认数据目录通常为 `%USERPROFILE%\.astrbot\data\plugins\astrbot_plugin_agy_cli`。
 
-### 方式 B：Windows 本地开发热挂载（推荐开发/自托管用户）
+### 方式 B　Windows 本地开发目录联接
+
+> AstrBot 4.30.3 会忽略实际路径位于插件目录外的管理页面。需要使用「扩展功能 → AGY CLI」时，请使用方式 A 或安装 ZIP 包。已有目录联接时，请先禁用插件并移除联接，再安装 ZIP 包。
 
 在本仓库根目录打开命令提示符（cmd.exe），运行以下命令创建目录联接。插件目录下的同名路径必须尚未存在。
 

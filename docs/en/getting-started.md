@@ -41,7 +41,9 @@ Place this repository under AstrBot's plugin directory:
 
 - On **AstrBot Desktop (Windows)**, the default path is `%USERPROFILE%\.astrbot\data\plugins\astrbot_plugin_agy_cli`.
 
-### Option B: Windows Directory Junction (Recommended for Local Dev / Self-Hosting)
+### Option B — Windows directory junction for local development
+
+> AstrBot 4.30.3 skips dashboard pages that resolve outside the plugins directory. For **Extensions → AGY CLI**, use Option A or install the ZIP archive. If you already use a junction, disable the plugin and remove the junction before installing the ZIP.
 
 Open Command Prompt (cmd.exe) in the root of your checkout and run the following command. The junction path in the plugins directory must not already exist.
 

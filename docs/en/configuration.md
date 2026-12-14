@@ -8,7 +8,7 @@ Plugin settings and per-model overrides define the available capabilities. Editi
 
 <a id="session-permissions"></a>
 
-## Session permissions (in development)
+## Session permissions
 
 Open **Extensions → AGY CLI** in the sidebar. The plugin gear opens global settings. If the plugin is enabled but the entry is missing, check its installation path. AstrBot 4.30.3 ignores pages resolving outside the plugins directory, including Windows junctions pointing to external checkouts. For local testing, move the junction outside the plugins directory for safekeeping, copy the runtime files into a regular `data/plugins/astrbot_plugin_agy_cli/` directory, reload the plugin and refresh the dashboard. Avoid installing a ZIP over a junction.
 
@@ -27,14 +27,16 @@ Open **Extensions → AGY CLI** in the sidebar. The plugin gear opens global set
 | Controls | Behavior |
 | --- | --- |
 | Page access and web search | Inherit or deny independently, subject to the search limitation above |
-| Native MCP servers and AstrBot Bridge tools | Each list intersects with model permissions. Empty lists deny all. Group and private chats share the policy list but keep separate model and host checks. Preview shows candidates only. Remove and save a changed origin before selecting it again |
+| Native MCP servers and AstrBot Bridge tools | Each list intersects with model permissions. Empty lists deny all. Group and private chats share the policy list but keep separate model and host checks. Native MCP requires a single discovered origin even when inherited. A changed origin leaves the saved entry inactive. Remove the entry and select the new origin in the same draft, then save once. The copy dialog reports any unavailable entries it skips |
 | Images and images per turn | Current input and Bridge images share a budget. Forwarded images also have a separate cap. History is counted per original turn. Independent caption calls have separate budgets. Existing descriptions remain available |
 | Video and audio, individual sizes and durations | Separate switches. Blank inherits. Sizes use MiB. Zero adds no duration limit. An explicit finite duration skips media of unknown length |
 | Files, file size, extensions and non-image attachment count | Extensions are intersected. An empty set blocks files. Smaller size, count and nonzero duration limits win |
 
 **Scope and recovery**. Host dispatch and caption tests used AstrBot 4.30.3. 4.29.4 was tested for plugin loading and page SDK interactions. 4.24.0 lacks the required dashboard authentication API. It loads the provider and applies saved policies, with an upgrade notice in the dashboard. Requests without reliable session evidence use the fallback. Stateless calls cannot use Bridge. Connectivity checks skip session bindings but still stop on unrecoverable policy data. Other providers, host fallback and actions inside external tools are outside this provider's control.
 
-Back up `permissions/` and `permissions.commit` together in the plugin data directory. At startup the provider tries `permissions/profiles.json`, then a backup matching the committed revision and digest. Review and save a recovered backup to repair the main file. On unrecoverable damage, requests stop. Preserve the damaged records, restore a consistent backup and reload, or explicitly rebuild policies in the editor. Removing every record looks like a fresh installation. Downgrading to a release without policies removes these restrictions.
+Back up `permissions/` and `permissions.commit` together in the plugin data directory. The plugin checks disk records at startup, when loading editor state and when saving. Chat requests use the in-memory snapshot. If the main file is damaged, only a backup matching the committed revision and digest is accepted. Review and save a recovered backup to repair the main file. If saving returns a conflict, review the draft before reloading.
+
+When recovery fails, the plugin stops sending new requests to AGY CLI. Preserve the damaged records, restore a consistent backup and reload, or explicitly rebuild policies in the editor. Restarting after removing every record looks like a fresh installation. Downgrading to a release without policies removes these restrictions.
 
 ---
 

@@ -29,8 +29,9 @@
 
 `astrbot_plugin_agy_cli` bridges the official Antigravity CLI (`agy`) headless `stream-json` protocol into a native AstrBot Chat Provider (`agy_cli_chat_completion`). It reuses your locally authenticated `agy` session directly with zero reverse proxies and zero extra third-party runtime dependencies, supporting AstrBot `4.24.0` through `4.30+` (verified on AstrBot `4.30.3`).
 
-> **Current release: v1.2.0**<br>
-> Ships with warm-process incremental turns, per-session media isolation, QQ forwarded-image & lossless long-image restoration, native disposable reading for direct/quoted video, audio, and PDF/text attachments, collapsible WebUI settings with automatic legacy migration, pre-tool progress push, a local bilingual Call Logs Viewer, opt-in private & group MCP Bridge for AstrBot host tools, defense-in-depth sandboxing, and hot-attachable local `stdio` MCP servers.<br>
+> **Current release v1.3.0**<br>
+> Open **Extensions → AGY CLI** to bind [permission policies](docs/en/configuration.md#session-permissions) to group and private chats. Call logs show the active policy, reasons for blocked requests and image counts.<br>
+> **Upgrade note** — Custom agy Agent selection has been removed. If you relied on an Agent to restrict tools, review model and AstrBot tool permissions before upgrading.<br>
 > **Support scope**: Currently **QQBot-only** (official QQ Bot adapter) and **Windows-only** (not tested on Linux).<br>
 > [Quick Start](docs/en/getting-started.md) · [Changelog](CHANGELOG_en.md) · [MCP Servers Guide](mcp_servers/README.md)
 
@@ -47,14 +48,14 @@
 
 With `bridge_enabled` on, stateful private chats use `enabled_bridge_tools`. For group chats, also enable `bridge_allow_group_chat` and set `enabled_group_bridge_tools`. Both lists default to empty. Members of a group reuse one warm process. The bridge checks each call with the active speaker’s permissions and blocks host `admin` tools for everyone in the group. Before adding a tool, confirm it reads only information shared by that group. Administrators can inspect both lists and blocked reasons with `/agy tools`. [Configuration](docs/en/configuration.md) · [Permissions and trust](docs/en/architecture.md)
 
-## Session permissions (in development)
+## Session permissions
 
 Open **Extensions → AGY CLI** to bind a policy to an AstrBot configuration and preview group and private chats. Unbound configurations and unidentified calls use the fallback. Text and image templates deny native search. Search denial currently supports Windows and accepts new models. **CLI version changes only trigger a warning. Failed runtime checks still pause chat.** See [configuration and recovery](docs/en/configuration.md#session-permissions).
 
 ## Quick start
 
 1. **Prepare `agy` CLI**: Ensure the official `agy` CLI is installed and signed in on the host (`agy --version` and `agy models` succeed in your terminal).
-2. **Install the plugin**: Place this repository under AstrBot's `data/plugins/astrbot_plugin_agy_cli` (or mount it via `mklink /J` on Windows), then restart or reload plugins in AstrBot WebUI.
+2. **Install the plugin** through AstrBot using the ZIP archive or copy the files into a regular `data/plugins/astrbot_plugin_agy_cli` directory. Reload the plugin and refresh the dashboard.
 3. **Add the Chat Provider**: In AstrBot WebUI go to **Model Providers → Chat Completion → Add Provider**, select **`agy_cli_chat_completion`** (Antigravity CLI), fetch or enter a model slug (effort suffixes like `-high` are parsed automatically), save, and enable it.
 4. **Verify**: Send a few chat turns, or run `/agy status` as an admin to inspect managed providers, warm processes, circuit breaker state, and the MCP allowlist.
 
