@@ -8,14 +8,18 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Sequence
+from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from astrbot.api import logger
 from astrbot.core.provider.entities import TokenUsage
 
+from .call_log_store import CallLogRecord
 from .config import PluginRuntimeConfig, ResolvedCliModelEffort
 from .context_sync import ContextSyncPayload, ContextSyncPlan
+from .media import ImageStats
+from .permissions import PermissionDecision, Profile
 from .protocol import CliErrorKind, classify_cli_error
 from .turn_stream import PromptAttemptState, RequestAbortedError
 
@@ -195,6 +199,53 @@ class TurnTelemetryCollector:
         self.terminal_final_text: str | None = None
         self.terminal_usage: Any = None
         self.record_emitted = False
+        self.capabilities: dict[str, Any] | None = None
+        self.image_stats: ImageStats | None = None
+
+    def capture_policy(
+        self, decision: PermissionDecision, profile: Profile | None, *, bound: bool
+    ) -> None:
+        """Capture only the resolved switches, never the host's raw configuration."""
+        if not self.should_record:
+            return
+        self.capabilities = {
+            "profile": profile.name[:160] if profile else None,
+            "source": ("binding" if bound else "fallback") if profile else "inherit",
+            "revision": decision.revision,
+            "image_read": decision.image_read,
+            "image_limit": decision.max_images_per_turn,
+            "read_url": decision.options.enable_url_read,
+            "search_web": decision.search_web,
+            "guard": "inherit" if decision.search_web else "pending",
+            "video": decision.attachments.enable_video_read,
+            "audio": decision.attachments.enable_audio_read,
+            "file": decision.attachments.enable_file_read,
+        }
+
+    def capture_tool_config(
+        self, mcp: Sequence[str], bridge: Sequence[str], agent: Sequence[str] | None
+    ) -> None:
+        if self.capabilities is None:
+            return
+        for field, names in (
+            ("mcp_servers", mcp),
+            ("bridge_tools", bridge),
+            ("agent_tools", agent),
+        ):
+            self.capabilities[field] = None
+            if names is not None:
+                self.capabilities[field + "_count"] = len(names)
+                if self.capture_tools:
+                    self.capabilities[field] = [name[:128] for name in names[:64]]
+
+    def capture_caption_block(self, profile: Profile, *, bound: bool, count: int) -> None:
+        if self.should_record:
+            self.capabilities = {
+                "profile": profile.name[:160],
+                "source": "binding" if bound else "fallback",
+                "image_read": False,
+            }
+            self.image_stats = ImageStats(received=count, blocked=count, current=count)
 
     @property
     def capture_thinking(self) -> bool:
@@ -242,9 +293,32 @@ class TurnTelemetryCollector:
         self.terminal_error_kind = "circuit_breaker"
         self.terminal_error_message = str(exc) or type(exc).__name__
 
+    def mark_blocked(self, reason: str, revision: int) -> None:
+        """Commit the refusal before yielding. Hosts may close the stream at that yield."""
+        if self.should_record:
+            if self.capabilities is None:
+                self.capabilities = {}
+            self.capabilities["revision"] = revision
+            if reason.startswith("search_"):
+                self.capabilities["guard"] = "failed"
+            # Keep counts, but omit private tool names on pre-input refusals.
+            for field in ("agent_tools", "bridge_tools", "mcp_servers"):
+                if field in self.capabilities:
+                    self.capabilities[field] = None
+        self.status_finalized = True
+        self.terminal_status = "blocked"
+        self.terminal_error_kind = reason
+        self.terminal_error_message = f"{reason} · revision={revision}"
+        self.emit_once()
+
     def mark_prompt_written(self, prompt_text: str) -> None:
         """Record the rendered user prompt once it has been written to CLI stdin."""
         self.rendered_prompt = prompt_text
+        if self.capabilities is not None and self.capabilities.get("search_web") is False:
+            # This callback follows both init verification and the pre-write file check.
+            self.capabilities["guard"] = (
+                "reused" if self.plan and self.plan.warm_hit else "verified"
+            )
 
     def add_usage(self, usage: Any) -> None:
         """Accumulate per-attempt token usage deltas across retries without double-counting."""
@@ -318,8 +392,35 @@ class TurnTelemetryCollector:
         return err_msg
 
     def _build_record(self) -> dict[str, Any]:
-        self.snapshot_handle()
         latency_ms = max(0, int(round((self._clock() - self.turn_started_at) * 1000)))
+        created_at_iso = (
+            datetime.fromtimestamp(self.created_at, tz=UTC).isoformat().replace("+00:00", "Z")
+        )
+
+        metadata = {
+            "id": uuid.uuid4().hex,
+            "created_at": self.created_at,
+            "created_at_iso": created_at_iso,
+            "provider_id": str(self.provider_id or ""),
+            "model": self.effective_model,
+            "cli_model": self.resolved.cli_model if self.resolved is not None else "",
+            "cli_effort": self.resolved.cli_effort if self.resolved is not None else "",
+            "is_stream": bool(self.is_stream),
+            "is_stateless": bool(self.is_stateless),
+            "status": self.terminal_status,
+            "error_kind": self.terminal_error_kind,
+            "error_message": self.terminal_error_message,
+            "latency_ms": latency_ms,
+            "capabilities": dict(self.capabilities) if self.capabilities is not None else None,
+        }
+        if self.image_stats is not None and metadata["capabilities"] is not None:
+            metadata["capabilities"]["images"] = asdict(self.image_stats)
+        if self.terminal_status == "blocked":
+            # Even when raw logging is enabled, never serialize the assembled
+            # payload, session IDs, stderr or tool details of a rejected request.
+            return asdict(CallLogRecord(**metadata))
+
+        self.snapshot_handle()
         ttft_ms = (
             max(0, int(round((self.attempt_state.first_text_at - self.turn_started_at) * 1000)))
             if self.attempt_state.first_text_at is not None
@@ -344,31 +445,15 @@ class TurnTelemetryCollector:
 
         prompt_chars = len(self.rendered_prompt) if self.rendered_prompt is not None else 0
         resp_chars = len(self.terminal_final_text) if self.terminal_final_text is not None else 0
-        created_at_iso = (
-            datetime.fromtimestamp(self.created_at, tz=UTC).isoformat().replace("+00:00", "Z")
-        )
-
         return {
-            "id": uuid.uuid4().hex,
-            "created_at": self.created_at,
-            "created_at_iso": created_at_iso,
-            "provider_id": str(self.provider_id or ""),
-            "model": self.effective_model,
-            "cli_model": self.resolved.cli_model if self.resolved is not None else "",
-            "cli_effort": self.resolved.cli_effort if self.resolved is not None else "",
+            **metadata,
             "session_id": str(self.session_id or ""),
             "conversation_id": str(self.conversation_id or ""),
             "agy_conversation_id": self.captured_agy_cid,
             "pid": self.captured_pid,
-            "is_stream": bool(self.is_stream),
-            "is_stateless": bool(self.is_stateless),
             "warm_hit": bool(self.initial_warm_hit) if self.initial_warm_hit is not None else False,
             "cold_reason": self.initial_cold_reason if self.initial_cold_reason is not None else "",
             "num_turns": self.captured_num_turns,
-            "status": self.terminal_status,
-            "error_kind": self.terminal_error_kind,
-            "error_message": self.terminal_error_message,
-            "latency_ms": latency_ms,
             "ttft_ms": ttft_ms,
             "empty_retry_used": int(self.empty_retry_used),
             "effort_retried": bool(self.effort_retried),

@@ -19,7 +19,7 @@ import weakref
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import unquote, urljoin, urlparse
 from urllib.request import url2pathname
 
@@ -554,11 +554,12 @@ def format_media_prompt_hint(
 def compute_image_ref_digest(ref: str) -> str:
     """Compute a deterministic image digest without touching disk."""
     stripped = (ref or "").strip()
-    if _extract_base64_payload(stripped) is not None:
-        decoded = _decode_base64_image(stripped)
-        if decoded is not None:
-            return hashlib.sha256(decoded).hexdigest()
-        return hashlib.sha256(stripped.encode("utf-8")).hexdigest()
+    payload = _extract_base64_payload(stripped)
+    if payload is not None:
+        # Fingerprinting precedes policy admission. Decode only when ingesting
+        # accepted images, while treating both supported URI wrappers alike.
+        compact = re.sub(r"\s+", "", payload)
+        return hashlib.sha256(("base64:" + compact).encode("utf-8")).hexdigest()
 
     if stripped.lower().startswith("file://"):
         parsed = urlparse(stripped)
@@ -642,6 +643,63 @@ def get_shared_attachment_leases(root: Path) -> ActiveAttachmentLeases:
             leases = ActiveAttachmentLeases()
             _SHARED_ATTACHMENT_LEASES[key] = leases
         return leases
+
+
+@dataclass(slots=True)
+class ImageStats:
+    """Outcomes for image candidates in one rendered turn. No URLs or cache paths."""
+
+    received: int = 0
+    allowed: int = 0
+    blocked: int = 0
+    failed: int = 0
+    current: int = 0
+    history: int = 0
+    forward: int = 0
+    bridge: int = 0
+
+    def observe(
+        self,
+        source: Literal["current", "history", "forward", "bridge"],
+        *,
+        allowed: bool,
+        failed: bool = False,
+    ) -> None:
+        self.received += 1
+        self.allowed += int(allowed)
+        self.blocked += int(not allowed)
+        self.failed += int(failed)
+        setattr(self, source, getattr(self, source) + 1)
+
+
+class ImageBudget:
+    """Admission before download, shared by the input and tool results of one turn."""
+
+    def __init__(self, limit: int | None, *, stats: ImageStats | None = None):
+        self.stats = stats
+        self.limit = limit
+        self.used = 0
+        self.permission_denied = False
+        self._inputs: set[str] = set()
+
+    def take(self, key: str | None = None) -> bool:
+        if self.limit is None:
+            return True
+        if key is not None and key in self._inputs:
+            return True
+        if self.used >= self.limit:
+            self.permission_denied = True
+            return False
+        if key is not None:
+            self._inputs.add(key)
+        self.used += 1
+        return True
+
+    @property
+    def notice(self) -> str:
+        if self.limit == 0:
+            return "[图片未读取：当前会话未开放图片理解]"
+        return f"[图片未读取：本轮最多读取 {self.limit} 张图片]"
 
 
 class MediaCacheManager:

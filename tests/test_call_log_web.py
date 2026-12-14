@@ -1385,7 +1385,8 @@ const flushMicrotasks = async () => {
   enBoot.fetchLog[0].resolveJson({
     started_at: "2026-12-08T00:00:00Z",
     summary: {
-      total_calls: 2,
+      total_calls: 3,
+      blocked_count: 1,
       all_time_calls: 10,
       success_count: 1,
       error_count: 1,
@@ -1449,6 +1450,11 @@ const flushMicrotasks = async () => {
         tool_error_count: 1,
         error_message: "boom",
       },
+      {
+        id: "blocked-1", status: "blocked", error_kind: "search_init",
+        error_message: "search_init · revision=42", model: "demo",
+        created_at: Date.now()/1000,
+      },
     ],
     total: 1,
     limit: 50,
@@ -1459,6 +1465,11 @@ const flushMicrotasks = async () => {
 
   // Open detail drawer for row 0
   const firstRow = enBoot.byId.get("calls-tbody").children[0];
+  const blockedRow = enBoot.byId.get("calls-tbody").children[1];
+  assert.ok(collectAllText(blockedRow).includes("Blocked"));
+  assert.ok(!collectAllText(blockedRow).includes("Cold"));
+  assert.equal(enBoot.byId.get("m-success-rate").textContent, "50.0%");
+  assert.equal(enBoot.byId.get("m-warm-rate").textContent, "50.0%");
   assert.ok(firstRow, "table row should be rendered");
   firstRow.dispatch("click");
   assert.equal(enBoot.fetchLog.length, 3);
@@ -1485,6 +1496,13 @@ const flushMicrotasks = async () => {
       sent_message_count: 1,
       image_count: 0,
       latency_ms: 420,
+      capabilities: {
+        profile: "<b>Friends</b>", revision: 8, source: "binding",
+        image_read: false, read_url: false, search_web: false, guard: "verified",
+        agent_tools: [], bridge_tools: ["lookup"], mcp_servers: [],
+        images: {received: 2, allowed: 0, blocked: 2, failed: 0,
+                 history: 1, current: 1, forward: 0, bridge: 0}
+      },
       ttft_ms: 120,
       input_tokens: 100,
       cached_tokens: 10,
@@ -1542,10 +1560,23 @@ const flushMicrotasks = async () => {
   assert.ok(collectAllText(enBoot.byId.get("pool-grid")).includes("熔断"));
   assert.ok(collectAllText(enBoot.byId.get("calls-tbody")).includes("冷启动"));
   assert.ok(collectAllText(enBoot.byId.get("calls-tbody")).includes("上下文前缀不匹配"));
+  assert.ok(collectAllText(enBoot.byId.get("calls-tbody")).includes("权限拦截"));
+  assert.ok(collectAllText(enBoot.byId.get("calls-tbody")).includes("启动校验"));
+  assert.ok(collectAllText(enBoot.byId.get("calls-tbody")).includes("42"));
   assert.ok(enBoot.byId.get("pagination-info").textContent.includes("显示第"));
   assert.ok(enBoot.byId.get("page-indicator").textContent.includes("第 1 / 1 页"));
   const drawerZhText = collectAllText(enBoot.byId.get("drawer-body"));
   assert.ok(drawerZhText.includes("元数据"));
+  assert.ok(drawerZhText.includes("权限与能力"));
+  assert.ok(drawerZhText.includes("<b>Friends</b>"));
+  assert.ok(drawerZhText.includes("lookup"));
+  assert.ok(drawerZhText.includes("图片处理统计"));
+  assert.ok(drawerZhText.includes("收到 2 张"));
+  assert.ok(drawerZhText.includes("放行 0 张"));
+  assert.ok(drawerZhText.includes("拦截 2 张"));
+  assert.ok(drawerZhText.includes("加载失败 0 张"));
+  assert.ok(drawerZhText.includes("历史 1 张"));
+  assert.ok(drawerZhText.includes("启动校验通过"));
   assert.ok(drawerZhText.includes("发送 Prompt"));
   assert.ok(drawerZhText.includes("工具与 MCP 调用轨迹"));
   assert.ok(drawerZhText.includes("冷启动 (上下文前缀不匹配)"));
@@ -1565,6 +1596,20 @@ const flushMicrotasks = async () => {
   assert.equal(enBoot.byId.get("filter-provider").options[0].textContent, "All Providers");
   assert.ok(enBoot.byId.get("m-total-sub").textContent.includes("All-time:"));
   assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("Metadata"));
+  assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("Image processing"));
+  enBoot.byId.get("calls-tbody").children[1].dispatch("click");
+  enBoot.fetchLog.at(-1).resolveJson({item: {
+    id: "blocked-1", status: "blocked", error_kind: "search_init",
+    error_message: "search_init · revision=42", model: "demo"
+  }});
+  await flushMicrotasks();
+  const blockedDetail = collectAllText(enBoot.byId.get("drawer-body"));
+  assert.ok(blockedDetail.includes("No chat content was sent"));
+  assert.ok(blockedDetail.includes("revision=42"));
+  assert.ok(blockedDetail.includes("No capability snapshot"));
+  assert.ok(!blockedDetail.includes("Cold Start"));
+  enBoot.byId.get("lang-btn").dispatch("click");
+  assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("未发送聊天内容"));
 })().catch((err) => {
   console.error(err);
   process.exit(1);

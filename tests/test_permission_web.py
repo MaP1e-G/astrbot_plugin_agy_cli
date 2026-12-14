@@ -1,0 +1,205 @@
+import json
+from types import SimpleNamespace as NS
+
+import pytest
+
+from agy_provider.config import RuntimeConfigStore
+from agy_provider.permission_store import PermissionStore
+from agy_provider.permission_web import PermissionAPI
+from tests.test_permissions import document
+
+
+@pytest.fixture
+def api(tmp_path):
+    host = NS(
+        get_config=lambda: {"dashboard": {"username": "owner"}},
+        astrbot_config_mgr=NS(
+            get_conf_list=lambda: [
+                {"id": "default", "name": "Default"},
+                {"id": "club", "name": "Club"},
+            ]
+        ),
+        get_llm_tool_manager=lambda: None,
+    )
+    providers = [
+        NS(
+            provider_config={
+                "id": "p",
+                "key": "SECRET",
+                "custom_extra_body": {"enable_url_read": False},
+            }
+        )
+    ]
+    return PermissionAPI(
+        host, PermissionStore(tmp_path), RuntimeConfigStore(), lambda: providers, tmp_path
+    )
+
+
+async def test_dashboard(api):
+    for who in [None, "guest", "api_key:1"]:
+        assert (await api.handle("state", who))[0] == 403
+    doc = document({"enable_video_read": False})
+    doc["revision"] = 0
+    status, catalog = await api.handle("catalog", "owner")
+    assert status == 200 and "SECRET" not in json.dumps(catalog)
+    status, preview = await api.handle(
+        "preview",
+        "owner",
+        json.dumps({"draft": doc, "provider": "p", "group": True, "config": "club"}),
+    )
+    assert status == 200 and preview["effective"]["read_url"] is False
+    assert preview["effective"]["enable_video_read"] is False
+    assert not api.store.path.exists()
+    assert (await api.handle("save", "owner", json.dumps(doc)))[0] == 200
+    assert (await api.handle("save", "owner", json.dumps(doc)))[0] == 409
+    assert (await api.handle("save", "owner", b'{"revision":1,"revision":2}'))[0] == 400
+    api.store.close()
+    assert (await api.handle("save", "owner", json.dumps(doc)))[0] == 409
+
+
+@pytest.mark.parametrize("damage", ["missing", "invalid", "copies"])
+async def test_only_current_repair_can_replace_damaged_state(api, damage):
+    _, initial = await api.handle("state", "owner")
+    doc = document({"read_url": False})
+    doc["revision"] = 0
+    _, saved = await api.handle("save", "owner", json.dumps(doc))
+    if damage == "copies":
+        api.store.path.write_bytes(b"broken")
+        api.store.backup(1).unlink()
+        stale = saved["document"]
+    else:
+        if damage == "missing":
+            api.store.marker.unlink()
+        else:
+            api.store.marker.write_bytes(b"bad")
+        stale = initial["document"]
+    api.store = PermissionStore(api.data_dir)
+    assert api.store.state.status == "blocked"
+    assert (await api.handle("save", "owner", json.dumps(stale)))[0] == 409
+    _, old = await api.handle("state", "owner")
+    api.store = PermissionStore(api.data_dir)
+    _, current = await api.handle("state", "owner")
+
+    async def repair(state):
+        body = {"draft": state["document"], "repair_token": state["repair_token"]}
+        return await api.handle("save", "owner", json.dumps(body))
+
+    assert (await repair(old))[0] == 409
+    assert api.store.state.status == "blocked"
+    status, fixed = await repair(current)
+    assert status == 200 and fixed["health"] == "ok"
+    assert (await repair(current))[0] == 409
+    api.store = PermissionStore(api.data_dir)
+    assert (await api.handle("save", "owner", json.dumps(saved["document"])))[0] == 409
+    body = {"draft": fixed["document"], "generation": fixed["generation"]}
+    assert (await api.handle("save", "owner", json.dumps(body)))[0] == 200
+
+
+async def test_no_client_selected_origin(api):
+    doc = document({"bridge_tools": ["unknown"]})
+    doc["revision"] = 0
+    doc["profiles"][0]["sources"] = {"bridge_tools:unknown": "spoof"}
+    assert (await api.handle("save", "owner", json.dumps(doc)))[0] == 400
+    assert not api.store.path.exists()
+
+
+async def test_duplicate_sources_are_not_selectable(api, monkeypatch):
+    from agy_provider import bridge_tools
+
+    monkeypatch.setattr(bridge_tools, "FunctionTool", NS)
+    tools = [NS(name="lookup", handler_module_path=module) for module in ("one", "two")]
+    api.host.get_llm_tool_manager = lambda: NS(get_registered_tools=lambda: tools)
+    result = await api._inventory()
+    assert result["bridge_tools"]["lookup"] == ""
+    doc = document({"bridge_tools": ["lookup"]})
+    doc["revision"] = 0
+    assert (await api.handle("save", "owner", json.dumps(doc)))[0] == 400
+
+
+async def test_preview_rechecks_saved_source_when_catalog_changes(api, monkeypatch):
+    from agy_provider import bridge_tools
+
+    monkeypatch.setattr(bridge_tools, "FunctionTool", NS)
+    a, b = [NS(name="lookup", handler_module_path=module) for module in ("one", "two")]
+    tools = [a]
+    api.host.get_llm_tool_manager = lambda: NS(get_registered_tools=lambda: tools)
+    api.runtime.update({"bridge_enabled": True, "enabled_bridge_tools": ["lookup"]})
+    doc = document({"bridge_tools": ["lookup"]})
+    doc["revision"] = 0
+    status, saved = await api.handle("save", "owner", json.dumps(doc))
+    assert status == 200
+    data = {"draft": saved["document"], "group": False, "config": "club", "provider": "p"}
+    for registered, expected in (([a], ["lookup"]), ([a, b], []), ([b], []), ([a], ["lookup"])):
+        tools[:] = registered
+        status, result = await api.handle("preview", "owner", json.dumps(data))
+        assert status == 200 and result["effective"]["bridge_tools"] == expected
+
+
+async def test_changed_tool_source_requires_explicit_reselection(api, monkeypatch):
+    inventory = {"bridge_tools": {"weather": "first"}, "mcp_servers": {}}
+
+    async def discover():
+        return inventory
+
+    monkeypatch.setattr(api, "_inventory", discover)
+    doc = document({"bridge_tools": ["weather"]})
+    doc["revision"] = 0
+    doc["profiles"][0]["sources"] = {"bridge_tools:weather": "first"}
+    inventory["bridge_tools"]["weather"] = "replacement"
+    assert (await api.handle("save", "owner", json.dumps(doc)))[0] == 400
+    inventory["bridge_tools"]["weather"] = "first"
+    status, result = await api.handle("save", "owner", json.dumps(doc))
+    assert status == 200
+    inventory["bridge_tools"]["weather"] = "replacement"
+    doc = result["document"]
+    status, result = await api.handle("save", "owner", json.dumps(doc))
+    assert status == 200
+    assert result["document"]["profiles"][0]["sources"] == {"bridge_tools:weather": "first"}
+
+
+async def test_copied_configuration_stays_unbound(api):
+    doc = document({"search_web": False})
+    doc["revision"] = 0
+    doc["bindings"]["unregistered"] = "bound"
+    assert (await api.handle("save", "owner", json.dumps(doc)))[0] == 400
+    del doc["bindings"]["unregistered"]
+    data = {"draft": doc, "group": False, "config": "copy", "provider": "p"}
+    status, result = await api.handle("preview", "owner", json.dumps(data))
+    assert status == 200 and result["profile"] == "other" and not result["blocked"]
+    data["simulate"] = "bound"
+    status, result = await api.handle("preview", "owner", json.dumps(data))
+    assert status == 200 and result["profile"] == "bound" and result["blocked"]
+    assert not api.store.path.exists()
+
+
+@pytest.mark.parametrize(
+    "model",
+    ["gemini-4-neon-low", "gemini-4-hydrogen-high", "gemini-4-hydrogen-medium", "future-chat"],
+)
+async def test_search_preview_never_launches_cli(api, monkeypatch, model):
+    from agy_provider import search_guard
+    from agy_provider.permissions import template_rules
+
+    monkeypatch.setattr(search_guard, "WINDOWS", True)
+    monkeypatch.setattr(search_guard, "verified_executable", lambda _: pytest.fail("CLI started"))
+    api.providers()[0].provider_config["model"] = model
+    _, state = await api.handle("state", "owner")
+    assert "models" not in state["search_support"]
+    assert state["search_support"]["tested_version"] == "1.5.30"
+    doc = document(template_rules("text"))
+    doc["revision"] = 0
+    request = json.dumps({"draft": doc, "provider": "p", "group": True, "config": "club"})
+    status, preview = await api.handle("preview", "owner", request)
+    assert status == 200 and not preview["blocked"]
+    assert preview["search_status"] == "check_on_start"
+    hooks = api.data_dir / "workspace" / ".agents" / "hooks.json"
+    hooks.parent.mkdir(parents=True)
+    hooks.write_text("{}")
+    status, preview = await api.handle("preview", "owner", request)
+    assert status == 200 and preview["blocked"]
+    assert preview["search_status"] == "local_hooks"
+    hooks.unlink()
+    original = type(hooks).is_symlink
+    monkeypatch.setattr(type(hooks), "is_symlink", lambda p: p == hooks or original(p))
+    status, preview = await api.handle("preview", "owner", request)
+    assert status == 200 and preview["search_status"] == "local_hooks"

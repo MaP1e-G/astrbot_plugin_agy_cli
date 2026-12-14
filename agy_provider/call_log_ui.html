@@ -864,6 +864,47 @@
     min-width: 0;
   }
 
+  .cap-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+  .cap-body .sub-text {
+    white-space: normal;
+    color: var(--text-secondary);
+    line-height: 1.6;
+  }
+  .cap-line {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px 8px;
+  }
+  .cap-line .badge { white-space: normal; }
+  .cap-counts {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 4px;
+    margin: 6px 0;
+  }
+  .cap-counts > span {
+    padding: 7px 5px;
+    background: var(--bg-surface);
+    border-radius: 5px;
+    text-align: center;
+    font-weight: 600;
+  }
+  .cap-tools {
+    display: grid;
+    gap: 6px;
+    border-top: 1px solid var(--border);
+    padding-top: 10px;
+  }
+  .cap-tools .meta-label { min-width: 120px; }
+  .cap-tools .mono { flex: 1 1 185px; }
+
   .code-block {
     margin: 0;
     padding: 10px 12px;
@@ -983,6 +1024,7 @@
     .app-shell { padding: 10px 12px 24px; }
     .metrics-grid { grid-template-columns: 1fr; }
     .meta-grid { grid-template-columns: 1fr; }
+    .cap-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 </style>
 </head>
@@ -1108,6 +1150,7 @@
       <option value="error" data-i18n="status_error">error</option>
       <option value="timeout" data-i18n="status_timeout">timeout</option>
       <option value="aborted" data-i18n="status_aborted">aborted</option>
+      <option value="blocked" data-i18n="status_blocked">Blocked</option>
     </select>
 
     <select id="filter-model" class="ctrl-select" aria-label="Filter by model" data-i18n-aria="filter_model_aria">
@@ -1245,6 +1288,59 @@
       status_error: "错误",
       status_timeout: "超时",
       status_aborted: "中止",
+      status_blocked: "权限拦截",
+      cap_title: "权限与能力",
+      cap_missing: "这条记录没有权限快照。旧版图片数仅表示渲染前的图片项。",
+      cap_revision: "修订 {n}",
+      cap_source_binding: "直接绑定",
+      cap_source_fallback: "兜底策略",
+      cap_source_inherit: "继承模型与插件设置",
+      cap_unavailable: "策略不可用",
+      cap_image_read: "图片理解",
+      cap_limit: "每轮最多 {n} 张",
+      cap_read_url: "网页读取",
+      cap_search_web: "原生联网搜索",
+      cap_video: "视频",
+      cap_audio: "音频",
+      cap_file: "文件",
+      cap_allow: "允许",
+      cap_deny: "禁止",
+      cap_guard_inherit: "继承",
+      cap_guard_pending: "禁搜校验未完成",
+      cap_guard_verified: "禁搜启动校验通过",
+      cap_guard_reused: "复用已校验进程，保护文件复核通过",
+      cap_guard_failed: "禁搜校验未通过",
+      cap_images: "图片处理统计",
+      cap_received: "收到 {n} 张",
+      cap_allowed: "放行 {n} 张",
+      cap_blocked: "拦截 {n} 张",
+      cap_failed: "加载失败 {n} 张",
+      cap_origin: "本轮直传与引用 {current} 张 · 历史 {history} 张 · 转发 {forward} 张 · Bridge 回图 {bridge} 张",
+      cap_images_note: "收到数包含本轮重放的历史图片。放行表示允许加载，包含加载失败的图片，无法据此确认模型已读图。",
+      cap_mcp_servers: "原生 MCP 白名单",
+      cap_bridge_tools: "Bridge 候选工具",
+      cap_agent_tools: "Agent 工具白名单",
+      cap_default: "使用 CLI 默认设置",
+      cap_none: "无",
+      cap_hidden: "共 {n} 项，未记录名称",
+      cap_more: "另有 {n} 项",
+      cap_note: "以上为本轮插件设置。CLI 未提供最终工具清单，实际调用请查看工具轨迹。",
+      cap_messages: "上下文={ctx} · 发送={sent}",
+      cap_message_title: "消息数",
+      metric_blocked: "权限拦截 {count} 次",
+      blocked_hint: "未发送聊天内容。仅保留诊断信息，此记录不计入成功率、冷暖统计和平均耗时。",
+      block_policy_closed: "权限服务已关闭",
+      block_policy_damaged: "权限记录损坏，请在管理页检查",
+      block_caption_disabled: "策略已关闭图片理解，跳过群聊图说",
+      block_search_platform: "当前平台不支持禁搜",
+      block_search_sandbox: "沙箱模式不支持禁搜",
+      block_search_missing_model: "禁搜需要指定模型",
+      block_search_page_access: "禁搜需要同时关闭网页读取",
+      block_search_executable: "无法验证禁搜使用的 agy 可执行文件",
+      block_search_local_hooks: "工作区存在自定义 Hook，无法启用禁搜",
+      block_search_files: "禁搜保护文件校验失败",
+      block_search_init: "禁搜启动校验失败",
+      block_search_init_timeout: "禁搜启动校验超时",
       status_unknown: "未知",
       filter_model_aria: "按模型筛选",
       filter_model_all: "全部模型",
@@ -1420,6 +1516,59 @@
       status_error: "error",
       status_timeout: "timeout",
       status_aborted: "aborted",
+      status_blocked: "Blocked",
+      cap_title: "Permissions & capabilities",
+      cap_missing: "No capability snapshot for this record. Legacy image counts include image parts before rendering.",
+      cap_revision: "Revision {n}",
+      cap_source_binding: "Direct binding",
+      cap_source_fallback: "Fallback policy",
+      cap_source_inherit: "Inherit model and plugin settings",
+      cap_unavailable: "Policy unavailable",
+      cap_image_read: "Image input",
+      cap_limit: "Up to {n} images per turn",
+      cap_read_url: "Page reading",
+      cap_search_web: "Native web search",
+      cap_video: "Video",
+      cap_audio: "Audio",
+      cap_file: "Files",
+      cap_allow: "Allowed",
+      cap_deny: "Denied",
+      cap_guard_inherit: "Inherited",
+      cap_guard_pending: "Search guard checks incomplete",
+      cap_guard_verified: "Search guard startup verified",
+      cap_guard_reused: "Verified process reused, guard files rechecked",
+      cap_guard_failed: "Search guard checks failed",
+      cap_images: "Image processing",
+      cap_received: "Received {n}",
+      cap_allowed: "Allowed {n}",
+      cap_blocked: "Blocked {n}",
+      cap_failed: "Load failures {n}",
+      cap_origin: "Current {current} · History {history} · Forwarded {forward} · Bridge {bridge}",
+      cap_images_note: "Received includes images replayed from history. Allowed includes failed loads. Model reads are unconfirmed.",
+      cap_mcp_servers: "Native MCP allowlist",
+      cap_bridge_tools: "Bridge candidates",
+      cap_agent_tools: "Agent tool allowlist",
+      cap_default: "CLI defaults",
+      cap_none: "None",
+      cap_hidden: "{n} entries, names omitted",
+      cap_more: "{n} more",
+      cap_note: "These are the plugin settings for this request. The CLI does not expose a final tool list. See tool events for observed calls.",
+      cap_messages: "ctx={ctx} · sent={sent}",
+      cap_message_title: "Messages",
+      metric_blocked: "{count} blocked",
+      blocked_hint: "No chat content was sent. Only diagnostic metadata is retained. This request is excluded from success, warm/cold and average latency metrics.",
+      block_policy_closed: "Permission service closed",
+      block_policy_damaged: "Damaged policy records. Check the dashboard.",
+      block_caption_disabled: "Group caption skipped because image input is disabled",
+      block_search_platform: "Search restrictions are unavailable on this platform",
+      block_search_sandbox: "Sandbox mode does not support search restrictions",
+      block_search_missing_model: "Search restrictions require an explicit model",
+      block_search_page_access: "Disable page reading to restrict search",
+      block_search_executable: "Could not verify the agy executable for restricted search",
+      block_search_local_hooks: "Workspace hooks conflict with search restrictions",
+      block_search_files: "Search guard file verification failed",
+      block_search_init: "Search guard startup verification failed",
+      block_search_init_timeout: "Search guard startup verification timed out",
       status_unknown: "unknown",
       filter_model_aria: "Filter by model",
       filter_model_all: "All Models",
@@ -1554,6 +1703,7 @@
     error: "status_error",
     timeout: "status_timeout",
     aborted: "status_aborted",
+    blocked: "status_blocked",
     unknown: "status_unknown",
   };
 
@@ -1625,6 +1775,12 @@
     const raw = String(reason || "");
     const key = COLD_REASON_KEYS[raw];
     return key ? t(key) : raw;
+  }
+
+  function blockDescription(item) {
+    const key = "block_" + item.error_kind;
+    const title = Object.hasOwn(I18N.en, key) ? t(key) : t("status_blocked");
+    return [title, item.error_message].filter(Boolean).join(" · ");
   }
 
   // Strict DOM helpers (never use innerHTML for untrusted data)
@@ -1730,6 +1886,7 @@
       case "success": return "badge badge-green";
       case "error": return "badge badge-red";
       case "timeout": return "badge badge-amber";
+      case "blocked": return "badge badge-amber";
       case "aborted": return "badge badge-neutral";
       default: return "badge badge-neutral";
     }
@@ -1884,6 +2041,8 @@
     const errors = Number(s.error_count || 0);
     const timeouts = Number(s.timeout_count || 0);
     const aborted = Number(s.aborted_count || 0);
+    const blocked = Number(s.blocked_count || 0);
+    const admitted = total - blocked;
     const warmHits = Number(s.warm_hit_count || 0);
     const coldStarts = Number(s.cold_start_count || 0);
 
@@ -1893,8 +2052,12 @@
       seq: formatInt(s.latest_seq || 0),
     });
 
-    if (total > 0) {
-      const succPct = ((success / total) * 100).toFixed(1);
+    if (blocked) {
+      dom.mTotalSub.textContent = t("metric_blocked", { count: formatInt(blocked) }) + " · " + dom.mTotalSub.textContent;
+    }
+    dom.mTotalSub.title = dom.mTotalSub.textContent;
+    if (admitted > 0) {
+      const succPct = ((success / admitted) * 100).toFixed(1);
       dom.mSuccessRate.textContent = `${succPct}%`;
     } else {
       dom.mSuccessRate.textContent = "—";
@@ -1905,8 +2068,8 @@
       aborted: formatInt(aborted),
     });
 
-    if (total > 0) {
-      const warmPct = ((warmHits / total) * 100).toFixed(1);
+    if (admitted > 0) {
+      const warmPct = ((warmHits / admitted) * 100).toFixed(1);
       dom.mWarmRate.textContent = `${warmPct}%`;
     } else {
       dom.mWarmRate.textContent = "—";
@@ -1923,9 +2086,9 @@
       out: formatCompact(s.total_output_tokens || 0),
     });
 
-    dom.mLatency.textContent = total > 0 ? formatMs(s.avg_latency_ms) : "—";
+    dom.mLatency.textContent = admitted > 0 ? formatMs(s.avg_latency_ms) : "—";
     dom.mLatencySub.textContent = t("metric_latency_sub", {
-      ttft: total > 0 ? formatMs(s.avg_ttft_ms) : "—",
+      ttft: admitted > 0 ? formatMs(s.avg_ttft_ms) : "—",
     });
   }
 
@@ -2150,7 +2313,8 @@
 
         // 4. Warm/Cold + cold_reason + Stream/Sync
         const isWarm = Boolean(item.warm_hit);
-        const warmBadge = isWarm
+        const blocked = item.status === "blocked";
+        const warmBadge = blocked ? null : isWarm
           ? h("span", { className: "badge badge-green", text: t("badge_warm") })
           : h("span", { className: "badge badge-amber", text: t("badge_cold") });
         const streamBadge = h("span", {
@@ -2158,7 +2322,7 @@
           text: item.is_stream ? t("badge_stream") : t("badge_sync"),
         });
         const modeExtras = [];
-        if (!isWarm && item.cold_reason) {
+        if (!blocked && !isWarm && item.cold_reason) {
           modeExtras.push(
             h("span", {
               className: "sub-text mono",
@@ -2229,8 +2393,8 @@
         );
 
         // 8. Prompt / Error Preview
-        const isErr = item.status && item.status !== "success" && item.error_message;
-        const preview = isErr
+        const isErr = !blocked && item.status && item.status !== "success" && item.error_message;
+        const preview = blocked ? blockDescription(item) : isErr
           ? item.error_message
           : (item.prompt_preview || item.response_preview || "—");
         tr.appendChild(
@@ -2285,6 +2449,72 @@
     );
   }
 
+  function capabilityBlock(cap) {
+    const head = h("div", { className: "detail-block-head" },
+      h("span", { text: t("cap_title") }),
+      cap?.revision != null ? h("span", {
+        className: "badge badge-neutral num", text: t("cap_revision", { n: cap.revision })
+      }) : null
+    );
+    const body = h("div", { className: "detail-block-body cap-body" });
+    const block = h("div", { className: "detail-block" }, head, body);
+    if (!cap) {
+      body.appendChild(h("div", { className: "sub-text", text: t("cap_missing") }));
+      return block;
+    }
+    body.appendChild(h("div", { className: "cap-line" },
+      cap.profile ? h("strong", { text: cap.profile }) : null,
+      h("span", { className: "sub-text", text: cap.source ? t("cap_source_" + cap.source) : t("cap_unavailable") })
+    ));
+    const switches = ["image_read", "read_url", "search_web", "video", "audio", "file"]
+      .filter(key => typeof cap[key] === "boolean");
+    if (switches.length) {
+      body.appendChild(h("div", { className: "cap-line" }, switches.map(key => {
+        const inherit = key === "search_web" && cap[key];
+        return h("span", {
+          className: "badge " + (inherit ? "badge-neutral" : cap[key] ? "badge-green" : "badge-amber"),
+          text: t("cap_" + key) + " · " + t(inherit ? "cap_guard_inherit" : cap[key] ? "cap_allow" : "cap_deny")
+        });
+      })));
+    }
+    const checks = [];
+    if (cap.image_read && cap.image_limit) checks.push(t("cap_limit", { n: cap.image_limit }));
+    if (cap.guard && cap.guard !== "inherit") checks.push(t("cap_guard_" + cap.guard));
+    if (checks.length) body.appendChild(h("div", { text: checks.join(" · ") }));
+    if (cap.images) {
+      const counts = ["received", "allowed", "blocked", "failed"].map(key =>
+        h("span", { className: "num", text: t("cap_" + key, { n: formatInt(cap.images[key]) }) })
+      );
+      body.appendChild(h("div", null,
+        h("strong", { text: t("cap_images") }),
+        h("div", { className: "cap-counts" }, counts),
+        h("div", { className: "sub-text", text: t("cap_origin", cap.images) }),
+        h("div", { className: "sub-text", text: t("cap_images_note") })
+      ));
+    }
+    if ("agent_tools" in cap) {
+      const rows = ["mcp_servers", "bridge_tools", "agent_tools"].map(key => {
+        const names = cap[key];
+        const count = cap[key + "_count"] ?? names?.length;
+        let text = t("cap_none");
+        if (count == null) text = t("cap_default");
+        else if (count && !Array.isArray(names)) text = t("cap_hidden", { n: count });
+        else if (count) {
+          text = names.join(", ");
+          if (count > names.length) text += " · " + t("cap_more", { n: count - names.length });
+        }
+        return h("div", { className: "cap-line" },
+          h("span", { className: "meta-label", text: t("cap_" + key) }),
+          h("span", { className: "mono", text })
+        );
+      });
+      body.appendChild(h("div", { className: "cap-tools" }, rows,
+        h("div", { className: "sub-text", text: t("cap_note") })
+      ));
+    }
+    return block;
+  }
+
   function renderDetailDrawer(detail) {
     state.selectedDetail = detail;
     state.drawerState = detail ? "detail" : "not_found";
@@ -2315,7 +2545,14 @@
     }
     dom.drawerSubtitle.textContent = `${detail.created_at_iso || ""} · ${detail.provider_id || "agy_cli"}`;
 
-    const isActualError = Boolean(
+    const blocked = detail.status === "blocked";
+    if (blocked) {
+      dom.drawerBody.appendChild(h("div", { className: "detail-block" },
+        h("div", { className: "detail-block-head", text: blockDescription(detail) }),
+        h("div", { className: "detail-block-body", text: t("blocked_hint") })
+      ));
+    }
+    const isActualError = !blocked && Boolean(
       (detail.status && detail.status !== "success")
       || detail.error_message
       || detail.error_kind
@@ -2383,17 +2620,18 @@
       );
     }
 
+    dom.drawerBody.appendChild(capabilityBlock(detail.capabilities));
     // 2. Metadata Grid
     const retriesText = t("meta_retries_val", {
       empty: Number(detail.empty_retry_used || 0),
       effort: detail.effort_retried ? t("bool_true") : t("bool_false"),
     });
-    const countsText = t("meta_messages_images_val", {
+    const countsText = t(detail.capabilities ? "cap_messages" : "meta_messages_images_val", {
       ctx: formatInt(detail.context_message_count || 0),
       sent: formatInt(detail.sent_message_count || 0),
       img: formatInt(detail.image_count || 0),
     });
-    const warmText = detail.warm_hit
+    const warmText = blocked ? "—" : detail.warm_hit
       ? t("meta_warm_hit")
       : (detail.cold_reason
           ? t("meta_cold_start_reason", { reason: formatColdReason(detail.cold_reason) })
@@ -2429,7 +2667,7 @@
         `${detail.is_stream ? t("meta_stream_val") : t("meta_sync_val")} · ${detail.is_stateless ? t("meta_stateless_val") : t("meta_stateful_val")}`
       ),
       makeMetaItem(t("meta_retries"), retriesText),
-      makeMetaItem(t("meta_messages_images"), countsText),
+      makeMetaItem(t(detail.capabilities ? "cap_message_title" : "meta_messages_images"), countsText),
       makeMetaItem(t("meta_latency_ttft"), `${formatMs(detail.latency_ms)} · TTFT ${formatMs(detail.ttft_ms)}`),
       makeMetaItem(
         t("meta_tokens"),
@@ -2451,6 +2689,7 @@
       )
     );
 
+    if (blocked) return;
     // 3. Stdin Prompt
     const promptDisabled = flags.prompt === false;
     const promptText = detail.stdin_prompt;

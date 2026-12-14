@@ -18,6 +18,7 @@ from mcp.types import CallToolResult, ImageContent, TextContent
 from . import bridge_tools
 from .bridge_permissions import group_policy_block_reason, host_resource_settings
 from .media import format_media_prompt_hint
+from .permission_source import tool_route
 
 MAX_TOOL_RESULT_CHARS = 65536
 
@@ -122,6 +123,7 @@ async def _consume(binding, raw, params, check_active):
                             await binding.event.send(
                                 MessageChain(chain=chain, type="tool_direct_result")
                             )
+                            binding.delivered = True
                             sent += 1
                 elif isinstance(item, CallToolResult):
                     is_error |= bool(getattr(item, "is_error", getattr(item, "isError", False)))
@@ -138,6 +140,12 @@ async def _consume(binding, raw, params, check_active):
                         if isinstance(part, TextContent):
                             append(part.text)
                         elif isinstance(part, ImageContent):
+                            budget = getattr(binding, "image_budget", None)
+                            if budget and not budget.take():
+                                if budget.stats is not None:
+                                    budget.stats.observe("bridge", allowed=False)
+                                append(budget.notice)
+                                continue
                             cached = None
                             cache = binding.media_cache
                             if (
@@ -146,6 +154,8 @@ async def _consume(binding, raw, params, check_active):
                             ):
                                 mime = getattr(part, "mime_type", getattr(part, "mimeType", ""))
                                 cached = await cache.ingest(f"data:{mime};base64,{part.data}")
+                            if budget and budget.stats is not None:
+                                budget.stats.observe("bridge", allowed=True, failed=cached is None)
                             if cached:
                                 image_count += 1
                                 append(
@@ -189,6 +199,20 @@ async def _invoke_locked(binding, tool, params, rpc_cancel_event, deadline):
         context = binding.run_context
         if getattr(context.context, "event", None) is not binding.event:
             return _result("工具上下文身份不匹配。", True)
+        host = getattr(context.context, "context", None)
+        if getattr(binding, "policy_host", None) is not None and binding.policy_host is not host:
+            return _result("工具上下文身份不匹配。", True)
+        pins = dict(getattr(binding, "tool_sources", ()))
+
+        def admitted():
+            if "bridge_tools:" + tool.name not in pins:
+                return True
+            inventory = bridge_tools.permission_origins(host.get_llm_tool_manager())
+            return bridge_tools.matches_origin(tool.name, inventory, pins, tool)
+
+        if not admitted():
+            binding.permission_denied = True
+            return _result("工具来源已变更或无法核验。", True)
         raw, manager, key = bridge_tools.unwrap_known_host_tool(tool)
         resources = None
         if raw is tool:
@@ -201,6 +225,7 @@ async def _invoke_locked(binding, tool, params, rpc_cancel_event, deadline):
             reason = await group_policy_block_reason(tool, manager, resource_key=key)
             check_active()
             if reason:
+                binding.permission_denied = True
                 return _result(f"群聊工具权限受限 ({reason})。", True)
         checker = getattr(manager, "_check_tool_permission", None)
         if callable(checker):
@@ -210,6 +235,7 @@ async def _invoke_locked(binding, tool, params, rpc_cancel_event, deadline):
                 denied = await checker(raw.name, context, key)
             check_active()
             if denied is not None:
+                binding.permission_denied = True
                 return _result("工具权限不足。", True)
         elif (
             manager is None
@@ -219,32 +245,37 @@ async def _invoke_locked(binding, tool, params, rpc_cancel_event, deadline):
         ):
             return _result("无法核验工具权限。", True)
 
-        event = binding.event
-        saved = event.get_result()
-        response = _result("工具执行未完成。", True)
-        try:
-            event.clear_result()
-            await _hook(event, "OnUsingLLMToolEvent", tool, params)
-            event.clear_result()
-            check_active()
-            response = await _consume(binding, raw, params, check_active)
-            return response
-        finally:
+        with tool_route(host, binding.event, binding.cancel_event, rpc_cancel_event, deadline):
+            event = binding.event
+            saved = event.get_result()
+            response = _result("工具执行未完成。", True)
             try:
                 event.clear_result()
-                if (
-                    not binding.cancel_event.is_set()
-                    and not rpc_cancel_event.is_set()
-                    and time.monotonic() < deadline
-                    and not asyncio.current_task().cancelling()
-                ):
-                    await _hook(
-                        event, "OnLLMToolRespondEvent", tool, params, CallToolResult(**response)
-                    )
-            finally:
+                await _hook(event, "OnUsingLLMToolEvent", tool, params)
                 event.clear_result()
-                if saved is not None:
-                    event.set_result(saved)
+                check_active()
+                if not admitted():
+                    binding.permission_denied = True
+                    response = _result("工具来源已变更或无法核验。", True)
+                    return response
+                response = await _consume(binding, raw, params, check_active)
+                return response
+            finally:
+                try:
+                    event.clear_result()
+                    if (
+                        not binding.cancel_event.is_set()
+                        and not rpc_cancel_event.is_set()
+                        and time.monotonic() < deadline
+                        and not asyncio.current_task().cancelling()
+                    ):
+                        await _hook(
+                            event, "OnLLMToolRespondEvent", tool, params, CallToolResult(**response)
+                        )
+                finally:
+                    event.clear_result()
+                    if saved is not None:
+                        event.set_result(saved)
 
 
 async def execute_bridge_tool(

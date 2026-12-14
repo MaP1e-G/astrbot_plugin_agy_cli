@@ -410,8 +410,11 @@ class TurnAttachmentManager:
         check_active: Callable[[], None] | None = None,
         duration_probe: Callable[[Path, str], Awaitable[float | None]] | None = None,
         leases: ActiveAttachmentLeases | None = None,
+        strict_durations: frozenset[str] = frozenset(),
     ) -> None:
         self.config = config
+        self.permission_denied = False
+        self.strict_durations = strict_durations
         self.allowed_root = allowed_root
         self.turn_dir = session_media_dir / f"turn_{uuid.uuid4().hex[:16]}"
         self._leases = leases
@@ -443,16 +446,21 @@ class TurnAttachmentManager:
         label = _LABELS[kind]
         policy = kind.lower()
         if not getattr(self.config, f"enable_{policy}_read"):
+            self.permission_denied = True
             return f"[{label}附件：读取已关闭]"
         path = await asyncio.to_thread(resolve_safe_temp_attachment_path, raw, self.allowed_root)
         if path is None:
             return f"[{label}附件：本地文件不可用或路径不安全]"
         if path not in self._copies and len(self._copies) >= self.config.max_attachments_per_turn:
+            self.permission_denied = True
             return f"[{label}附件：超出单轮附件数量上限]"
         max_bytes = getattr(self.config, f"max_{policy}_mb") * 1024 * 1024
         try:
             validation_path = self._copies.get(path, path)
             ext = path.suffix.lower().lstrip(".")
+            if kind == "File" and ext not in self.config.allowed_file_extensions:
+                self.permission_denied = True
+                return f"[{label}附件：不支持格式或内容校验失败]"
             inspection = asyncio.to_thread(self._inspect, validation_path, kind, ext, max_bytes)
             if validation_path == path:
                 validated_stat, valid_format = await inspection
@@ -463,6 +471,7 @@ class TurnAttachmentManager:
             if self._check_active is not None:
                 self._check_active()
             if validated_stat.st_size > max_bytes:
+                self.permission_denied = True
                 return f"[{label}附件：超出大小上限]"
             if not valid_format:
                 return f"[{label}附件：不支持格式或内容校验失败]"
@@ -490,8 +499,12 @@ class TurnAttachmentManager:
                 if self._check_active is not None:
                     self._check_active()
                 if duration is not None and duration > seconds:
+                    self.permission_denied = True
                     return f"[{label}附件：时长 {duration:.1f} 秒超过上限 {seconds} 秒]"
                 if duration is None:
+                    if policy in self.strict_durations:
+                        self.permission_denied = True
+                        return f"[{label}附件：无法核验时长，未读取]"
                     logger.debug("Attachment duration unavailable; accepting validated format/size")
             if path in self._copies:
                 return self._hint(kind, name, path, self._copies[path])

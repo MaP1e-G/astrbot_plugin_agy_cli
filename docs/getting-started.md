@@ -41,7 +41,9 @@ agy models
 
 - **AstrBot Desktop (Windows)** 默认数据目录通常为 `%USERPROFILE%\.astrbot\data\plugins\astrbot_plugin_agy_cli`。
 
-### 方式 B：Windows 本地开发热挂载（推荐开发/自托管用户）
+### 方式 B　Windows 本地开发目录联接
+
+> AstrBot 4.30.3 会忽略实际路径位于插件目录外的管理页面。需要使用「扩展功能 → AGY CLI」时，请使用方式 A 或安装 ZIP 包。已有目录联接时，请先禁用插件并移除联接，再安装 ZIP 包。
 
 在本仓库根目录打开命令提示符（cmd.exe），运行以下命令创建目录联接。插件目录下的同名路径必须尚未存在。
 
@@ -73,7 +75,7 @@ mklink /J "%USERPROFILE%\.astrbot\data\plugins\astrbot_plugin_agy_cli" "%CD%"
 
 ## 4. 可选插件设置建议
 
-进入 **「插件 → Antigravity CLI Provider → 配置」**（WebUI 中按 7 个折叠分组组织，全部 42 项配置详见 [配置参考](configuration.md)），以下几项最常按需调整：
+进入 **「插件 → Antigravity CLI Provider → 配置」**。WebUI 将 41 项配置分为 7 组，详见[配置参考](configuration.md)。常用选项如下。
 
 - **`executable`**：默认 `"auto"`，自动探测 `PATH` 与 `%LOCALAPPDATA%\agy\bin\agy.exe`；若安装在非默认路径可填绝对路径。
 - **`workspace_dir`**：留空时默认使用 `<plugin_data_dir>/workspace` 作为隔离工作区。**切勿指向 AstrBot `data/` 或业务代码目录**（插件会校验工作区根目录仅允许 `.media_cache` 和 `.agents`，脏目录会拒绝启动）。

@@ -29,8 +29,9 @@
 
 `astrbot_plugin_agy_cli` 将官方 Antigravity CLI（`agy`）的 headless `stream-json` 协议桥接为 AstrBot 原生 Chat Provider（`agy_cli_chat_completion`）。它复用本地已登录的 `agy` 身份与多模型能力，无需中转反代，零额外第三方运行时依赖，兼容 AstrBot `4.24.0` 至 `4.30+`（含 AstrBot 4.30.3 实测验证）。
 
-> **当前版本：v1.2.0**<br>
-> 完整实现暖进程增量续聊、每会话媒体隔离、QQ 合并转发与超长图无损还原、直发与引用视频/音频/PDF 及文本附件原生安全读取（本轮读完即删）、WebUI 折叠分组配置与旧配置自动迁移、调用工具前即时过渡句推送、本地调用日志与双语观测页（Call Logs Viewer）、私聊与群聊按白名单可控桥接 AstrBot 宿主工具（MCP Bridge V2）、纵深安全边界与本地 `stdio` MCP 热挂扩展。<br>
+> **当前版本 v1.3.0**<br>
+> 在「扩展功能 → AGY CLI」为不同群聊和私聊绑定[权限策略](docs/configuration.md#session-permissions)。调用日志可查看当次策略、拦截原因和图片处理数量。<br>
+> **升级提醒**　已移除自定义 agy Agent 选择。如果原先依赖 Agent 限制工具，请在升级前核对模型和 AstrBot 的工具权限。<br>
 > **支持范围**：当前**仅支援 QQBot（官方 QQ 机器人适配器）**，且**目前仅支持 Windows 环境**（尚未在 Linux 上测试）。<br>
 > [快速开始](docs/getting-started.md) · [更新记录](CHANGELOG.md) · [MCP 扩展指南](mcp_servers/README.md)
 
@@ -47,10 +48,14 @@
 
 开启 `bridge_enabled` 后，有状态私聊使用 `enabled_bridge_tools`。群聊需另行开启 `bridge_allow_group_chat` 并配置 `enabled_group_bridge_tools`，两份名单默认均为空。同群成员正常交替时复用暖进程，每次调用按当前发言人重新鉴权，宿主标为 `admin` 的工具在群聊中一律拒绝。加入群名单前，请确认工具仅读取当前群共享的数据。管理员可用 `/agy tools` 核对名单与屏蔽原因。[配置参考](docs/configuration.md) · [权限与信任范围](docs/architecture.md)
 
+## 按会话限制能力
+
+在「扩展功能 → AGY CLI」创建权限策略，绑定 AstrBot 配置文件，分别预览群聊和私聊的生效结果。未绑定的配置和来源不明的调用使用兜底策略。纯文字、图文模板默认禁止原生搜索。禁搜目前支持 Windows，允许使用新模型。**CLI 版本变化仅告警，运行时校验失败仍会暂停聊天。**请先阅读[配置与恢复说明](docs/configuration.md#session-permissions)。
+
 ## 开始使用
 
 1. **准备 `agy` CLI**：确认宿主机已安装官方 `agy` CLI 并完成登录（终端运行 `agy --version` 与 `agy models` 可正常返回）。
-2. **安装插件**：将本仓库放入 AstrBot 插件目录 `data/plugins/astrbot_plugin_agy_cli`（Windows 可使用 `mklink /J` 目录联接挂载），重启或在 WebUI 中重载启用插件。
+2. **安装插件**　通过 AstrBot 安装插件 ZIP 包，或将文件放入实体目录 `data/plugins/astrbot_plugin_agy_cli`，重载插件并刷新 WebUI。
 3. **添加模型服务商**：打开 AstrBot WebUI「模型提供商 → 对话模型 → 新增服务商」，选择 **`agy_cli_chat_completion`**（Antigravity CLI），点击拉取或填写模型名（支持自动剥离 `--effort` 思考挡位后缀，如 `-high`），保存并启用。
 4. **验证运行状态**：在聊天窗口发送几轮对话，或由管理员发送 `/agy status` 查看受管 Provider、暖进程池、熔断器与 MCP 白名单状态。
 

@@ -209,6 +209,10 @@ async def test_media_cache_manager_evicts_by_max_files_and_max_bytes(tmp_path: P
 
 def test_compute_image_ref_digest_does_not_write_to_disk(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        "agy_provider.media._decode_base64_image",
+        lambda ref: pytest.fail("fingerprinting should not decode images"),
+    )
     png_bytes = _make_png_bytes((12, 34, 56))
     b64 = base64.b64encode(png_bytes).decode("ascii")
 

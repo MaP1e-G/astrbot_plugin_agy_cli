@@ -41,7 +41,9 @@ Place this repository under AstrBot's plugin directory:
 
 - On **AstrBot Desktop (Windows)**, the default path is `%USERPROFILE%\.astrbot\data\plugins\astrbot_plugin_agy_cli`.
 
-### Option B: Windows Directory Junction (Recommended for Local Dev / Self-Hosting)
+### Option B — Windows directory junction for local development
+
+> AstrBot 4.30.3 skips dashboard pages that resolve outside the plugins directory. For **Extensions → AGY CLI**, use Option A or install the ZIP archive. If you already use a junction, disable the plugin and remove the junction before installing the ZIP.
 
 Open Command Prompt (cmd.exe) in the root of your checkout and run the following command. The junction path in the plugins directory must not already exist.
 
@@ -73,7 +75,7 @@ To unmount, disable the plugin in AstrBot WebUI first, then use Command Prompt t
 
 ## 4. Recommended Optional Settings
 
-Open **Plugins → Antigravity CLI Provider → Configuration** (organized into 7 collapsible groups in the WebUI; see [Configuration Reference](configuration.md) for all 42 options). The most commonly adjusted keys are:
+Open **Plugins → Antigravity CLI Provider → Configuration**. The WebUI organizes 41 options into 7 collapsible groups. The [Configuration Reference](configuration.md) covers all options. The following settings are commonly adjusted.
 
 - **`executable`**: Defaults to `"auto"` (probes `PATH` and Windows `%LOCALAPPDATA%\agy\bin\agy.exe`); set an absolute path if installed elsewhere.
 - **`workspace_dir`**: Leave blank to use `<plugin_data_dir>/workspace`. **Never point this at AstrBot `data/` or a project directory** — startup refuses any workspace root containing entries other than `.media_cache` and `.agents`.

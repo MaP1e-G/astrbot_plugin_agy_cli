@@ -18,6 +18,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ---
 
+## [1.3.0] - 2026-12-14
+
+### Added
+
+- [Session permissions](docs/en/configuration.md#session-permissions) support AstrBot configuration IDs, a fallback, three templates and draft previews. Administrators can restrict URL reads, native MCP, Bridge and multimodal inputs.
+- **Native search restriction** — Search denial combines an internal tool allowlist, a deny hook and pre-send checks. New models require no allowlist update. A different or unknown CLI version only triggers a log warning. Failed runtime checks still block the turn. See [Windows requirements](docs/en/configuration.md#session-permissions).
+- **Call logs** — Filter requests blocked before sending, including skipped group image captions. New records show the policy, configured tools and image counts by source. Blocked requests are excluded from success rates, warm and cold start metrics, and average latency. Older records retain their original data.
+
+### Fixed
+
+- After a Bridge tool sends a reply directly, a CLI error or empty result no longer triggers a retry or a fallback provider.
+- Native MCP previews and requests both exclude missing or ambiguous servers. Administrators can change tool origins in one draft and see which tools a copy will skip.
+- The editor detects damaged policy files at runtime and can recover from a matching backup. A failed search guard blocks the affected turn. A later request can use a fresh, verified workspace.
+- Fixed unintended changes to links and historical text, inflated forwarded-image counts, and fallback calls after an explicit Bridge refusal with no bound policy and an empty reply.
+
+### Removed
+
+- **Breaking change** — Removed custom agy Agent selection via `cli_runtime.agent` and `custom_extra_body.agent`. Review model and AstrBot tool permissions before upgrading if the previous Agent restricted tools. Agent files and AstrBot personas remain intact. See the [upgrade notes](docs/en/configuration.md).
+
+---
+
 ## [1.2.0] - 2026-12-12
 
 ### Added
