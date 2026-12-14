@@ -47,6 +47,10 @@
 
 开启 `bridge_enabled` 后，有状态私聊使用 `enabled_bridge_tools`。群聊需另行开启 `bridge_allow_group_chat` 并配置 `enabled_group_bridge_tools`，两份名单默认均为空。同群成员正常交替时复用暖进程，每次调用按当前发言人重新鉴权，宿主标为 `admin` 的工具在群聊中一律拒绝。加入群名单前，请确认工具仅读取当前群共享的数据。管理员可用 `/agy tools` 核对名单与屏蔽原因。[配置参考](docs/configuration.md) · [权限与信任范围](docs/architecture.md)
 
+## 按会话限制能力（开发中）
+
+在「扩展功能 → AGY CLI」创建权限策略，绑定 AstrBot 配置文件，分别预览群聊和私聊的生效结果。未绑定的配置和来源不明的调用使用兜底策略。纯文字、图文模板默认禁止原生搜索。禁搜目前支持 Windows，允许使用新模型。**CLI 版本变化仅告警，运行时校验失败仍会暂停聊天。**请先阅读[配置与恢复说明](docs/configuration.md#session-permissions)。
+
 ## 开始使用
 
 1. **准备 `agy` CLI**：确认宿主机已安装官方 `agy` CLI 并完成登录（终端运行 `agy --version` 与 `agy models` 可正常返回）。

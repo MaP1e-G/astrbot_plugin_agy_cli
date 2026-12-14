@@ -28,6 +28,7 @@ from .attachment_notices import (
 from .attachments import TurnAttachmentManager
 from .media import (
     CachedMedia,
+    ImageBudget,
     MediaCacheManager,
     compute_image_ref_digest,
     format_media_prompt_hint,
@@ -783,6 +784,7 @@ async def _annotate_qq_forward_images(
     forward_seen: dict[str, tuple[int, CachedMedia | None]],
     first_announced: set[str],
     max_forward_images: int,
+    budget: ImageBudget,
 ) -> str:
     """Download unique QQ forward image/GIF URLs (capped & deduped) and annotate inline."""
     matched_items: list[tuple[re.Match[str], str]] = []
@@ -795,11 +797,15 @@ async def _annotate_qq_forward_images(
 
     to_fetch: list[tuple[str, str]] = []
     queued_keys: set[str] = set()
+    rejected: set[str] = set()
     for _match, url in matched_items:
         key = _qq_forward_image_dedup_key(url)
         if key in forward_seen or key in queued_keys:
             continue
         if len(forward_seen) + len(to_fetch) >= max_forward_images:
+            continue
+        if not budget.take("forward:" + key):
+            rejected.add(key)
             continue
         queued_keys.add(key)
         to_fetch.append((key, url))
@@ -829,15 +835,19 @@ async def _annotate_qq_forward_images(
 
     for match, url in matched_items:
         key = _qq_forward_image_dedup_key(url)
+        if key in rejected or key not in forward_seen:
+            out_parts.append(text[cursor : match.start(1)])
+            out_parts.append(
+                budget.notice
+                if key in rejected
+                else f"[转发图片已达本轮上限 {max_forward_images} 张，未自动下载]"
+            )
+            cursor = match.end()
+            continue
         out_parts.append(text[cursor : match.end()])
         cursor = match.end()
 
-        entry = forward_seen.get(key)
-        if entry is None:
-            out_parts.append(f"\n  -> [转发图片已达本轮上限 {max_forward_images} 张，未自动下载]")
-            continue
-
-        assigned_idx, cached = entry
+        assigned_idx, cached = forward_seen[key]
         if key not in first_announced:
             first_announced.add(key)
             if cached is not None:
@@ -1243,7 +1253,9 @@ async def _render_message_text(
     attachment_manager: TurnAttachmentManager | None = None,
     is_current_user_turn: bool = False,
     known_notices: NoticeMatcher | None = None,
+    budget: ImageBudget | None = None,
 ) -> str:
+    budget = budget or ImageBudget(None)
     pieces: list[str] = []
     img_idx_box = [0]
     part_img_ord = 0
@@ -1285,7 +1297,13 @@ async def _render_message_text(
                         else notice_pattern(part.confirmed_notices)
                     ),
                 )
-                if extract_forward_images and msg.role == "user" and max_forward_images > 0:
+                if budget.limit == 0 or (budget.limit is not None and not is_current_user_turn):
+                    rendered_text, skipped = _QQ_FORWARD_IMAGE_ATTACH_RE.subn(
+                        budget.notice if is_current_user_turn else "[历史图片]", rendered_text
+                    )
+                    if skipped and is_current_user_turn:
+                        budget.permission_denied = True
+                elif extract_forward_images and msg.role == "user" and max_forward_images > 0:
                     rendered_text = await _annotate_qq_forward_images(
                         rendered_text,
                         media_cache,
@@ -1294,11 +1312,15 @@ async def _render_message_text(
                         forward_seen=forward_seen,
                         first_announced=first_announced,
                         max_forward_images=max_forward_images,
+                        budget=budget,
                     )
                 pieces.append(rendered_text)
         elif part.kind == "image":
             img_idx_box[0] += 1
             part_img_ord += 1
+            if not budget.take(f"image:{part_idx}"):
+                pieces.append(budget.notice if is_current_user_turn else "[历史图片]")
+                continue
             cached: CachedMedia | None = None
             orig_raw = orig_paths_by_ord.get(part_img_ord)
             if orig_raw:
@@ -1344,6 +1366,7 @@ async def render_prompt_for_agy(
     max_forward_images: int = MAX_FORWARD_IMAGES_PER_TURN,
     allowed_original_image_dir: Path | None = None,
     attachment_manager: TurnAttachmentManager | None = None,
+    image_budget: ImageBudget | None = None,
 ) -> str:
     """Render messages_to_send into agy stdin prompt text, ingesting images only for sent turns."""
     rendered_turns: list[tuple[str, str]] = []
@@ -1360,6 +1383,9 @@ async def render_prompt_for_agy(
             extract_forward_images=is_current_user_turn,
             is_current_user_turn=is_current_user_turn,
             known_notices=known_notices,
+            budget=image_budget
+            if is_current_user_turn or image_budget is None
+            else ImageBudget(image_budget.limit),
             attachment_manager=attachment_manager,
             max_forward_images=max_forward_images,
             allowed_original_image_dir=(allowed_original_image_dir if msg.role == "user" else None),

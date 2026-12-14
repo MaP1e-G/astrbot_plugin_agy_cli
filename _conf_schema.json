@@ -2,7 +2,7 @@
   "cli_runtime": {
     "description": "运行环境与模型默认",
     "type": "object",
-    "hint": "配置 agy CLI 路径、隔离工作区以及全局默认的思考强度与 Agent。",
+    "hint": "配置 agy CLI 路径、隔离工作区和全局默认思考强度。",
     "collapsed": false,
     "items": {
       "executable": {
@@ -37,12 +37,6 @@
           "max"
         ],
         "hint": "全局默认思考挡位。模型名已带挡位后缀或模型不支持 --effort 时会自动兼容处理；单模型可在 custom_extra_body.effort 中覆盖。",
-        "default": ""
-      },
-      "agent": {
-        "description": "默认 Agent 名称（--agent）",
-        "type": "string",
-        "hint": "可选传入 agy --agent 参数的全局默认 Agent 名称；单模型可通过 custom_extra_body.agent 覆盖。",
         "default": ""
       }
     }

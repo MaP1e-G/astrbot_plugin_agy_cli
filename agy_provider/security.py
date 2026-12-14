@@ -16,7 +16,10 @@ import weakref
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .search_guard import SearchGuard
 
 from astrbot.api import logger
 
@@ -93,6 +96,7 @@ class McpDiscoveryResult:
     server_ids: frozenset[str]
     sources_hash: str
     workspace_server_ids: frozenset[str] = frozenset()
+    origins: tuple[tuple[str, str], ...] = ()
 
 
 def atomic_write_bytes(target_path: Path, payload: bytes) -> None:
@@ -194,7 +198,7 @@ def ensure_nomcp_workspace(workspace_dir: Path) -> WorkspacePaths:
 
 _snapshot_lock = threading.Lock()
 _leased_workspaces: weakref.WeakValueDictionary[int, WorkspacePaths] = weakref.WeakValueDictionary()
-_snapshot_cache: dict[tuple[Path, Path, tuple[str, ...]], tuple[tuple, Path]] = {}
+_snapshot_cache: dict[tuple[Path, Path, tuple[str, ...], bool, str], tuple[tuple, Path]] = {}
 _legacy_cleanup_pending: set[Path] = set()
 
 
@@ -259,7 +263,7 @@ def _native_stdio_reference(name: str, entry: Any, config: Path) -> Any:
 
 
 def _bridge_snapshot_inputs(
-    agents: Path, allowed: frozenset[str]
+    agents: Path, allowed: frozenset[str], *, include_bridge: bool = True
 ) -> tuple[dict[Path, bytes], dict[Path, Path]]:
     """Return generated configs and source paths relative to the snapshot .agents."""
     direct = _mcp_servers(agents / "mcp_config.json")
@@ -270,8 +274,9 @@ def _bridge_snapshot_inputs(
         for name, entry in direct.items()
         if name in allowed
     }
-    adapter = Path(__file__).resolve().parents[1] / "mcp_servers" / "astrbot_bridge_adapter.py"
-    servers["astrbot_bridge"] = {"command": str(_python_interpreter()), "args": [str(adapter)]}
+    if include_bridge:
+        adapter = Path(__file__).resolve().parents[1] / "mcp_servers" / "astrbot_bridge_adapter.py"
+        servers["astrbot_bridge"] = {"command": str(_python_interpreter()), "args": [str(adapter)]}
     generated = {Path("mcp_config.json"): _encode_servers(servers)}
     sources: dict[Path, Path] = {}
     plugins = agents / "plugins"
@@ -315,7 +320,13 @@ def _bridge_snapshot_inputs(
 
 
 def ensure_bridge_workspace(
-    workspace_dir: Path, data_dir: Path, enabled_mcp_servers: Iterable[str], *, lease: bool = False
+    workspace_dir: Path,
+    data_dir: Path,
+    enabled_mcp_servers: Iterable[str],
+    *,
+    lease: bool = False,
+    include_bridge: bool = True,
+    guard: SearchGuard | None = None,
 ) -> WorkspacePaths:
     """Publish a complete, content-addressed snapshot; reuse it on metadata-only warm checks."""
     validate_clean_workspace(workspace_dir)
@@ -323,9 +334,11 @@ def ensure_bridge_workspace(
     root = data_dir.resolve() / "workspace_bridges"
     _check_snapshot_path(root)
     allowed = frozenset(enabled_mcp_servers)
-    key = (agents, root, tuple(sorted(allowed)))
+    key = (agents, root, tuple(sorted(allowed)), include_bridge, guard.agent if guard else "")
     with _snapshot_lock:
-        generated, sources = _bridge_snapshot_inputs(agents, allowed)
+        generated, sources = _bridge_snapshot_inputs(agents, allowed, include_bridge=include_bridge)
+        if guard:
+            generated.update(guard.files)
         metadata = []
         for relative, source in sorted(sources.items()):
             info = source.stat()
@@ -366,6 +379,8 @@ def ensure_bridge_workspace(
             _snapshot_cache[key] = (signature, directory)
         _check_snapshot_path(directory)
         validate_clean_workspace(directory)
+        if guard:
+            guard.verify_files(directory)
         paths = WorkspacePaths(
             directory,
             directory / ".media_cache",
@@ -532,12 +547,15 @@ def discover_mcp_servers(roots: McpDiscoveryRoots) -> McpDiscoveryResult:
     # Source 1: workspace .agents/mcp_config.json
     ws_mcp = roots.workspace_dir / ".agents" / "mcp_config.json"
     ws_direct = _extract_mcp_server_names(ws_mcp, hasher)
+    origins = [(name, "workspace") for name in ws_direct]
     server_ids.update(ws_direct)
     workspace_server_ids.update(ws_direct)
 
     # Source 2: global ~/.gemini/config/mcp_config.json
     global_mcp = roots.global_config_dir / "mcp_config.json"
-    server_ids.update(_extract_mcp_server_names(global_mcp, hasher))
+    global_ids = _extract_mcp_server_names(global_mcp, hasher)
+    origins.extend((name, "global") for name in global_ids)
+    server_ids.update(global_ids)
 
     # Source 3: CLI plugins under global, workspace, and builtin plugin directories
     ws_plugins_root = roots.workspace_dir / ".agents" / "plugins"
@@ -559,6 +577,14 @@ def discover_mcp_servers(roots: McpDiscoveryRoots) -> McpDiscoveryResult:
             plugin_name = _resolve_plugin_name(plugin_dir, hasher)
             for server_name in _extract_mcp_server_names(mcp_path, hasher):
                 full_id = f"{plugin_name}_{server_name}"
+                kind = (
+                    "workspace"
+                    if is_ws_root
+                    else "builtin"
+                    if plugin_root == roots.builtin_plugins_dir
+                    else "global"
+                )
+                origins.append((full_id, f"{kind}/{plugin_dir.name}"))
                 server_ids.add(full_id)
                 if is_ws_root:
                     workspace_server_ids.add(full_id)
@@ -567,6 +593,7 @@ def discover_mcp_servers(roots: McpDiscoveryRoots) -> McpDiscoveryResult:
         server_ids=frozenset(server_ids),
         sources_hash=hasher.hexdigest(),
         workspace_server_ids=frozenset(workspace_server_ids),
+        origins=tuple(origins),
     )
 
 

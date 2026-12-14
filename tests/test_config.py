@@ -54,6 +54,7 @@ def test_plugin_runtime_config_matches_schema_defaults() -> None:
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
 
     assert list(schema) == list(CONFIG_GROUPS)
+    assert "agent" not in schema["cli_runtime"]["items"]
 
     flattened_specs: dict[str, dict[str, object]] = {}
     nested_defaults: dict[str, dict[str, object]] = {}
@@ -133,7 +134,7 @@ def test_plugin_runtime_config_grouped_and_mixed_mappings(tmp_path: Path) -> Non
     assert cfg.executable == "/opt/agy/bin/agy"
     assert cfg.workspace_dir == str(tmp_path)
     assert cfg.default_effort == "xhigh"
-    assert cfg.agent == "planner"
+    assert not hasattr(cfg, "agent")
     assert cfg.enable_url_read is False
     assert cfg.enabled_mcp_servers == ("memewiki", "google_lens")
     assert cfg.disable_slash_commands is False
@@ -241,6 +242,37 @@ def test_migrate_legacy_flat_config_and_file_roundtrip(tmp_path: Path) -> None:
     assert PluginRuntimeConfig.from_mapping(disk_data) == PluginRuntimeConfig.from_mapping(legacy)
 
 
+@pytest.mark.parametrize(
+    "legacy",
+    [
+        {"agent": "old-name"},
+        {"cli_runtime": {"agent": "old-name"}},
+        {"agent": "old-name", "cli_runtime": {"agent": "other-name"}},
+    ],
+)
+def test_remove_old_global_agent_before_host_load(tmp_path, caplog, legacy):
+    path = tmp_path / "config.json"
+    original = {**legacy, "default_effort": "high", "other": {"agent": "unrelated"}}
+    path.write_text(json.dumps(original), encoding="utf8")
+    assert migrate_legacy_plugin_config_file(path)
+    assert not migrate_legacy_plugin_config_file(path)
+    data = json.loads(path.read_text(encoding="utf8"))
+    assert data == {"cli_runtime": {"default_effort": "high"}, "other": {"agent": "unrelated"}}
+    assert caplog.text.count("cli_runtime.agent") == 1
+    assert "old-name" not in caplog.text and "other-name" not in caplog.text
+
+
+def test_removed_agent_blank_values_are_quiet(tmp_path, caplog):
+    path = tmp_path / "config.json"
+    path.write_text('{"cli_runtime":{"agent":""}}', encoding="utf8")
+    assert migrate_legacy_plugin_config_file(path)
+    assert json.loads(path.read_text(encoding="utf8")) == {"cli_runtime": {}}
+    assert not migrate_legacy_plugin_config_file(path)
+    prepare_provider_config({"custom_extra_body": {"agent": "  "}})
+    assert "cli_runtime.agent" not in caplog.text
+    assert "custom_extra_body.agent" not in caplog.text
+
+
 def test_plugin_runtime_config_coercion_and_validation(tmp_path: Path) -> None:
     cfg = PluginRuntimeConfig.from_mapping(
         {
@@ -267,7 +299,7 @@ def test_plugin_runtime_config_coercion_and_validation(tmp_path: Path) -> None:
     assert cfg.executable == "/usr/local/bin/agy"
     assert cfg.workspace_dir == str(tmp_path)
     assert cfg.default_effort == "high"
-    assert cfg.agent == "helper"
+    assert not hasattr(cfg, "agent")
     assert cfg.max_warm_processes == 10
     assert cfg.max_turns_per_session == 80
     assert cfg.idle_ttl_seconds == 1800
@@ -461,7 +493,14 @@ def test_resolve_effective_provider_options_and_config_sig() -> None:
 
     opts = resolve_effective_provider_options(provider_cfg, runtime)
     assert opts.effort == "high"
-    assert opts.agent == "custom-agent"
+    assert opts.agent == ""
+    assert opts == resolve_effective_provider_options(
+        {
+            **provider_cfg,
+            "custom_extra_body": {"reasoning_effort": "high", "enable_url_read": False},
+        },
+        PluginRuntimeConfig(default_effort="medium"),
+    )
     assert opts.enable_url_read is False
     assert opts.proxy == "http://127.0.0.1:7890"
     assert opts.timeout == 90.0

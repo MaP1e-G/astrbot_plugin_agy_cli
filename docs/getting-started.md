@@ -73,7 +73,7 @@ mklink /J "%USERPROFILE%\.astrbot\data\plugins\astrbot_plugin_agy_cli" "%CD%"
 
 ## 4. 可选插件设置建议
 
-进入 **「插件 → Antigravity CLI Provider → 配置」**（WebUI 中按 7 个折叠分组组织，全部 42 项配置详见 [配置参考](configuration.md)），以下几项最常按需调整：
+进入 **「插件 → Antigravity CLI Provider → 配置」**。WebUI 将 41 项配置分为 7 组，详见[配置参考](configuration.md)。常用选项如下。
 
 - **`executable`**：默认 `"auto"`，自动探测 `PATH` 与 `%LOCALAPPDATA%\agy\bin\agy.exe`；若安装在非默认路径可填绝对路径。
 - **`workspace_dir`**：留空时默认使用 `<plugin_data_dir>/workspace` 作为隔离工作区。**切勿指向 AstrBot `data/` 或业务代码目录**（插件会校验工作区根目录仅允许 `.media_cache` 和 `.agents`，脏目录会拒绝启动）。

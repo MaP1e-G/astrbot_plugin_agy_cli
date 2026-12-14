@@ -124,6 +124,59 @@ class _HostContext:
 
 
 class TestHostCompatPluginLifecycle(unittest.IsolatedAsyncioTestCase):
+    async def test_policy_routing_with_optional_host_apis(self):
+        from types import SimpleNamespace
+
+        from agy_provider.config import RuntimeConfigStore
+        from agy_provider.permission_source import PermissionRuntime, bind_event, clear_event
+        from agy_provider.permission_store import PermissionStore
+        from agy_provider.permission_web import PermissionAPI
+        from agy_provider.permissions import PermissionSet, Profile
+
+        routes = []
+        host = SimpleNamespace(
+            astrbot_config_mgr=SimpleNamespace(get_conf_info=lambda _: {"id": "group"}),
+            register_web_api=lambda path, *_: routes.append(path),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            store = PermissionStore(Path(directory))
+            store.save(
+                PermissionSet(
+                    profiles=(
+                        Profile("text", "Text", (("search_web", False),)),
+                        Profile("other", "Other", (("read_url", False),)),
+                    ),
+                    bindings=(("group", "text"),),
+                    fallback_id="other",
+                )
+            )
+            runtime = PermissionRuntime(PermissionStore(Path(directory)), host)
+            api = PermissionAPI(
+                host, runtime.store, RuntimeConfigStore(), lambda: [], Path(directory)
+            )
+            api.register()
+            try:
+                from astrbot.api.web import json_response, request
+            except ImportError:
+                self.assertFalse(routes)
+            else:
+                self.assertTrue(callable(json_response) and request is not None)
+                self.assertEqual(len(routes), 4)
+
+            async def selected():
+                policies, config_id, blocked = runtime.capture()
+                self.assertFalse(blocked)
+                return policies.select(config_id).id
+
+            self.assertEqual(await selected(), "other")
+            bind_event(host, SimpleNamespace(unified_msg_origin="test:GroupMessage:123"))
+            try:
+                self.assertEqual(await selected(), "text")
+                self.assertEqual(await asyncio.create_task(selected()), "other")
+            finally:
+                clear_event()
+            self.assertEqual(await selected(), "other")
+
     async def test_real_main_handlers_reflection_and_admin_filters(self) -> None:
         import main as main_mod
 
@@ -285,6 +338,7 @@ class TestHostCompatPluginLifecycle(unittest.IsolatedAsyncioTestCase):
             legacy_path = Path(td) / "legacy_config.json"
             legacy_payload = {
                 "executable": "D:/tools/agy.exe",
+                "cli_runtime": {"agent": "old-custom-agent"},
                 "workspace_dir": "D:/agy_ws",
                 "default_effort": "high",
                 "enabled_mcp_servers": ["memewiki", "google_lens"],
@@ -306,6 +360,7 @@ class TestHostCompatPluginLifecycle(unittest.IsolatedAsyncioTestCase):
             loaded = AstrBotConfig(config_path=str(legacy_path), schema=schema)
             runtime_cfg = PluginRuntimeConfig.from_mapping(loaded)
 
+            self.assertNotIn("agent", loaded["cli_runtime"])
             self.assertEqual(runtime_cfg.executable, "D:/tools/agy.exe")
             self.assertEqual(runtime_cfg.workspace_dir, "D:/agy_ws")
             self.assertEqual(runtime_cfg.default_effort, "high")

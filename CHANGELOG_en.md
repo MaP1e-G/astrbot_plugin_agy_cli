@@ -12,6 +12,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- [Session permissions](docs/en/configuration.md#session-permissions) support AstrBot configuration IDs, a fallback, three templates and draft previews. Administrators can restrict URL reads, native MCP, Bridge and multimodal inputs.
+- **Native search restriction** — Search denial combines an internal tool allowlist, a deny hook and pre-send checks. New models require no allowlist update. A different or unknown CLI version only triggers a log warning. Failed runtime checks still block the turn. See [Windows requirements](docs/en/configuration.md#session-permissions).
+
+### Removed
+
+- **Breaking change** — Removed custom agy Agent selection via `cli_runtime.agent` and `custom_extra_body.agent`. Review model and AstrBot tool permissions before upgrading if the previous Agent restricted tools. Agent files and AstrBot personas remain intact. See the [upgrade notes](docs/en/configuration.md).
+
 ### Roadmap
 - Optimize subprocess overhead for high-frequency stateless image captioning (`provider_ltm_settings.image_caption_provider_id`), such as per-model concurrency limits, optional lightweight stateless reuse, or small-sticker throttling.
 - Convert QQ forwarded animated GIFs into 3×3 keyframe montages or short MP4 clips for multi-frame comprehension.

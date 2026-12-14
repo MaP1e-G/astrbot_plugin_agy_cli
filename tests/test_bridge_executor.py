@@ -76,6 +76,47 @@ async def invoke(setup):
     return await executor.execute_bridge_tool(slot, binding, "query", {}, asyncio.Event())
 
 
+@pytest.mark.parametrize("group", [True, False])
+async def test_scoped_route_through_hooks_generator_and_children(setup, monkeypatch, group):
+    from agy_provider import permission_source as src
+
+    _, binding, tool, _ = setup
+    host = binding.run_context.context.context
+    host.astrbot_config_mgr = SimpleNamespace(get_conf_info=lambda umo: {"id": umo})
+    binding.event.unified_msg_origin = "group" if group else "private"
+    binding.event._execution_active = True
+    binding.is_group_chat = group
+    monkeypatch.setattr(executor, "group_policy_block_reason", AsyncMock(return_value=""))
+    observed, detached = [], []
+    release = asyncio.Event()
+
+    async def child(wait=False):
+        if wait:
+            await release.wait()
+        return src.config_id(host)
+
+    async def hook(*_):
+        observed.append(src.config_id(host))
+
+    async def handler(event):
+        observed.append(await asyncio.create_task(child()))
+        detached.append(asyncio.create_task(child(True)))
+        event._execution_active = False
+        assert src.config_id(host) is None
+        event._execution_active = True
+        yield "done"
+        observed.append(src.config_id(host))
+
+    tool.handler = handler
+    monkeypatch.setattr(executor, "_hook", hook)
+    result = await invoke(setup)
+    release.set()
+    assert await asyncio.gather(*detached) == [None]
+    assert not result["isError"]
+    assert observed == [binding.event.unified_msg_origin] * 4
+    assert src.config_id(host) is None
+
+
 async def test_4294_permission_signature_and_safe_denial(setup, monkeypatch):
     _, binding, tool, manager = setup
     tool.handler = AsyncMock(return_value="ok")
@@ -301,6 +342,13 @@ async def test_image_result_is_ingested_under_the_bound_session(setup, tmp_path)
     assert image_file.as_posix() in response["content"][0]["text"]
     assert not old.exists()
     assert protected.is_dir()
+    from agy_provider.media import ImageBudget
+
+    binding.image_budget = ImageBudget(1)
+    assert binding.image_budget.take("direct")
+    response = await invoke(setup)
+    assert binding.image_budget.notice in response["content"][0]["text"]
+    assert binding.image_budget.permission_denied
 
 
 @pytest.mark.parametrize(

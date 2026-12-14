@@ -73,7 +73,7 @@ To unmount, disable the plugin in AstrBot WebUI first, then use Command Prompt t
 
 ## 4. Recommended Optional Settings
 
-Open **Plugins → Antigravity CLI Provider → Configuration** (organized into 7 collapsible groups in the WebUI; see [Configuration Reference](configuration.md) for all 42 options). The most commonly adjusted keys are:
+Open **Plugins → Antigravity CLI Provider → Configuration**. The WebUI organizes 41 options into 7 collapsible groups. The [Configuration Reference](configuration.md) covers all options. The following settings are commonly adjusted.
 
 - **`executable`**: Defaults to `"auto"` (probes `PATH` and Windows `%LOCALAPPDATA%\agy\bin\agy.exe`); set an absolute path if installed elsewhere.
 - **`workspace_dir`**: Leave blank to use `<plugin_data_dir>/workspace`. **Never point this at AstrBot `data/` or a project directory** — startup refuses any workspace root containing entries other than `.media_cache` and `.agents`.

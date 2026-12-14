@@ -98,6 +98,43 @@ async def test_provider_init_abstract_contract_and_no_live_source_mutation(
     assert p_text_only.provider_config["modalities"] == ["text"]
 
 
+async def test_removed_agent_never_reaches_cli(tmp_path, fake_process_factory, caplog):
+    make_factory, spawned = fake_process_factory
+
+    def builder(*_):
+        return FakeAgyProcess(
+            scripted_turns=[
+                [{"event": "result", "result": {"status": "SUCCESS", "response": "ok"}}]
+            ]
+        )
+
+    source = {
+        "id": "p1",
+        "model": "m1",
+        "custom_extra_body": {"agent": "private-agent", "effort": "low"},
+    }
+    original = copy.deepcopy(source)
+    provider, _ = _make_provider(
+        tmp_path,
+        source,
+        process_factory=make_factory(builder),
+        runtime_overrides={"cli_runtime": {"agent": "private-global"}},
+    )
+    try:
+        await provider.test()
+        await provider.test()
+        assert len(spawned) == 2
+        for args, _, _ in spawned:
+            assert "--agent" not in args
+            assert args[args.index("--effort") + 1] == "low"
+        assert provider.provider_config["custom_extra_body"] == {"effort": "low"}
+        assert source == original
+        assert caplog.text.count("custom_extra_body.agent") == 1
+        assert "private-agent" not in caplog.text and "private-global" not in caplog.text
+    finally:
+        await provider.terminate()
+
+
 async def test_get_models_parses_tsv_stdout_only_and_handles_failures(tmp_path: Path) -> None:
     calls: list[tuple[list[str], dict[str, str], float]] = []
 

@@ -18,7 +18,7 @@ from astrbot.api.star import Context, Star
 from astrbot.core.provider.register import provider_cls_map, provider_registry
 
 if __package__:
-    from .agy_provider import bridge_context
+    from .agy_provider import bridge_context, permission_source
     from .agy_provider.attachment_sources import (
         bind_attachment_sources,
         clear_attachment_sources,
@@ -32,6 +32,8 @@ if __package__:
         PROVIDER_TYPE_NAME,
         migrate_legacy_plugin_config_file,
     )
+    from .agy_provider.permission_store import PermissionStore
+    from .agy_provider.permission_web import PermissionAPI
     from .agy_provider.provider import (
         RUNTIME_CONFIG_STORE,
         AgyCliProvider,
@@ -42,7 +44,7 @@ if __package__:
     )
     from .agy_provider.security import prune_bridge_workspaces
 else:
-    from agy_provider import bridge_context
+    from agy_provider import bridge_context, permission_source
     from agy_provider.attachment_sources import (
         bind_attachment_sources,
         clear_attachment_sources,
@@ -56,6 +58,8 @@ else:
         PROVIDER_TYPE_NAME,
         migrate_legacy_plugin_config_file,
     )
+    from agy_provider.permission_store import PermissionStore
+    from agy_provider.permission_web import PermissionAPI
     from agy_provider.provider import (
         RUNTIME_CONFIG_STORE,
         AgyCliProvider,
@@ -93,9 +97,12 @@ def _resolve_plugin_data_dir() -> Path:
     try:
         from astrbot.api.star import StarTools
 
-        return Path(StarTools.get_data_dir("astrbot_plugin_agy_cli"))
-    except Exception:
+        get_data_dir = StarTools.get_data_dir
+    except (ImportError, AttributeError):
         return Path.cwd() / ".tmp_plugin_data" / "astrbot_plugin_agy_cli"
+    # A failed lookup of an existing installation cannot be treated as a
+    # fresh install with no policies in a different directory.
+    return Path(get_data_dir("astrbot_plugin_agy_cli"))
 
 
 _HANDOFF_ATTR = "_agy_cli_reload_handoff"
@@ -149,6 +156,7 @@ class Main(Star):
         self._call_log_service = CallLogService()
         self._bridge: BridgeService | None = None
         self._lifecycle_lock = asyncio.Lock()
+        self._policies: PermissionStore | None = None
 
     async def initialize(self) -> None:
         """Publish plugin runtime config, register adapter, and rebind instances on hot reload."""
@@ -164,6 +172,24 @@ class Main(Star):
     async def _initialize(self) -> None:
         runtime_cfg = RUNTIME_CONFIG_STORE.update(getattr(self, "config", None))
         plugin_data_dir = _resolve_plugin_data_dir()
+        if self._policies:
+            await asyncio.to_thread(self._policies.close)
+        self._policies = await asyncio.to_thread(PermissionStore, plugin_data_dir)
+        RUNTIME_CONFIG_STORE.permissions = permission_source.PermissionRuntime(
+            self._policies, self.context
+        )
+        if self._policies.state.status not in ("new", "ok"):
+            logger.warning("AGY CLI 权限配置异常 (%s)，请检查管理页。", self._policies.state.status)
+        try:
+            PermissionAPI(
+                self.context,
+                self._policies,
+                RUNTIME_CONFIG_STORE,
+                self._iter_managed_providers,
+                plugin_data_dir,
+            ).register()
+        except Exception as exc:
+            logger.warning("AGY CLI 管理页不可用 (%s)", type(exc).__name__)
         # One startup migration also runs with Bridge disabled and before any chat.
         # Live leases survive until their process exits; later maintenance retries them.
         try:
@@ -258,6 +284,9 @@ class Main(Star):
             await self._terminate()
 
     async def _terminate(self) -> None:
+        if self._policies:
+            await asyncio.to_thread(self._policies.close)
+        permission_source.clear_event()
         try:
             pm = getattr(self.context, "provider_manager", None)
             if pm is not None:
@@ -302,6 +331,7 @@ class Main(Star):
     @filter.on_llm_request()
     async def on_agy_llm_request(self, event: AstrMessageEvent, req: Any) -> None:
         """Bind active chat event so AgyCliProvider can push pre-tool progress messages."""
+        permission_source.bind_event(self.context, event)
         bind_attachment_sources(event, req)
         umo = getattr(event, "unified_msg_origin", None)
         bind_canonical_session(
@@ -371,6 +401,7 @@ class Main(Star):
         async def on_agy_agent_done(
             self, event: AstrMessageEvent, run_context: Any, resp: Any
         ) -> None:
+            permission_source.clear_event()
             clear_canonical_session()
             bridge_context.clear_context()
             clear_attachment_sources()
@@ -379,6 +410,7 @@ class Main(Star):
     async def on_agy_llm_response(self, event: AstrMessageEvent, resp: Any) -> None:
         """Clean up any unconsumed task-local event binding after the LLM call completes."""
         del event, resp
+        permission_source.clear_event()
         clear_canonical_session()
         bridge_context.clear_context()
         clear_active_llm_event()

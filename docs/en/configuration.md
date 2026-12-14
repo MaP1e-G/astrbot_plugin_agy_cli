@@ -4,13 +4,45 @@
 
 # Configuration Reference
 
-`astrbot_plugin_agy_cli` has two configuration layers: **plugin-level global settings** (edited in AstrBot WebUI plugin settings, defined in `_conf_schema.json`) and **provider / per-model settings** (edited in AstrBot's Model Providers panel). Saving plugin settings triggers hot reload automatically without restarting AstrBot.
+Plugin settings and per-model overrides define the available capabilities. Editing plugin settings triggers a hot reload. [Session permissions](#session-permissions) can further restrict each AstrBot configuration. Saving a policy affects subsequent requests.
+
+<a id="session-permissions"></a>
+
+## Session permissions (in development)
+
+Open **Extensions → AGY CLI** in the sidebar. The plugin gear opens global settings. If the plugin is enabled but the entry is missing, check its installation path. AstrBot 4.30.3 ignores pages resolving outside the plugins directory, including Windows junctions pointing to external checkouts. For local testing, move the junction outside the plugins directory for safekeeping, copy the runtime files into a regular `data/plugins/astrbot_plugin_agy_cli/` directory, reload the plugin and refresh the dashboard. Avoid installing a ZIP over a junction.
+
+> **Requirements for denying native search** — Text and image templates deny native search by default. This currently requires Windows `agy.exe`, an explicit model, page access disabled, no CLI sandbox and no existing workspace `.agents/hooks.json`. Keep any sandbox or custom hooks your deployment requires. New models need no allowlist update. The tested agy version is 1.5.30. A different or unreadable version only triggers an AstrBot log warning.
+>
+> Preview checks static settings only. Before sending chat content on a cold start, the plugin checks the internal agent, exact requested model and working directory reported by the CLI. It verifies the agent definition and hook file before each send. Failed checks block the turn. A future CLI might change tool filtering or hook behavior while keeping the same startup protocol. These checks may miss that change. Retest search denial in a test chat after upgrading.
+>
+> The internal agent allows only the required native reading tool, with an additional hook denying `search_web`. The CLI does not expose an independently verifiable effective tool list. A hook that crashes can allow search on its own. Choosing **Inherit** permits native search. Denying page access only limits direct URL reads. Neither setting controls network access by authorized third-party tools.
+
+1. Map chats to base configurations in AstrBot. In **Extensions → AGY CLI**, create a policy. **Blank** inherits everything. **Text chat** disables web access, both tool lists and all media. **Image chat** additionally inherits image support. **Web Q&A** inherits page access and search only. Text and image templates trigger the search limitation above. Templates only initialize a draft.
+2. Open **Bindings**. Choose one policy per configuration and a fallback. Bindings use IDs. Copied or recreated configurations start unbound. Unbound, expired or unidentified calls use the fallback. Leave it empty to inherit model and plugin settings. A bound policy applies on its own. Copies start without bindings. Resolve every reference before deleting a policy.
+3. Use **Preview** to choose a model, configuration and chat type or simulate an unbound policy without calling a model. Review affected configurations before saving. A stale editor retains its draft on conflict. Record your changes before reloading.
+
+| Controls | Behavior |
+| --- | --- |
+| Page access and web search | Inherit or deny independently, subject to the search limitation above |
+| Native MCP servers and AstrBot Bridge tools | Each list intersects with model permissions. Empty lists deny all. Group and private chats share the policy list but keep separate model and host checks. Preview shows candidates only. Remove and save a changed origin before selecting it again |
+| Images and images per turn | Current input and Bridge images share a budget. Forwarded images also have a separate cap. History is counted per original turn. Independent caption calls have separate budgets. Existing descriptions remain available |
+| Video and audio, individual sizes and durations | Separate switches. Blank inherits. Sizes use MiB. Zero adds no duration limit. An explicit finite duration skips media of unknown length |
+| Files, file size, extensions and non-image attachment count | Extensions are intersected. An empty set blocks files. Smaller size, count and nonzero duration limits win |
+
+**Scope and recovery**. Host dispatch and caption tests used AstrBot 4.30.3. 4.29.4 was tested for plugin loading and page SDK interactions. 4.24.0 lacks the required dashboard authentication API. It loads the provider and applies saved policies, with an upgrade notice in the dashboard. Requests without reliable session evidence use the fallback. Stateless calls cannot use Bridge. Connectivity checks skip session bindings but still stop on unrecoverable policy data. Other providers, host fallback and actions inside external tools are outside this provider's control.
+
+Back up `permissions/` and `permissions.commit` together in the plugin data directory. At startup the provider tries `permissions/profiles.json`, then a backup matching the committed revision and digest. Review and save a recovered backup to repair the main file. On unrecoverable damage, requests stop. Preserve the damaged records, restore a consistent backup and reload, or explicitly rebuild policies in the editor. Removing every record looks like a fresh installation. Downgrading to a release without policies removes these restrictions.
 
 ---
 
 ## 1. Plugin-Level Global Settings
 
-Plugin settings are organized into **7 collapsible groups** in the AstrBot WebUI (the first core runtime group expands by default; the remaining 6 specialized groups start collapsed). Legacy flat config files are migrated automatically and atomically to the grouped structure on plugin load.
+Plugin settings are organized into **7 collapsible groups** in the AstrBot WebUI. The first group expands by default. The plugin automatically migrates supported legacy settings into these groups on load.
+
+> **Upgrading from v1.2.0 or earlier** — The plugin no longer selects a custom agy Agent. Its instructions and tool restrictions will no longer apply. If you relied on those restrictions, review model and AstrBot tool permissions before upgrading. AstrBot personas and custom Agent files stay intact.
+>
+> Migration removes the old global `agent` and `cli_runtime.agent` keys. The plugin ignores `custom_extra_body.agent` without rewriting saved model settings. Nonblank values trigger a log warning. Remove the obsolete field from the model's extra request body to prevent warnings on subsequent loads.
 
 ### Runtime & Model Defaults (`cli_runtime`, expanded by default)
 
@@ -19,7 +51,6 @@ Plugin settings are organized into **7 collapsible groups** in the AstrBot WebUI
 | `executable` | `string` | `"auto"` | Path to the `agy` binary. `"auto"` probes `PATH` and Windows `%LOCALAPPDATA%\agy\bin\agy.exe`, or specify an absolute path. |
 | `workspace_dir` | `string` | `""` | Fixed working directory (`cwd`) for `agy` subprocesses. Blank defaults to `<plugin_data_dir>/workspace`. Only `.media_cache` and `.agents` are allowed in the root; never point at AstrBot `data/` or business folders. |
 | `default_effort` | `string` | `""` | Global default `--effort` tier: `""` (model default), `low`, `medium`, `high`, `xhigh`, or `max`. Automatically avoids conflicts with model-name suffixes and falls back if unsupported. |
-| `agent` | `string` | `""` | Optional global `--agent` name passed to `agy`; overridable per model via `custom_extra_body.agent`. |
 
 ### Security Boundaries & Native MCP (`security_and_mcp`)
 
@@ -124,7 +155,6 @@ Default file extensions (30 items):
 | `proxy` | Provider | HTTP/HTTPS proxy URL (e.g. `http://127.0.0.1:7897`) injected into both `agy` subprocesses and the media downloader. |
 | `timeout` | Provider | Total per-turn timeout in seconds (default `180`). |
 | `custom_extra_body.effort` (or `reasoning_effort`) | Per-model | Overrides global `default_effort`. If the model slug also carries an effort suffix, the suffix is stripped cleanly before passing `--effort`. |
-| `custom_extra_body.agent` | Per-model | Overrides global `agent`. |
 | `custom_extra_body.enable_url_read` | Per-model | Boolean override for global `enable_url_read`. |
 | `custom_extra_body.enabled_mcp_servers` | Per-model | String array (or comma-separated string) overriding global `enabled_mcp_servers`. Setting `[]` both denies `mcp(*)` in `--settings` and switches `agy` to a clean no-MCP workspace (`workspace_nomcp`) so workspace MCP subprocesses are never spawned on cold start — ideal for a dedicated group image-captioning model (`provider_ltm_settings.image_caption_provider_id`). |
 

@@ -47,6 +47,10 @@
 
 With `bridge_enabled` on, stateful private chats use `enabled_bridge_tools`. For group chats, also enable `bridge_allow_group_chat` and set `enabled_group_bridge_tools`. Both lists default to empty. Members of a group reuse one warm process. The bridge checks each call with the active speaker’s permissions and blocks host `admin` tools for everyone in the group. Before adding a tool, confirm it reads only information shared by that group. Administrators can inspect both lists and blocked reasons with `/agy tools`. [Configuration](docs/en/configuration.md) · [Permissions and trust](docs/en/architecture.md)
 
+## Session permissions (in development)
+
+Open **Extensions → AGY CLI** to bind a policy to an AstrBot configuration and preview group and private chats. Unbound configurations and unidentified calls use the fallback. Text and image templates deny native search. Search denial currently supports Windows and accepts new models. **CLI version changes only trigger a warning. Failed runtime checks still pause chat.** See [configuration and recovery](docs/en/configuration.md#session-permissions).
+
 ## Quick start
 
 1. **Prepare `agy` CLI**: Ensure the official `agy` CLI is installed and signed in on the host (`agy --version` and `agy models` succeed in your terminal).

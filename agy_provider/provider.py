@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import sys
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +30,7 @@ from .config import (
     prepare_provider_config,
     resolve_effective_provider_options,
 )
+from .permission_source import _connectivity
 from .protocol import sanitize_internal_media_paths
 from .runner import AgyProcessPool, CallLogRecorder, ProcessFactoryFn
 from .security import McpDiscoveryRoots
@@ -392,6 +394,16 @@ class AgyCliProvider(Provider):
         """Execute a non-streaming turn via AgyProcessPool."""
         del func_tool, tool_calls_result, tool_choice
         conversation_id, abort_signal, persist = self._extract_turn_kwargs(kwargs)
+        # AstrBot 4.30 passes an unrelated UUID and no task tag to passive captions.
+        # Only use caller identity to suppress work; it can never grant permission.
+        runtime = self._config_store.permissions
+        if runtime and image_urls and not persist and not contexts and not extra_user_content_parts:
+            origin = sys._getframe(1).f_code
+            if origin.co_qualname == "GroupChatContext.get_image_caption":
+                policies, cid, blocked = runtime.capture()
+                profile = policies.select(cid)
+                if blocked or (profile and "enable_image_read" in dict(profile.rules)):
+                    return LLMResponse(role="assistant", completion_text="")
         effective_session_id = self._canonicalize_session_id(session_id, persist)
         provider_id = str(self.provider_config.get("id") or "agy_cli")
         effective_model = (model or "").strip() or self.get_model()
@@ -546,14 +558,16 @@ class AgyCliProvider(Provider):
 
     async def test(self, timeout: float = 45.0) -> None:
         """Verify live connectivity; explicitly raise AgyProviderError on error or empty reply."""
-        resp = await asyncio.wait_for(
-            self.text_chat(
-                prompt="REPLY `PONG` ONLY",
-                session_id=None,
-                request_max_retries=1,
-                persist=False,
-            ),
-            timeout=timeout,
-        )
+        token = _connectivity.set(asyncio.current_task())
+        try:
+            async with asyncio.timeout(timeout):
+                resp = await self.text_chat(
+                    prompt="REPLY `PONG` ONLY",
+                    session_id=None,
+                    request_max_retries=1,
+                    persist=False,
+                )
+        finally:
+            _connectivity.reset(token)
         if resp.role == "err" or not (resp.completion_text or "").strip():
             raise AgyProviderError(resp.completion_text or "agy provider returned empty response")

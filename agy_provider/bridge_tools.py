@@ -88,6 +88,45 @@ def _catalog(host_tools_by_name: Mapping[str, Any], manager: Any) -> dict[str, A
     return result
 
 
+def tool_source(tool: Any) -> str:
+    """Stable identity for policy selections, including AstrBot resource wrappers."""
+    try:
+        resources = import_module("astrbot.core.resource_settings")
+    except ImportError:
+        return getattr(tool, "handler_module_path", None) or type(tool).__module__
+    ref = resources.tool_ref(tool)
+    return ref.source_id or getattr(tool, "handler_module_path", None) or ref.source
+
+
+def permission_origins(manager: Any) -> dict[str, str]:
+    """Detect collisions before the host reduces the catalog to one tool per name."""
+    registered = getattr(manager, "get_registered_tools", None)
+    legacy = getattr(manager, "func_list", None)
+    if callable(registered):
+        candidates = [*_catalog({}, None).values(), *registered()]
+    elif isinstance(legacy, (list, tuple)):
+        candidates = [*_catalog({}, None).values(), *legacy]
+    else:
+        candidates = _catalog({}, manager).values()
+    result: dict[str, str] = {}
+    for tool in candidates:
+        if classify_bridge_tool(tool)[0]:
+            origin = tool_source(tool)
+            result[tool.name] = origin if result.get(tool.name, origin) == origin else ""
+    return result
+
+
+def matches_origin(
+    name: str, inventory: Mapping[str, str], pins: Mapping[str, str], tool: Any = None
+) -> bool:
+    """Check the catalog before trusting a session's already de-duplicated tool."""
+    origin = inventory.get(name)
+    expected = pins.get("bridge_tools:" + name)
+    if not origin or (expected is not None and expected != origin):
+        return False
+    return tool is None or tool_source(tool) == origin
+
+
 def build_mcp_tool_schemas(
     allowed_tool_names: Collection[str], host_tools_by_name: Mapping[str, Any], manager: Any = None
 ) -> list[dict[str, Any]]:

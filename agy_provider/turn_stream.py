@@ -29,6 +29,7 @@ from .protocol import (
     sanitize_internal_media_paths,
     strip_sent_progress_prefix,
 )
+from .search_guard import DENIAL as SEARCH_DENIAL
 
 EMPTY_REPLY_FOLLOWUP_PROMPT = (
     "你上一条响应未返回任何正文内容。请直接给出最终文本回复，不要只输出思考或空内容。"
@@ -55,7 +56,7 @@ class PromptAttemptState:
     streamed_chunks: list[str] = field(default_factory=list)
     sent_progress_segments: list[str] = field(default_factory=list)
     post_progress_chunks: list[str] = field(default_factory=list)
-    turn_tool_errors: list[str] = field(default_factory=list)
+    turn_tool_errors: list[ParsedStreamEvent] = field(default_factory=list)
     turn_result: ParsedStreamEvent | None = None
     prior_usage: TokenUsage | None = None
     retry_without_effort: bool = False
@@ -66,6 +67,29 @@ class PromptAttemptState:
     tool_error_count: int = 0
     seen_tool_call_step_ids: set[str] = field(default_factory=set)
     seen_tool_error_step_ids: set[str] = field(default_factory=set)
+
+    def failure_response(self, message: str, *, delivered: bool) -> LLMResponse | None:
+        """Only suppress fallback after a reply, never for a progress notification alone."""
+        if delivered:
+            return LLMResponse(role="assistant", completion_text="", is_chunk=False)
+        if self.emitted_any_chunk:
+            return LLMResponse(role="err", completion_text=message, is_chunk=False)
+        return None
+
+    def pending_chunk(self, final: LLMResponse, media_root: Path) -> LLMResponse | None:
+        if not self.emitted_any_chunk or not self.suppressed_after_emit:
+            return None
+        suffix = compute_unsent_stream_suffix(
+            final.completion_text or "",
+            self.emitted_stream_chunks,
+            self.buffered_after_emit_chunks,
+            known_media_roots=(media_root,),
+        )
+        if not suffix:
+            return None
+        return LLMResponse(
+            role="assistant", result_chain=MessageChain([Comp.Plain(suffix)]), is_chunk=True
+        )
 
 
 def _record_tool_event(
@@ -252,6 +276,16 @@ async def stream_single_prompt(
         )
         return
 
+    guard = getattr(active_handle, "search_guard", None)
+    if guard:
+        await await_io(
+            asyncio.to_thread(guard.verify_files, active_handle.bridge_workspace.workspace_dir),
+            deadline=deadline,
+            clock=clock,
+            is_closing=is_closing,
+            shutdown_event=shutdown_event,
+            abort_signal=abort_signal,
+        )
     try:
         active_handle.proc.stdin.write(encode_user_message(prompt_text))
         if on_prompt_written is not None:
@@ -410,7 +444,7 @@ async def stream_single_prompt(
             current_full_step_text = ""
             await _flush_pre_tool_progress()
             if ev.kind == StreamEventKind.TOOL_ERROR and ev.tool_error:
-                state.turn_tool_errors.append(ev.tool_error)
+                state.turn_tool_errors.append(ev)
         elif ev.kind == StreamEventKind.THINKING:
             current_full_step_id = None
             current_full_step_text = ""
@@ -590,6 +624,33 @@ def compute_unsent_stream_suffix(
     return sanitize_internal_media_paths(suffix, known_media_roots=known_media_roots)
 
 
+def _ask_evidence(ev: ParsedStreamEvent) -> bool:
+    if ev.mcp_server or ev.tool_name == "call_mcp_tool":
+        # A remote tool can quote a native tool's error. Only the CLI's own
+        # MCP permission request is relevant here. Stderr is checked separately.
+        detail = ev.tool_error.lower()
+        return "user denied permission for mcp(" in detail or (
+            "user denied permission for call_mcp_tool(" in detail
+        )
+    return True
+
+
+def _native_denial(ev: ParsedStreamEvent, guarded: bool, deny_rules: tuple[str, ...]) -> bool:
+    """Tool output alone cannot establish which capability was denied."""
+    if ev.mcp_server or not ev.tool_name or ev.tool_name == "call_mcp_tool":
+        return False
+    if ev.tool_name == "search_web":
+        return guarded and SEARCH_DENIAL in ev.tool_error
+    marker = "matches user-configured deny rule:"
+    pos = ev.tool_error.lower().find(marker)
+    if pos < 0:
+        return False
+    rule = ev.tool_error[pos + len(marker) :].strip()
+    return rule.partition("(")[0] == ev.tool_name and (
+        rule in deny_rules or (rule == ev.tool_name and f"{rule}(*)" in deny_rules)
+    )
+
+
 def evaluate_turn_result(
     *,
     active_handle: Any,
@@ -605,6 +666,10 @@ def evaluate_turn_result(
     circuit_breaker: CircuitBreaker,
     on_usage: Callable[[TokenUsage], None] | None = None,
     known_media_roots: Sequence[str | Path] = (),
+    policy_active: bool = False,
+    deny_rules: tuple[str, ...] = (),
+    permission_denied: bool = False,
+    delivered: bool = False,
 ) -> LLMResponse | None:
     """Process a terminal RESULT event: return final LLMResponse, None to retry, or raise."""
     turn_result = attempt_state.turn_result
@@ -630,7 +695,7 @@ def evaluate_turn_result(
             stderr_delta=stderr_delta,
             runtime_cfg=runtime_cfg,
             num_turns=active_handle.num_turns,
-            emitted_any_chunk=attempt_state.emitted_any_chunk,
+            emitted_any_chunk=attempt_state.emitted_any_chunk or delivered,
             effort_retried=effort_retried,
             from_global_default=from_global_default,
         )
@@ -668,13 +733,42 @@ def evaluate_turn_result(
 
     # Empty SUCCESS response: check Ask denial BEFORE empty retry
     stderr_delta = active_handle.stderr_delta_since(attempt_state.stderr_start_seq)
-    ask_detail = detect_headless_ask_denial(attempt_state.turn_tool_errors, stderr_delta)
+    ask_detail = detect_headless_ask_denial(
+        (ev.tool_error for ev in attempt_state.turn_tool_errors if _ask_evidence(ev)), stderr_delta
+    )
+    denied = (
+        policy_active
+        and not is_stateless
+        and (
+            permission_denied
+            or ask_detail is not None
+            or any(
+                _native_denial(ev, bool(active_handle.search_guard), deny_rules)
+                for ev in attempt_state.turn_tool_errors
+            )
+        )
+    )
+    if delivered or denied:
+        # A second request or an exception could trigger duplicate delivery via host fallback.
+        already_sent = (
+            delivered or attempt_state.emitted_any_chunk or attempt_state.sent_progress_segments
+        )
+        return finalize_turn_success(
+            active_handle=active_handle,
+            turn_result=turn_result,
+            final_text="" if already_sent else "当前会话未开放此功能，暂时无法完成该请求。",
+            incoming_fps=incoming_fps,
+            clock=clock,
+            prior_usage=attempt_state.prior_usage,
+            on_usage=on_usage,
+        )
     if ask_detail is not None:
         _record_attempt_usage()
         raise AgyProviderError(f"agy 工具权限在 headless 模式下被拒绝: {ask_detail}")
 
     can_retry_empty = (
         not attempt_state.emitted_any_chunk
+        and not permission_denied
         and not is_stateless
         and active_handle.alive
         and runtime_cfg.empty_reply_retry

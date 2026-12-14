@@ -10,6 +10,15 @@
 
 ## [Unreleased]
 
+### 新增
+
+- [会话权限策略](docs/configuration.md#session-permissions)支持按 AstrBot 配置 ID 绑定、兜底、三种模板和草稿预览。管理员可限制网页读取、原生 MCP、Bridge 和多模态输入。
+- **原生搜索限制**　禁搜使用内部 Agent 工具白名单、拒绝 Hook 和发送前校验。取消模型白名单。CLI 版本与实测版本不同或无法识别时仅记录告警。仍需满足 [Windows 运行条件](docs/configuration.md#session-permissions)，校验失败时暂停该轮聊天。
+
+### 移除
+
+- **不兼容变更**　移除全局 `cli_runtime.agent` 和单模型 `custom_extra_body.agent` 的自定义 Agent 选择功能。如果原 Agent 限制了工具，升级前请核对模型和 AstrBot 的权限。原 Agent 文件与 AstrBot 人格不受影响。详见[升级说明](docs/configuration.md)。
+
 ### 后续规划（Roadmap）
 - 优化高频无状态图说（`provider_ltm_settings.image_caption_provider_id`）的子进程启动开销（如单模型并发上限覆盖、可选轻量无状态复用池或小表情包节流）。
 - 为 QQ 合并转发中的动图增加 3×3 关键帧拼贴或短 MP4 封装，改善多帧动态画面理解。

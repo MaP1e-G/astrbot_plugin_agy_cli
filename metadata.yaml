@@ -6,6 +6,10 @@ author: MaP1e-G
 repo: https://github.com/MaP1e-G/astrbot_plugin_agy_cli
 category: provider_adapter
 astrbot_version: ">=4.24.0"
+views:
+  - name: dashboard
+    target: plugin_page
+    title: AGY CLI
 support_platforms:
   - qq_official
   - qq_official_webhook

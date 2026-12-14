@@ -148,6 +148,7 @@ def _isolated_live_env() -> Iterator[LiveSecurityEnv]:
 def _make_live_provider(
     env: LiveSecurityEnv,
     *,
+    model: str = LIVE_MODEL,
     sandbox: bool = False,
     enabled_mcp_servers: list[str] | None = None,
 ) -> AgyCliProvider:
@@ -168,7 +169,7 @@ def _make_live_provider(
     provider_config: dict[str, Any] = {
         "id": f"agy_live_{env.uid}",
         "type": "agy_cli_chat_completion",
-        "model": LIVE_MODEL,
+        "model": model,
         "modalities": ["text", "image"],
     }
     return AgyCliProvider(

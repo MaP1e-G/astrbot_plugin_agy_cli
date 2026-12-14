@@ -14,7 +14,10 @@ from collections.abc import Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .permission_source import PermissionRuntime
 
 from astrbot.api import logger
 
@@ -30,7 +33,6 @@ CONFIG_GROUPS: dict[str, tuple[str, ...]] = {
         "executable",
         "workspace_dir",
         "default_effort",
-        "agent",
     ),
     "security_and_mcp": (
         "enable_url_read",
@@ -114,17 +116,31 @@ def flatten_plugin_config(raw: Mapping[str, Any] | None) -> dict[str, Any]:
     return flattened
 
 
+def _warn_removed_agent(key: str, *values: object) -> None:
+    if any(isinstance(value, str) and value.strip() for value in values):
+        logger.warning(
+            "AGY CLI 的自定义 Agent 设置 %s 已移除，旧值将被忽略。"
+            "如曾依赖该 Agent 限制工具，请检查模型及宿主权限。",
+            key,
+        )
+
+
 def migrate_legacy_flat_config(raw: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
-    """Migrate legacy top-level flat plugin keys into grouped ``CONFIG_GROUPS`` objects.
+    """Group legacy keys and retire both historical locations for the agent setting.
 
     Returns ``(migrated_dict, changed)``. Existing values already present inside a target group
     are preserved over legacy top-level keys, and unknown keys are left untouched.
     """
     legacy_keys = [key for key in raw if key in _FIELD_TO_CONFIG_GROUP]
-    if not legacy_keys:
+    runtime = raw.get("cli_runtime")
+    grouped_agent = isinstance(runtime, dict) and "agent" in runtime
+    if not legacy_keys and "agent" not in raw and not grouped_agent:
         return dict(raw), False
 
     migrated: dict[str, Any] = copy.deepcopy(dict(raw))
+    migrated.pop("agent", None)
+    if grouped_agent:
+        migrated["cli_runtime"].pop("agent")
     for field_name in legacy_keys:
         group_name = _FIELD_TO_CONFIG_GROUP[field_name]
         legacy_value = migrated.pop(field_name)
@@ -139,7 +155,7 @@ def migrate_legacy_flat_config(raw: Mapping[str, Any]) -> tuple[dict[str, Any], 
 
 
 def migrate_legacy_plugin_config_file(config_path: Path) -> bool:
-    """Atomically migrate an on-disk legacy flat plugin config JSON before AstrBot loads it.
+    """Atomically migrate the on-disk plugin config before AstrBot loads it.
 
     Returns ``True`` if the file was migrated and written, ``False`` otherwise.
     Never raises on I/O or JSON errors so plugin startup is never blocked.
@@ -158,6 +174,12 @@ def migrate_legacy_plugin_config_file(config_path: Path) -> bool:
     if not isinstance(parsed, dict):
         return False
 
+    runtime = parsed.get("cli_runtime")
+    _warn_removed_agent(
+        "cli_runtime.agent",
+        parsed.get("agent"),
+        runtime.get("agent") if isinstance(runtime, dict) else None,
+    )
     migrated, changed = migrate_legacy_flat_config(parsed)
     if not changed:
         return False
@@ -176,7 +198,7 @@ def migrate_legacy_plugin_config_file(config_path: Path) -> bool:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp_path, config_path)
-        logger.info("Migrated legacy flat plugin config to grouped schema: %s", config_path)
+        logger.info("Migrated legacy plugin config to current schema: %s", config_path)
         return True
     except OSError as exc:
         logger.warning("Failed to persist migrated plugin config %s: %s", config_path, exc)
@@ -392,7 +414,6 @@ class PluginRuntimeConfig:
     executable: str = "auto"
     workspace_dir: str = ""
     default_effort: str = ""
-    agent: str = ""
     max_warm_processes: int = 6
     max_turns_per_session: int = 80
     idle_ttl_seconds: int = 1800
@@ -467,7 +488,6 @@ class PluginRuntimeConfig:
             executable=executable,
             workspace_dir=_coerce_str(flat.get("workspace_dir"), ""),
             default_effort=_coerce_effort(flat.get("default_effort")),
-            agent=_coerce_str(flat.get("agent"), ""),
             max_warm_processes=_coerce_int(flat.get("max_warm_processes"), 6, minimum=1),
             max_turns_per_session=_coerce_int(flat.get("max_turns_per_session"), 80, minimum=1),
             idle_ttl_seconds=_coerce_int(flat.get("idle_ttl_seconds"), 1800, minimum=0),
@@ -515,6 +535,7 @@ class RuntimeConfigStore:
     """Thread-safe atomic store tracking plugin runtime config and reload generation."""
 
     def __init__(self, initial: PluginRuntimeConfig | None = None) -> None:
+        self.permissions: PermissionRuntime | None = None
         self._lock = threading.Lock()
         self._config = initial or PluginRuntimeConfig()
         self._generation = 0
@@ -560,6 +581,10 @@ def clamp_modalities(raw: object) -> list[str]:
 def prepare_provider_config(provider_config: Mapping[str, Any]) -> dict[str, Any]:
     """Deep-copy provider_config and clamp modalities without mutating caller dicts."""
     safe_config = copy.deepcopy(dict(provider_config))
+    extra = safe_config.get("custom_extra_body")
+    if isinstance(extra, Mapping) and "agent" in extra:
+        _warn_removed_agent("custom_extra_body.agent", extra["agent"])
+        safe_config["custom_extra_body"] = {k: v for k, v in extra.items() if k != "agent"}
     safe_config["modalities"] = clamp_modalities(safe_config.get("modalities"))
     return safe_config
 
@@ -662,7 +687,6 @@ def resolve_effective_provider_options(
     extra: Mapping[str, Any] = raw_extra if isinstance(raw_extra, Mapping) else {}
 
     effort = _extract_override_effort(extra)
-    agent = _coerce_str(extra.get("agent"), "") or runtime_config.agent
     enable_url_read = (
         extra["enable_url_read"]
         if isinstance(extra.get("enable_url_read"), bool)
@@ -713,7 +737,7 @@ def resolve_effective_provider_options(
 
     return EffectiveProviderOptions(
         effort=effort,
-        agent=agent,
+        agent="",  # Reserved for a plugin-managed agent. Never accept a user override.
         enable_url_read=enable_url_read,
         proxy=proxy,
         timeout=timeout,

@@ -17,7 +17,7 @@ from aiohttp import web
 from astrbot.api import logger
 
 from .bridge_context import BridgeChatIdentity
-from .media import MediaCacheManager
+from .media import ImageBudget, MediaCacheManager
 
 SUPPORTED_MCP_PROTOCOL_VERSIONS = ("2025-11-25", "2024-11-05")
 RpcId = str | int
@@ -43,6 +43,11 @@ class ActiveTurnBinding:
     had_tool_cancelled: bool = False
     media_cache: MediaCacheManager | None = None
     group_origin: str | None = None
+    image_budget: ImageBudget | None = None
+    permission_denied: bool = False
+    delivered: bool = False
+    policy_host: Any = field(default=None, repr=False)
+    tool_sources: tuple[tuple[str, str], ...] = ()
 
     @property
     def is_group_chat(self) -> bool:
@@ -322,6 +327,7 @@ class BridgeService:
                 if not isinstance(name, str) or not isinstance(args, dict):
                     return _rpc_error(rid, -32602, "Invalid tool call")
                 if name not in slot.allowed_tool_names or name not in bound.host_tools_by_name:
+                    bound.permission_denied = True
                     result = _error_result("Tool unavailable for this turn")
                 else:
                     result = await self._call(slot, bound, name, args, rid)

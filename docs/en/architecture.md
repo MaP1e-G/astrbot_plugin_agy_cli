@@ -90,6 +90,14 @@ AstrBot injects ephemeral blocks (`_no_save`), LivingMemory / RAG excerpts, and 
 
 ---
 
+## Session permissions
+
+`main.py` loads a `PermissionStore` per plugin instance. Providers share immutable snapshots. The state, catalog, preview and save handlers in `permission_web.py` use the Dashboard identity supplied by the host. A serialized writer checks the revision, verifies the backup and main document, then replaces `permissions.commit`. Stale callbacks reject writes after unload. Storage assumes one writer process per data directory.
+
+`permission_source.py` resolves the AstrBot base configuration ID from the active message scope or a trusted event. A bare `session_id` grants no permissions. Captioning and compression can inherit an origin while remaining stateless. AstrBot 4.30.3 lacks a caption task tag. The provider recognizes direct calls from `GroupChatContext.get_image_caption` only to skip disabled caption work. Caller detection cannot grant access.
+
+Preview and execution share `permissions.py`. Each request captures its policy before waiting on the session lock. Model and plugin limits apply first. Execution checks tool origins and host authorization. Warm reuse depends on effective settings, media scope and tools. Toggling images off and on rotates directories and keeps previous text available. Bridge images share the current input budget. Natural answers take priority. An explicit denial followed by an empty regular chat response can produce a short fallback. `search_guard.py` generates an internal agent allowlist and a deny hook. The version probe is cached by executable identity and only issues warnings. Cold starts check `init.agent/model/cwd` against the request, with no model allowlist. Each write rechecks both files. Failed checks block chat input. `init.tools` includes global tools and cannot independently confirm the effective list. See [limits and recovery](configuration.md#session-permissions).
+
 ## Bridge sessions and permissions
 
 In the managed workspace, `agy` starts the `astrbot_bridge` stdio adapter and exchanges a single-use credential for a process credential over `127.0.0.1`. Each turn binds its original event, host tools, and deadline. Access is revoked before the final response. Streaming `aclose()` after final delivery preserves the warm process. The next speaker in the same group gets a new turn binding. An authenticated tool call between turns permanently taints the slot and forces a fresh process and credential on the next turn. An idle `tools/list` or `ping` leaves the slot reusable.
