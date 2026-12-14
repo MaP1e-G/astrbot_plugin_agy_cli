@@ -198,3 +198,8 @@ async def test_search_preview_never_launches_cli(api, monkeypatch, model):
     status, preview = await api.handle("preview", "owner", request)
     assert status == 200 and preview["blocked"]
     assert preview["search_status"] == "local_hooks"
+    hooks.unlink()
+    original = type(hooks).is_symlink
+    monkeypatch.setattr(type(hooks), "is_symlink", lambda p: p == hooks or original(p))
+    status, preview = await api.handle("preview", "owner", request)
+    assert status == 200 and preview["search_status"] == "local_hooks"

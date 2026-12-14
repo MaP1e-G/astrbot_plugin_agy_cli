@@ -736,15 +736,17 @@ def evaluate_turn_result(
     ask_detail = detect_headless_ask_denial(
         (ev.tool_error for ev in attempt_state.turn_tool_errors if _ask_evidence(ev)), stderr_delta
     )
-    denied = (
-        policy_active
-        and not is_stateless
-        and (
-            permission_denied
-            or ask_detail is not None
-            or any(
-                _native_denial(ev, bool(active_handle.search_guard), deny_rules)
-                for ev in attempt_state.turn_tool_errors
+    # A verified Bridge refusal applies even when no chat policy is bound.
+    denied = not is_stateless and (
+        permission_denied
+        or (
+            policy_active
+            and (
+                ask_detail is not None
+                or any(
+                    _native_denial(ev, bool(active_handle.search_guard), deny_rules)
+                    for ev in attempt_state.turn_tool_errors
+                )
             )
         )
     )
@@ -768,7 +770,6 @@ def evaluate_turn_result(
 
     can_retry_empty = (
         not attempt_state.emitted_any_chunk
-        and not permission_denied
         and not is_stateless
         and active_handle.alive
         and runtime_cfg.empty_reply_retry

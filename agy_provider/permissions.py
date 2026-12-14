@@ -204,6 +204,12 @@ class PermissionDecision:
     restricted_fields: tuple[str, ...]
 
 
+def bridge_candidates(options: EffectiveProviderOptions, is_group: bool | None) -> tuple[str, ...]:
+    if is_group is None:
+        return ()
+    return options.enabled_group_bridge_tools if is_group else options.enabled_bridge_tools
+
+
 def resolve_permissions(
     provider: Mapping[str, Any],
     runtime: PluginRuntimeConfig,
@@ -271,9 +277,7 @@ def resolve_permissions(
         elif key == "mcp_servers":
             changed = filtered.enabled_mcp_servers != options.enabled_mcp_servers
         elif key == "bridge_tools":
-            changed = (is_group is True and group != options.enabled_group_bridge_tools) or (
-                is_group is False and private != options.enabled_bridge_tools
-            )
+            changed = bridge_candidates(filtered, is_group) != bridge_candidates(options, is_group)
         else:
             changed = True
         if changed:
@@ -286,6 +290,6 @@ def resolve_permissions(
         image_read=supports_image and "enable_image_read" not in rules,
         max_images_per_turn=max_images if isinstance(max_images, int) else None,
         search_web="search_web" not in rules,
-        bridge_tools=group if is_group is True else private if is_group is False else (),
+        bridge_tools=bridge_candidates(filtered, is_group),
         restricted_fields=tuple(restricted),
     )

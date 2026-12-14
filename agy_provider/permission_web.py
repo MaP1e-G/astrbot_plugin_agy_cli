@@ -18,7 +18,7 @@ from .permissions import (
     resolve_permissions,
     template_rules,
 )
-from .security import McpDiscoveryRoots, discover_mcp_servers
+from .security import McpDiscoveryRoots, discover_mcp_servers, filter_native_mcp
 
 BASE = "/astrbot_plugin_agy_cli/permissions/"
 MAX_BYTES = 2 * 1024 * 1024
@@ -93,10 +93,7 @@ class PermissionAPI:
         cfg = self.runtime.get()
         root = Path(cfg.workspace_dir) if cfg.workspace_dir else self.data_dir / "workspace"
         discovery = await asyncio.to_thread(discover_mcp_servers, McpDiscoveryRoots.default(root))
-        mcp = {}
-        for key, source in discovery.origins:
-            if key != "astrbot_bridge":
-                mcp[key] = source if key not in mcp else ""
+        mcp = discovery.native_origins()
         manager = self.host.get_llm_tool_manager()
         tools = bridge_tools.permission_origins(manager)
         return {"mcp_servers": mcp, "bridge_tools": tools}
@@ -140,10 +137,11 @@ class PermissionAPI:
             for field, items in inventory.items():
                 for name in selected.get(field, ()):
                     key = field + ":" + name
-                    # Keep unavailable selections inert. A new selection must still match
-                    # the origin shown in the editor, even when copied from a policy.
-                    source = prior.get(key, items.get(name))
-                    if not source or requested.get(key, source) != source:
+                    # Preserve a prior pin even when it is inert. Only an explicit
+                    # selection of the current unique origin may replace it.
+                    current = items.get(name)
+                    source = requested.get(key, prior.get(key, current))
+                    if not source or source not in (prior.get(key), current):
                         raise ValueError("unknown, changed or ambiguous tool")
                     pins[key] = source
             profiles.append(replace(profile, sources=tuple(sorted(pins.items()))))
@@ -177,7 +175,7 @@ class PermissionAPI:
         )
         if support == "check_on_start":
             root = Path(cfg.workspace_dir) if cfg.workspace_dir else self.data_dir / "workspace"
-            if (root / ".agents" / "hooks.json").exists():
+            if search_guard.has_local_hooks(root):
                 support = "local_hooks"
         values = _values(decision)
         profile = draft.select(config)
@@ -188,11 +186,7 @@ class PermissionAPI:
                     v for v in values[field] if bridge_tools.matches_origin(v, items, sources)
                 ]
                 continue
-            values[field] = [
-                v
-                for v in values[field]
-                if items.get(v) and sources.get(field + ":" + v, items[v]) == items[v]
-            ]
+            values[field] = list(filter_native_mcp(values[field], items, sources))
         return {
             "profile": decision.profile_id,
             "effective": values,
@@ -210,6 +204,7 @@ class PermissionAPI:
             if self.store.closed:
                 raise Conflict()
             if action == "state":
+                await asyncio.to_thread(self.store.refresh)
                 return 200, self._state()
             if action == "catalog":
                 return 200, await self._catalog()

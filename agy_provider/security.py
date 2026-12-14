@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import stat
 import sys
@@ -97,6 +98,24 @@ class McpDiscoveryResult:
     sources_hash: str
     workspace_server_ids: frozenset[str] = frozenset()
     origins: tuple[tuple[str, str], ...] = ()
+
+    def native_origins(self) -> dict[str, str]:
+        """An empty origin denotes a name with multiple registrations."""
+        items = {}
+        for name, source in self.origins:
+            if name != "astrbot_bridge":
+                items[name] = source if name not in items else ""
+        return items
+
+
+def filter_native_mcp(
+    names: Iterable[str], origins: Mapping[str, str], pins: Mapping[str, str]
+) -> tuple[str, ...]:
+    return tuple(
+        name
+        for name in names
+        if origins.get(name) and pins.get("mcp_servers:" + name, origins[name]) == origins[name]
+    )
 
 
 def atomic_write_bytes(target_path: Path, payload: bytes) -> None:
@@ -368,19 +387,32 @@ def ensure_bridge_workspace(
                     dest.chmod(mode)
                 directory = root / ("wb_" + digest.hexdigest()[:16])
                 _check_snapshot_path(directory)
+                if guard and directory.is_dir():
+                    try:
+                        guard.verify_files(directory)
+                    except AgyProviderError:
+                        # Other processes can still hold leases on the old directory.
+                        guard.verify_files(stage)
+                        directory = root / ("wb_" + secrets.token_hex(8))
+                        stage.rename(directory)
                 if not directory.exists():
                     try:
                         stage.rename(directory)
                     except OSError:
                         if not directory.is_dir():
                             raise
-            if len(_snapshot_cache) >= 128:
-                _snapshot_cache.pop(next(iter(_snapshot_cache)))
-            _snapshot_cache[key] = (signature, directory)
         _check_snapshot_path(directory)
         validate_clean_workspace(directory)
         if guard:
-            guard.verify_files(directory)
+            try:
+                guard.verify_files(directory)
+            except AgyProviderError:
+                # Fail this turn. Rebuild from trusted inputs on the next request.
+                _snapshot_cache.pop(key, None)
+                raise
+        if key not in _snapshot_cache and len(_snapshot_cache) >= 128:
+            _snapshot_cache.pop(next(iter(_snapshot_cache)))
+        _snapshot_cache[key] = (signature, directory)
         paths = WorkspacePaths(
             directory,
             directory / ".media_cache",

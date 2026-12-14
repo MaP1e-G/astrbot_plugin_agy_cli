@@ -307,6 +307,10 @@ async def test_forward_images_and_failed_loads(
 ):
     from agy_provider.media import MediaCacheManager
 
+    config = tmp_path / "ws/.agents/mcp_config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text('{"mcpServers":{"one":{"command":"mock"},"two":{"command":"mock"}}}')
+
     factory, _ = fake_process_factory
     provider, policies = setup(tmp_path, factory, monkeypatch)
     update(policies, {"max_images_per_turn": 2})

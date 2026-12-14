@@ -30,6 +30,27 @@ _INSTANCE = secrets.token_hex(8)
 DENIAL = "AGY_NATIVE_SEARCH_DISABLED"
 
 
+def has_local_hooks(workspace: Path) -> bool:
+    hooks = workspace / ".agents" / "hooks.json"
+    return hooks.exists() or _is_symlink_or_junction(hooks)
+
+
+def is_startup_notice(raw: bytes) -> bool:
+    """Allow short text banners only. Never skip EOF, JSON or a broken event."""
+    if not raw or len(raw) > 1024:
+        return False
+    line = raw.decode("utf-8").strip()
+    if not line:
+        return True
+    if not line[0].isalpha() or not line.isprintable():
+        return False
+    try:
+        json.loads(line)
+    except json.JSONDecodeError:
+        return True
+    return False
+
+
 class SearchUnavailable(AgyProviderError):
     def __init__(self, reason: str):
         self.reason = reason
@@ -160,7 +181,7 @@ class SearchGuard:
         except OSError as exc:
             raise SearchUnavailable("files") from exc
 
-    def verify_init(self, raw: bytes, workspace: Path, expected_model: str) -> None:
+    def verify_init(self, raw: bytes, workspace: Path, expected_model: str) -> str:
         # init.tools describes the global registry, including disabled tools.
         try:
             event = json.loads(raw)
@@ -172,7 +193,8 @@ class SearchGuard:
                 and init["model"] == expected_model
                 and Path(init["cwd"]).resolve(strict=True) == workspace
             ):
-                return
+                cid = event.get("conversation_id") or init.get("conversation_id")
+                return cid.strip() if isinstance(cid, str) else ""
         except (OSError, KeyError, TypeError, ValueError, RecursionError):
             pass
         raise SearchUnavailable("init")

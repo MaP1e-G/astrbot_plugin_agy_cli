@@ -62,7 +62,13 @@ from .context_sync import (
 )
 from .media import ImageBudget, ImageStats, MediaCacheManager, get_shared_attachment_leases
 from .permission_source import _connectivity
-from .permissions import PermissionDecision, PermissionSet, Profile, resolve_permissions
+from .permissions import (
+    PermissionDecision,
+    PermissionSet,
+    Profile,
+    bridge_candidates,
+    resolve_permissions,
+)
 from .protocol import UsageTracker
 from .search_guard import SearchGuard, SearchUnavailable
 from .security import (
@@ -74,6 +80,7 @@ from .security import (
     discover_mcp_servers,
     ensure_bridge_workspace,
     ensure_nomcp_workspace,
+    filter_native_mcp,
     init_workspace,
     is_valid_media_scope,
     prune_bridge_workspaces,
@@ -239,11 +246,7 @@ def _prepare_bridge(
     chat = context.chat_identity(allow_group=runtime.bridge_allow_group_chat)
     if chat is None:
         return None
-    names = (
-        options.enabled_group_bridge_tools
-        if chat.group_origin is not None
-        else options.enabled_bridge_tools
-    )
+    names = bridge_candidates(options, chat.group_origin is not None)
     sources = ()
     manager = getattr(context.host, "get_llm_tool_manager", None)
     if names and (profile or callable(manager)):
@@ -685,20 +688,12 @@ class AgyProcessPool:
         effective_mcp = (
             runtime_cfg.enabled_mcp_servers if enabled_mcp_servers is None else enabled_mcp_servers
         )
-        if sources:
-            expected = dict(sources)
-            effective_mcp = tuple(
-                name
-                for name in effective_mcp
-                if "mcp_servers:" + name not in expected
-                or [source for key, source in discovery.origins if key == name]
-                == [expected["mcp_servers:" + name]]
-            )
+        effective_mcp = filter_native_mcp(effective_mcp, discovery.native_origins(), dict(sources))
         exec_workspace_dir = workspace_dir
-        native_mcp = tuple(name for name in effective_mcp if name != "astrbot_bridge")
+        native_mcp = effective_mcp
         bridge_workspace = None
         if bridge_enabled_for_turn or guard:
-            if guard and (workspace_dir / ".agents" / "hooks.json").exists():
+            if guard and search_guard.has_local_hooks(workspace_dir):
                 # Do not replace or silently discard the operator's local hooks.
                 raise SearchUnavailable("local_hooks")
             bridge_workspace = ensure_bridge_workspace(
@@ -1041,16 +1036,23 @@ class AgyProcessPool:
         """Check the exact model passed to this process, including effort overrides."""
         guard = setup.search_guard
         assert guard is not None
+        init_deadline = min(deadline, self._clock() + 40)
         try:
-            raw = await await_io(
-                handle.proc.stdout.readline(),
-                deadline=min(deadline, self._clock() + 40),
-                clock=self._clock,
-                is_closing=lambda: self._closing,
-                shutdown_event=self._shutdown_event,
-                abort_signal=abort_signal,
-            )
-            guard.verify_init(raw, setup.workspace_dir, resolved.cli_model)
+            for _ in range(5):
+                raw = await await_io(
+                    handle.proc.stdout.readline(),
+                    deadline=init_deadline,
+                    clock=self._clock,
+                    is_closing=lambda: self._closing,
+                    shutdown_event=self._shutdown_event,
+                    abort_signal=abort_signal,
+                )
+                if not search_guard.is_startup_notice(raw):
+                    handle.agy_conversation_id = guard.verify_init(
+                        raw, setup.workspace_dir, resolved.cli_model
+                    )
+                    return
+            raise SearchUnavailable("init")
         except TimeoutError as exc:
             raise SearchUnavailable("init_timeout") from exc
         except (ValueError, OSError) as exc:

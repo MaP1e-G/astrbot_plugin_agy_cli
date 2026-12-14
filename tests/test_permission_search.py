@@ -38,11 +38,22 @@ def setup(tmp_path, factory, monkeypatch, *, case="ok", model="gemini-4-neon-low
             proc.finish(1)
         elif case == "malformed":
             proc.emit_stdout_event("not json")
+            proc.finish(1)
         else:
+            if case in ("banner", "flood", "wrong_event", "truncated"):
+                for _ in range(8 if case == "flood" else 1):
+                    proc.emit_stdout_event("Loading extension...")
+                if case == "wrong_event":
+                    proc.emit_stdout_event({"event": "assistant", "delta": "early"})
+                if case == "truncated":
+                    proc.emit_stdout_event('{"event": "init",')
+                init["conversation_id"] = "conv-guard-123"
             if case == "other_supported":
                 init["model"] = "gemini-4-hydrogen-medium"
-            elif case not in {"ok", "effort_retry"}:
+            elif case not in {"ok", "effort_retry", "banner", "wrong_event", "truncated", "flood"}:
                 init[case] = "unexpected"
+            if case == "banner":
+                first[-1]["result"].pop("conversation_id", None)
             proc.emit_stdout_event({"event": "init", "init": init})
         return proc
 
@@ -176,7 +187,34 @@ async def test_late_version_probe_preserves_request_epoch(
         await provider.terminate()
 
 
-@pytest.mark.parametrize("case", ["agent", "model", "other_supported", "cwd", "exit", "malformed"])
+async def test_guard_accepts_banner_and_retains_verified_cid(
+    tmp_path, fake_process_factory, monkeypatch
+):
+    factory, spawned = fake_process_factory
+    provider, _ = setup(tmp_path, factory, monkeypatch, case="banner")
+    try:
+        response = await provider.text_chat(session_id="chat", prompt="hello")
+        assert response.completion_text == "ok" and response.id == "conv-guard-123"
+        assert provider.pool.get_status()["warm_sessions"][0]["agy_cid_prefix"] == "conv-gua"
+        assert len(spawned[0][2].stdin_lines) == 1
+    finally:
+        await provider.terminate()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "agent",
+        "model",
+        "other_supported",
+        "cwd",
+        "exit",
+        "malformed",
+        "wrong_event",
+        "truncated",
+        "flood",
+    ],
+)
 async def test_invalid_start_never_writes_user_input(
     tmp_path, fake_process_factory, monkeypatch, case
 ):
@@ -220,6 +258,10 @@ async def test_approved_workspaces_and_warm_recheck(tmp_path, fake_process_facto
         hook.write_bytes(b"{}")
         assert "权限" in await ask("protected")
         assert len(proc.stdin_lines) == 2 and not provider._pool._warm_pool
+        assert await ask("recover") == "ok"
+        assert Path(spawned[-1][1]["cwd"]) != folder.parent
+        assert hook.read_bytes() == b"{}"
+        assert len(spawned) == 2 and len(spawned[-1][2].stdin_lines) == 1
         update(store, template_rules("image"))
         assert await ask("image") == "ok"
         cmd, kwargs, proc = spawned[-1]
@@ -248,7 +290,9 @@ async def test_missing_executable_or_page_access_never_spawns(
         await provider.terminate()
 
 
-@pytest.mark.parametrize("case", ["platform", "sandbox", "local_hooks", "missing_on_launch"])
+@pytest.mark.parametrize(
+    "case", ["platform", "sandbox", "local_hooks", "dangling", "missing_on_launch"]
+)
 async def test_unverified_combinations_never_launch_chat(
     tmp_path, fake_process_factory, monkeypatch, case
 ):
@@ -269,11 +313,14 @@ async def test_unverified_combinations_never_launch_chat(
     elif case == "local_hooks":
         hooks.parent.mkdir(parents=True, exist_ok=True)
         hooks.write_bytes(b'{"existing":{}}')
+    elif case == "dangling":
+        original = type(hooks).is_symlink
+        monkeypatch.setattr(type(hooks), "is_symlink", lambda p: p == hooks or original(p))
     try:
         result = await provider.text_chat(session_id="s", prompt="test")
         assert "权限" in result.completion_text
         assert not spawned and not provider._pool._pending_warm_spawns
-        assert len(probes) == {"local_hooks": 1, "missing_on_launch": 2}.get(case, 0)
+        assert len(probes) == {"local_hooks": 1, "dangling": 1, "missing_on_launch": 2}.get(case, 0)
         if case == "local_hooks":
             assert hooks.read_bytes() == b'{"existing":{}}'
     finally:

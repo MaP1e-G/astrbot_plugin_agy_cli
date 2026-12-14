@@ -64,6 +64,12 @@ window.addEventListener("message", ({data:m, source})=>{
   else if(m.endpoint==='permissions/save' && !state.document.revision){
     if (state.health==='blocked' && m.body.repair_token!=='test-repair') error="unconfirmed";
     state.document=m.body.draft??m.body;
+    const original=state.document.profiles[0];
+    original.rules.mcp_servers=['offline'];
+    original.sources['mcp_servers:offline']='workspace';
+    original.rules.bridge_tools.push('tool_13');
+    original.sources['bridge_tools:tool_13']='former';
+    state.document.bindings.retired=original.id;
     state.document.revision++;
     state.health='ok';
     data=state;
@@ -162,15 +168,31 @@ try {
   submit();
   await until(()=>!find('dialog').open);
   const state=await window.AstrBotPluginView.apiGet("permissions/state");
-  assert(state.document.profiles[0].rules.bridge_tools.join()==='tool_12','filter');
+  assert(state.document.profiles[0].rules.bridge_tools.join()==='tool_12,tool_13','filter');
   assert(state.document.fallback_id===id && state.document.bindings.club===id,'bindings');
-  click('copy');submit();
+  find('[data-action=forget][data-name="tool_13"]').click();
+  find('input[value=tool_13]').click();
+  click('copy');
+  assert(/跳过 1|omit 1/.test(find('dialog').textContent),'missing copy warning');
+  submit();
   assert(findAll('nav button')===2,'copy');
+  assert(!find('[data-name="offline"]'),'copied unavailable tool');
+  assert(find('[data-rule=mcp_servers]').value==='off','lost explicit deny');
+  assert(find('input[value=tool_13]')?.checked,'reselection did not update the origin');
+  assert(find('input[value=tool_12]')?.checked,'lost available tool');
   find('nav [data-i="0"]').click(); click('delete');submit();
   assert(find('dialog').open && find('#error').textContent,'must resolve references');
+  assert(![...document.querySelectorAll('dialog option')].some(o=>o.value===id),
+         'deleted policy still selectable');
+  const labels = [...document.querySelectorAll('dialog label')];
+  const retired = labels.find(el=>el.textContent.includes('retired'));
+  assert(retired && retired.querySelectorAll('option').length===2,
+         'cannot rebind a retired configuration');
   for (const s of document.querySelectorAll('dialog select')) s.value='';
   submit();fits();
-  click('save');submit();
+  click('save');
+  assert(find('dialog').textContent.includes('retired'),'missing removed binding');
+  submit();
   await until(()=>find('#error')?.textContent);
   assert(find('#error').textContent && !find('#save').disabled,'conflict');
   click('close');click('reset');submit();

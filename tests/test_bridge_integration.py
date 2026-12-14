@@ -75,6 +75,7 @@ async def test_provider_selects_chat_context(bridge_enabled, group_enabled, priv
         "changed",
         "collision",
         "unbound_collision",
+        "unbound_denied",
         "legacy_collision",
         "late_collision",
         "replacement",
@@ -177,7 +178,7 @@ async def test_private_turn_http_execution_and_port_release(
     try:
         await star.initialize()
         runtime.permissions = main.RUNTIME_CONFIG_STORE.permissions
-        if policy and policy != "unbound_collision":
+        if policy and policy not in {"unbound_collision", "unbound_denied"}:
             source = "other" if policy == "changed" else bridge_tools.tool_source(LocalTool())
             allowed = () if policy == "disabled" else ("lookup",)
             profile = Profile(
@@ -229,6 +230,18 @@ async def test_private_turn_http_execution_and_port_release(
                 token = (await response.json())["process_token"]
             rpc = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "lookup"}}
             headers = {"Authorization": "Bearer " + token}
+            if policy == "unbound_denied":
+                manager._check_tool_permission.return_value = "denied"
+                async with client.post(url + "/bridge/mcp", json=rpc, headers=headers) as response:
+                    assert (await response.json())["result"]["isError"]
+                proc.emit_stdout_event(
+                    {"event": "result", "result": {"status": "SUCCESS", "response": ""}}
+                )
+                final = await asyncio.wait_for(task, 4)
+                assert final.role == "assistant" and "未开放" in final.completion_text
+                assert len(spawned) == len(proc.stdin_lines) == 1
+                event.send.assert_not_awaited()
+                return
             if policy == "late_collision":
                 registered.append(other)
                 async with client.post(url + "/bridge/mcp", json=rpc, headers=headers) as response:

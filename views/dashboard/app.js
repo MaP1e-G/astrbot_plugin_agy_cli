@@ -171,8 +171,26 @@ function finish() {
   (focus?.offsetWidth ? focus : $("mobile"))?.focus({preventScroll:true});
 }
 
+function copyPolicy(original) {
+  const copy = structuredClone(original);
+  let skipped = 0;
+  for (const field of tools) {
+    if (!copy.rules[field]) continue;
+    const entries = new Map(catalog[field].map(x => [x.name, x]));
+    copy.rules[field] = copy.rules[field].filter(name => {
+      const key = field + ":" + name;
+      const entry = entries.get(name);
+      if (entry?.available && entry.source && copy.sources?.[key] === entry.source) return true;
+      delete copy.sources?.[key];
+      skipped++;
+      return false;
+    });
+  }
+  return {copy, skipped};
+}
+
 function edit(action) {
-  const currentCopy = current();
+  const {copy, skipped} = action === "copy" ? copyPolicy(current()) : {};
   const adding = action === "new";
   const rename = action === "rename";
   const value = adding ? "" : current().name + (rename ? "" : t(" 副本", " copy"));
@@ -184,6 +202,8 @@ function edit(action) {
     ["web", t("联网问答", "Web Q&A"), t("仅继承网页读取与搜索", "Inherit page access and search only")]
   ];
   dialog(titles[action], `
+    ${skipped ? note(t(`副本将跳过 ${skipped} 个不可用或来源无法核验的工具，原策略不变。`,
+      `The copy will omit ${skipped} unavailable or unverified tools. The original is unchanged.`)) : ""}
     ${adding ? `<fieldset class="templates"><legend>${t("从模板开始","Start from a template")}</legend>
       ${presets.map(([id,name,desc]) => `<label><input type="radio" name="preset" value="${id}" ${id==="blank"?"checked":""}>
       <span>${name}<small>${desc}</small></span></label>`).join("")}</fieldset>
@@ -197,8 +217,8 @@ function edit(action) {
     if (rename) current().name = name;
     else {
       selected = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2,"0")).join("");
-      const data = adding ? {rules:templates[form.get("preset")]} : currentCopy;
-      draft.profiles.push({...structuredClone(data), id:selected, name});
+      const data = adding ? {rules:structuredClone(templates[form.get("preset")])} : copy;
+      draft.profiles.push({...data, id:selected, name});
       tab = 0;
     }
     finish();
@@ -208,9 +228,10 @@ function edit(action) {
   };
 }
 
-function configs() {
+function configs(includeRemoved = false) {
   const all = new Map(catalog.configs.map(c => [c.id, c.name]));
-  for (const id of Object.keys(draft.bindings)) {
+  const bindings = includeRemoved ? {...saved.bindings, ...draft.bindings} : draft.bindings;
+  for (const id of Object.keys(bindings)) {
     if (!all.has(id)) all.set(id, t("已失效", "Missing") + " · " + id);
   }
   return [...all];
@@ -218,11 +239,13 @@ function configs() {
 
 function bindings(remove = false) {
   const remaining = choices().filter(([id]) => !remove || id !== selected);
+  const known = new Set(catalog.configs.map(c => c.id));
   const targets = configs().filter(([id]) => !remove || draft.bindings[id] === selected);
   if (!remove || draft.fallback_id === selected) targets.unshift([null, fallback()]);
   const rows = targets.map(([id, name], i) => {
     const value = id === null ? draft.fallback_id : Object.hasOwn(draft.bindings, id) ? draft.bindings[id] : "";
-    const items = [["", id === null ? inherit() : unbound()], ...remaining];
+    const available = id === null || known.has(id) ? remaining : remaining.filter(([key]) => key === value);
+    const items = [["", id === null ? inherit() : unbound()], ...available];
     if (remove) items.unshift([" ", t("请选择处理方式", "Choose replacement")]);
     return `<label class="row item"><span>${esc(name)}</span>
       <select name="b${i}">${options(items, remove ? " " : value || "")}</select></label>`;
@@ -309,12 +332,13 @@ function confirmSave() {
     const key = id !== null && Object.hasOwn(doc.bindings, id) ? doc.bindings[id] : doc.fallback_id;
     return doc.profiles.find(p => p.id === key);
   };
-  const rows = [[null, fallback()], ...catalog.configs.map(c => [c.id, c.name])];
+  const rows = [[null, fallback()], ...configs(true)];
   let blocked = false;
   const changes = rows.flatMap(([id, name]) => {
     const before = resolve(saved, id), after = resolve(draft, id);
     if (after?.rules.search_web === false) blocked = true;
-    if (JSON.stringify(before) === JSON.stringify(after) && saved.bindings[id] === draft.bindings[id]) return [];
+    const sameBinding = id === null || saved.bindings[id] === draft.bindings[id];
+    if (sameBinding && JSON.stringify(before) === JSON.stringify(after)) return [];
     return [`<div class="row item"><b>${esc(name)}</b>
       <span>${esc(before?.name ?? inherit())} → ${esc(after?.name ?? inherit())}</span></div>`];
   });

@@ -83,7 +83,10 @@ _QQ_FORWARD_MEDIA_SUFFIXES: tuple[str, ...] = (
 
 
 def _is_allowed_qq_forward_image_url(url: str) -> bool:
-    parsed = urlparse((url or "").strip())
+    try:
+        parsed = urlparse((url or "").strip())
+    except ValueError:
+        return False
     if parsed.scheme.lower() not in ("http", "https"):
         return False
     host = (parsed.hostname or "").lower().rstrip(".")
@@ -1268,6 +1271,20 @@ async def _render_message_text(
     forward_seen: dict[str, tuple[int, CachedMedia | None]] = {}
     first_announced: set[str] = set()
     counted_rejections: set[str] = set()
+
+    def block_forward(match: re.Match[str]) -> str:
+        url = html.unescape(match.group(1)).strip()
+        if not _is_allowed_qq_forward_image_url(url):
+            return match.group(0)
+        key = _qq_forward_image_dedup_key(url)
+        if budget.stats is not None and key not in counted_rejections:
+            counted_rejections.add(key)
+            budget.stats.observe("forward" if is_current_user_turn else "history", allowed=False)
+        if is_current_user_turn:
+            budget.permission_denied = True
+            return budget.notice
+        return "[历史图片]"
+
     image_part_count = sum(1 for p in msg.parts if p.kind == "image")
     orig_paths_by_ord = (
         _extract_astrbot_original_image_paths(msg.parts)
@@ -1304,26 +1321,8 @@ async def _render_message_text(
                         else notice_pattern(part.confirmed_notices)
                     ),
                 )
-                if budget.limit == 0 or (budget.limit is not None and not is_current_user_turn):
-                    if budget.stats is not None:
-                        for match in _QQ_FORWARD_IMAGE_ATTACH_RE.finditer(rendered_text):
-                            url = html.unescape(match.group(1)).strip()
-                            try:
-                                if not _is_allowed_qq_forward_image_url(url):
-                                    continue
-                                key = _qq_forward_image_dedup_key(url)
-                            except ValueError:
-                                continue
-                            if key not in counted_rejections:
-                                counted_rejections.add(key)
-                                budget.stats.observe(
-                                    "forward" if is_current_user_turn else "history", allowed=False
-                                )
-                    rendered_text, skipped = _QQ_FORWARD_IMAGE_ATTACH_RE.subn(
-                        budget.notice if is_current_user_turn else "[历史图片]", rendered_text
-                    )
-                    if skipped and is_current_user_turn:
-                        budget.permission_denied = True
+                if msg.role == "user" and budget.limit == 0:
+                    rendered_text = _QQ_FORWARD_IMAGE_ATTACH_RE.sub(block_forward, rendered_text)
                 elif extract_forward_images and msg.role == "user" and max_forward_images > 0:
                     rendered_text = await _annotate_qq_forward_images(
                         rendered_text,

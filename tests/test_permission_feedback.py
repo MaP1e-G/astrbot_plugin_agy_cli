@@ -11,7 +11,7 @@ from agy_provider.turn_stream import PromptAttemptState, evaluate_turn_result
 from tests.test_runner import _success_events
 
 
-def finish(channel, *, stateless=False, answer="", error=DENIAL):
+def finish(channel, *, stateless=False, answer="", error=DENIAL, policy=True, refused=False):
     handle = SimpleNamespace(
         usage_tracker=UsageTracker(),
         num_turns=0,
@@ -50,7 +50,8 @@ def finish(channel, *, stateless=False, answer="", error=DENIAL):
         empty_retry_used=0,
         clock=lambda: 1,
         circuit_breaker=None,
-        policy_active=True,
+        policy_active=policy,
+        permission_denied=refused,
         delivered=channel == "direct",
     )
 
@@ -66,6 +67,14 @@ def test_hook_denial_is_not_an_empty_retry():
     assert not finish("direct", error="").completion_text
     with pytest.raises(AgyProviderError):
         finish(None, stateless=True)
+
+
+def test_unbound_bridge_refusal_has_one_fallback_without_retry():
+    assert "未开放" in finish(None, policy=False, refused=True, error="").completion_text
+    assert finish(None, policy=False, refused=True, answer="reply").completion_text == "reply"
+    for channel in ("direct", "stream", "progress"):
+        assert not finish(channel, policy=False, refused=True).completion_text
+    assert finish(None, policy=False, error="ordinary failure") is None
 
 
 @pytest.mark.parametrize(

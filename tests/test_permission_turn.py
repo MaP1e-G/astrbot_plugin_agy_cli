@@ -42,6 +42,9 @@ def process(*args):
 
 
 async def test_decision_reaches_settings_and_reuse(tmp_path, fake_process_factory):
+    config = tmp_path / "ws/.agents/mcp_config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text('{"mcpServers":{"two":{"command":"mock"}}}')
     factory, spawned = fake_process_factory
     provider, store = install(tmp_path, factory(process), {"read_url": False, "mcp_servers": []})
     try:

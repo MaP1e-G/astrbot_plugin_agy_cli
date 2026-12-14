@@ -58,9 +58,52 @@ class PermissionStore:
         self._commit = None
         with _WRITE_LOCK:
             self.state = self._load()
+            self._verified = (
+                (self.state.policies.revision, self._commit)
+                if self.state.status in {"ok", "backup"}
+                else None
+            )
 
     def backup(self, revision: int) -> Path:
         return self.path.with_name(f"profiles.{revision % 2}.bak")
+
+    def refresh(self) -> State:
+        """Recheck disk on dashboard reads and writes, never on the chat hot path."""
+        with _WRITE_LOCK:
+            if self.closed:
+                raise Conflict()
+            previous, marker = self.state, self._commit
+            loaded = self._load()
+            revision = previous.policies.revision
+            # A live instance knows if it already had policies. Losing the entire
+            # directory or restoring an older commit must not re-enable inheritance.
+            if (
+                loaded.status == "blocked"
+                or loaded.policies.revision < revision
+                or (loaded.status == "new" and previous.status == "blocked")
+                or (
+                    self._verified is not None
+                    and loaded.policies.revision == self._verified[0]
+                    and self._commit != self._verified[1]
+                )
+            ):
+                token = previous.repair_token if self._commit == marker else None
+                loaded = State(
+                    PermissionSet(revision=max(revision, loaded.policies.revision)),
+                    "blocked",
+                    repair_token=token or secrets.token_hex(16),
+                )
+            else:
+                if loaded.status in {"ok", "backup"}:
+                    self._verified = (loaded.policies.revision, self._commit)
+                if (
+                    previous.status == "write_error"
+                    and marker == self._commit
+                    and loaded.status == "ok"
+                ):
+                    loaded = previous
+            self.state = loaded
+            return loaded
 
     def _load(self) -> State:
         revision = 0
@@ -105,6 +148,10 @@ class PermissionStore:
     ) -> PermissionSet:
         """Run in a worker thread. Readers never wait for disk and see one immutable generation."""
         with _WRITE_LOCK:
+            marker = self._commit
+            self.refresh()
+            if marker != self._commit:
+                raise Conflict()
             current = self.state.policies
             self.state.check_base(draft.revision, generation, repair_token)
             if self.closed or _read(self.marker) != self._commit:
@@ -114,7 +161,7 @@ class PermissionStore:
             new = replace(draft, revision=current.revision + 1)
             data = json.dumps(new.to_dict(), ensure_ascii=False, indent=2).encode()
             new = decode_profiles(data)
-            if self.state.status == "ok":
+            if self.state.status in {"ok", "write_error"}:
                 old = _read(self.path)
                 if not old or _digest(old) != json.loads(self._commit)["sha256"]:
                     raise Conflict()
@@ -142,6 +189,7 @@ class PermissionStore:
                     self.state = State(current, "write_error", self.state.generation)
                 raise
             self._commit = marker
+            self._verified = (new.revision, marker)
             self.state = State(new, "ok", generation)
             return new
 
