@@ -1,3 +1,4 @@
+import { processForm, setupProcesses } from "./processes.js";
 import { $, btn, deny, esc, fields, icon, inherit, inventory, nameOf, options, row, t } from "./fields.js";
 
 const sdk = window.AstrBotPluginView;
@@ -118,6 +119,7 @@ function render() {
   app.innerHTML = `
     <header><div class="flex"><h1>AGY CLI</h1><span>${t("权限策略", "Permissions")}</span></div>
       <div class="actions">${btn("reload", t("重新载入", "Reload"))}
+      ${btn("processes", t("进程管理", "Processes"), "")}
       ${btn("bind", t("配置绑定", "Bindings"), "")}${btn("preview", t("生效预览", "Preview"), "")}</div></header>
     ${note(state[health])}
     <div class="layout"><aside><div class="row">
@@ -142,6 +144,34 @@ function render() {
     </main></div>`;
   if (p) for (const k of tools) inventory(k, p, catalog[k]);
   refresh();
+}
+
+async function processes() {
+  saving = true;
+  try {
+    const state = await request(sdk.apiGet("permissions/processes"));
+    let read;
+    dialog(t("进程管理","Processes"), processForm(state, catalog), async () => {
+      saving = true;
+      modal.inert = true;
+      try {
+        await request(sdk.apiPost("permissions/process-save", {revision:state.revision, settings:read()}));
+        modal.close();
+        $("status").textContent = t("进程设置已保存。", "Process settings saved.");
+      } catch (e) {
+        $("error").textContent = /409|conflict/.test(String(e.message))
+          ? t("进程配置已变更，请关闭后重新打开。", "Settings changed. Close and reopen this dialog.")
+          : t("保存失败，请核对配置并检查插件日志。", "Save failed. Check settings and plugin logs.");
+      } finally {
+        saving = modal.inert = false;
+      }
+    }, t("保存进程设置","Save settings"));
+    read = setupProcesses(state, catalog);
+  } catch (e) {
+    $("status").textContent = errorText(e);
+  } finally {
+    saving = false;
+  }
 }
 
 function dialog(title, content, handler, label = t("确定", "Confirm")) {
@@ -464,6 +494,7 @@ document.addEventListener("click", e => {
   if (!button || saving) return;
   const {action, i, key, value, name} = button.dataset;
   if (action === "close") return modal.close();
+  if (action === "processes") return processes();
   if (action === "reload" || action === "reset") {
     const apply = () => {
       modal.close();

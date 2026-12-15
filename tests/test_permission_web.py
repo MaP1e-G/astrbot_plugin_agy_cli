@@ -35,6 +35,51 @@ def api(tmp_path):
     )
 
 
+class DashboardConfig(dict):
+    async def save_config_async(self, patch):
+        self.update(patch)
+
+
+async def test_process_settings(api):
+    config = DashboardConfig(pool_and_reliability={"max_turns_per_session": 55}, secret="SECRET")
+    api.plugin_config = config
+    assert (await api.handle("processes", "guest"))[0] == 403
+    code, data = await api.handle("processes", "owner")
+    assert code == 200 and "SECRET" not in json.dumps(data)
+    data.pop("counts")
+    values = data["settings"]
+    values.update(prewarm_enabled=True, prewarm_startup=["group|club|p"], prewarm_capacity=1)
+
+    async def post(**changes):
+        payload = {**data, "settings": {**values, **changes}}
+        return (await api.handle("process-save", "owner", json.dumps(payload).encode()))[0]
+
+    assert await post(executable="other") == 400
+    assert await post(prewarm_excluded=["p"]) == 400
+    assert await post(prewarm_capacity=True) == 400
+    assert await post(prewarm_startup=["group|unknown|p"]) == 400
+    assert await post(prewarm_startup=["group||p", "private||p"]) == 400
+    assert await post() == 200
+    assert config["pool_and_reliability"]["max_turns_per_session"] == 55
+    assert api.runtime.get().prewarm_startup == ("group|club|p",)
+    assert await post() == 409
+
+
+async def test_process_save_failure_keeps_runtime(api):
+    class Fail(DashboardConfig):
+        async def save_config_async(self, patch):
+            self.update(patch)
+            raise OSError
+
+    api.plugin_config = Fail(pool_and_reliability={"idle_ttl_seconds": 7200})
+    _, data = await api.handle("processes", "owner")
+    data.pop("counts")
+    data["settings"]["idle_ttl_seconds"] = 0
+    assert (await api.handle("process-save", "owner", json.dumps(data).encode()))[0] == 503
+    assert api.runtime.get().idle_ttl_seconds == 7200
+    assert api.plugin_config["pool_and_reliability"]["idle_ttl_seconds"] == 7200
+
+
 async def test_dashboard(api):
     for who in [None, "guest", "api_key:1"]:
         assert (await api.handle("state", who))[0] == 403
@@ -181,7 +226,9 @@ async def test_search_preview_never_launches_cli(api, monkeypatch, model):
     from agy_provider.permissions import template_rules
 
     monkeypatch.setattr(search_guard, "WINDOWS", True)
-    monkeypatch.setattr(search_guard, "verified_executable", lambda _: pytest.fail("CLI started"))
+    monkeypatch.setattr(
+        search_guard, "verified_executable", lambda *a, **kw: pytest.fail("CLI started")
+    )
     api.providers()[0].provider_config["model"] = model
     _, state = await api.handle("state", "owner")
     assert "models" not in state["search_support"]

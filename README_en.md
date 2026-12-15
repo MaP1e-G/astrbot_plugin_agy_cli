@@ -10,6 +10,8 @@
 
 <p align="center">
   <a href="docs/en/getting-started.md"><strong>Quick Start</strong></a> ·
+  <a href="docs/en/usage.md"><strong>Setup examples</strong></a> ·
+  <a href="docs/en/faq.md"><strong>FAQ</strong></a> ·
   <a href="docs/en/configuration.md"><strong>Configuration</strong></a> ·
   <a href="docs/en/commands.md"><strong>Commands</strong></a> ·
   <a href="docs/en/architecture.md"><strong>Architecture</strong></a> ·
@@ -30,32 +32,49 @@
 `astrbot_plugin_agy_cli` bridges the official Antigravity CLI (`agy`) headless `stream-json` protocol into a native AstrBot Chat Provider (`agy_cli_chat_completion`). It reuses your locally authenticated `agy` session directly with zero reverse proxies and zero extra third-party runtime dependencies, supporting AstrBot `4.24.0` through `4.30+` (verified on AstrBot `4.30.3`).
 
 > **Current release v1.3.0**<br>
-> Open **Extensions → AGY CLI** to bind [permission policies](docs/en/configuration.md#session-permissions) to group and private chats. Call logs show the active policy, reasons for blocked requests and image counts.<br>
-> **Upgrade note** — Custom agy Agent selection has been removed. If you relied on an Agent to restrict tools, review model and AstrBot tool permissions before upgrading.<br>
-> **Support scope**: Currently **QQBot-only** (official QQ Bot adapter) and **Windows-only** (not tested on Linux).<br>
+> Open **Extensions → AGY CLI** to bind [permission policies](docs/en/configuration.md#session-permissions) to specific group and private chats, and inspect active policies, block reasons, and image counts directly in the call logs.<br>
+> **Upgrade note**: Custom `agy` Agent selection has been removed. If you previously relied on a custom Agent to restrict tools, review your model permissions and AstrBot tool allowlists before upgrading.<br>
+> **Support scope**: Currently **Windows-only** and **QQBot-only** (official QQ Bot adapter); not tested on Linux or other messaging platforms.<br>
 > [Quick Start](docs/en/getting-started.md) · [Changelog](CHANGELOG_en.md) · [MCP Servers Guide](mcp_servers/README.md)
+
+## Where to start
+
+| What you want to do | Start here |
+| --- | --- |
+| Install the plugin and run your first chat | [Quick start](docs/en/getting-started.md) |
+| Keep public groups text-only, allow images in a friends group, and use a fallback for private chats | [Map, bind, and preview policies](docs/en/usage.md#bind) |
+| Allow both vision and search, or expose only specific tools | [Choose and customize a template](docs/en/usage.md#choose) |
+| Reduce cold-start latency or limit memory usage | [Tune warm sessions](docs/en/usage.md#warm) |
+| Fix a missing dashboard page, blocked chats after disabling search, or unreadable logs | [Troubleshooting and FAQ](docs/en/faq.md) |
 
 ## Highlights
 
 - **Warm-process incremental chat** — Pools long-lived `agy` subprocesses keyed by `(provider_id, session_id)` with LRU eviction, idle TTL reaping, and turn-cap recycling. A dual-view context sync ("Render View" vs. "Fingerprint View") keeps warm hits reliable even alongside LivingMemory, RAG injections, and dynamic timestamps.
 - **Multimodal vision & lossless long screenshots** — Validates magic bytes, strips PNG/JPEG metadata, auto-rotates phone portrait JPEGs via EXIF orientation, and isolates cached images per session. Automatically extracts images/GIFs from QQ forwarded message bundles (up to 8 per turn with `fileid` dedup) and safely restores uncompressed static originals from AstrBot 4.30+'s `temp` directory so tall screenshots stay sharp.
-- **Native multimodal attachments (Video / Audio / File)** — Safely stages direct and quoted video, audio/voice, and PDF/plain-text attachments via a dedicated 7th collapsible config group (10 controls for toggles, size/duration caps, and extension allowlists). Authorizes only real current-turn components and explicit `audio_urls`, streams copies in 64 KiB chunks into disposable per-turn folders deleted immediately on exit, degrades historical replays and unsupported files into clear placeholders, and preserves warm-session hits with structured path sanitization.
+- **Native multimodal attachments (Video / Audio / File)** — Safely stages direct and quoted video, audio/voice, and PDF/plain-text attachments with settings for attachment types, size and duration limits, and allowed file extensions. Authorizes only real current-turn components and explicit `audio_urls`, streams copies in 64 KiB chunks into disposable per-turn folders deleted immediately on exit, degrades historical replays and unsupported files into clear placeholders, and preserves warm-session hits with structured path sanitization.
 - **Immediate pre-tool progress messages** — In non-streaming mode, when the model outputs a short lead-in before invoking search, image-reading, or MCP tools (e.g. "Let me check that first"), the plugin pushes it immediately with message quoting via a task-local `ContextVar`, deduplicates it from the final reply, guards the send with a short timeout, and automatically yields when AstrBot reply content safety is enabled.
 - **Defense-in-depth security** — Enforces an isolated clean workspace (dirty-root rejection & symlink/junction guard), per-session media directories, explicit `--settings` deny rules for shell commands and file writes, 3-source MCP discovery with default-deny allowlisting, and SSRF protection with private-network blocking on media downloads.
 - **Hot-attachable local MCP servers** — Includes two zero-extra-dependency local `stdio` MCP servers ([Google Lens](mcp_servers/README.md) and [MemeWiki](mcp_servers/README.md)), toggleable at runtime through `enabled_mcp_servers`.
 
 ## AstrBot tools in private and group chats
 
-With `bridge_enabled` on, stateful private chats use `enabled_bridge_tools`. For group chats, also enable `bridge_allow_group_chat` and set `enabled_group_bridge_tools`. Both lists default to empty. Members of a group reuse one warm process. The bridge checks each call with the active speaker’s permissions and blocks host `admin` tools for everyone in the group. Before adding a tool, confirm it reads only information shared by that group. Administrators can inspect both lists and blocked reasons with `/agy tools`. [Configuration](docs/en/configuration.md) · [Permissions and trust](docs/en/architecture.md)
+To let `agy` sessions invoke tools registered in AstrBot, enable the Bridge (both allowlists default to empty):
+
+- **Private chats**: Turn on `bridge_enabled` and list the tools you want to expose in `enabled_bridge_tools` (applies to stateful private chats).
+- **Group chats**: Also enable `bridge_allow_group_chat` and configure a separate `enabled_group_bridge_tools` allowlist. Group members share one warm process across turns, but every tool call is re-authorized against the active speaker's permissions, and host tools marked `admin` are always blocked in groups. Before adding any tool to the group list, confirm it only accesses data shared by that group.
+
+Administrators can run `/agy tools` to inspect both allowlists and see why any tool is blocked. See [Configuration](docs/en/configuration.md#bridge) · [Permissions and trust](docs/en/architecture.md).
 
 ## Session permissions
 
-Open **Extensions → AGY CLI** to bind a policy to an AstrBot configuration and preview group and private chats. Unbound configurations and unidentified calls use the fallback. Text and image templates deny native search. Search denial currently supports Windows and accepts new models. **CLI version changes only trigger a warning. Failed runtime checks still pause chat.** See [configuration and recovery](docs/en/configuration.md#session-permissions).
+Open **Extensions → AGY CLI** to create permission policies, bind them to AstrBot configuration profiles, and preview how they behave in group chats versus private chats before saving. Unbound profiles and calls whose origin cannot be identified automatically fall back to the fallback policy.
+
+The built-in text-only and text+image templates disable native `agy` web search by default. Search denial currently supports Windows and works with newly released models. **A change in your local `agy` CLI version only logs a warning, whereas a failed runtime verification check still pauses chat to prevent bypasses.** Please read [configuration and recovery](docs/en/configuration.md#session-permissions) first.
 
 ## Quick start
 
 1. **Prepare `agy` CLI**: Ensure the official `agy` CLI is installed and signed in on the host (`agy --version` and `agy models` succeed in your terminal).
-2. **Install the plugin** through AstrBot using the ZIP archive or copy the files into a regular `data/plugins/astrbot_plugin_agy_cli` directory. Reload the plugin and refresh the dashboard.
+2. **Install the plugin**: Install the plugin ZIP through AstrBot, or copy the files into a regular `data/plugins/astrbot_plugin_agy_cli` directory. Reload the plugin and refresh the WebUI.
 3. **Add the Chat Provider**: In AstrBot WebUI go to **Model Providers → Chat Completion → Add Provider**, select **`agy_cli_chat_completion`** (Antigravity CLI), fetch or enter a model slug (effort suffixes like `-high` are parsed automatically), save, and enable it.
 4. **Verify**: Send a few chat turns, or run `/agy status` as an admin to inspect managed providers, warm processes, circuit breaker state, and the MCP allowlist.
 
@@ -63,13 +82,13 @@ See [Quick Start](docs/en/getting-started.md) for full setup, effort-tier overri
 
 ## Scope & Known Limitations
 
-- **Supported environment**: Currently **QQBot-only** (official QQ Bot adapter) and **Windows-only**; not tested on Linux or other messaging platforms.
+- **Supported environment**: Currently **Windows-only** and **QQBot-only** (official QQ Bot adapter); not tested on Linux or other messaging platforms.
 - **Disable streaming recommended**: Keep AstrBot streaming (`streaming_response`) turned off so immediate pre-tool progress messages stay active (turns involving images or attachments automatically buffer and sanitize full replies even when streaming is enabled).
-- **Occasional console window flash on Windows cold starts (upstream `agy` behavior)**: The plugin hides console windows for its own `agy`, `taskkill`, and `pythonw.exe` MCP subprocesses, but `agy.exe` runs a built-in background auto-updater check every 15 minutes (`auto_updater`). On a cold start after ≥15 minutes, that upstream updater spawns a detached child that briefly flashes a console window (no official disable toggle exists yet). See [Known Limitations and Troubleshooting](docs/en/getting-started.md#6-known-limitations-and-troubleshooting).
+- **Windows console flashes**: Allowing `agy` CLI background auto-updates can briefly pop up a console window and steal focus during cold starts. The development build adds a setting (enabled by default) to disable background auto-updates for plugin-managed `agy` processes. See [update settings and troubleshooting](docs/en/getting-started.md#6-known-limitations-and-troubleshooting).
 
 ## Documentation
 
-[Quick Start](docs/en/getting-started.md) · [Configuration](docs/en/configuration.md) · [Commands](docs/en/commands.md) · [Architecture](docs/en/architecture.md) · [MCP Servers Guide](mcp_servers/README.md) · [Changelog](CHANGELOG_en.md)
+[Quick Start](docs/en/getting-started.md) · [Setup examples](docs/en/usage.md) · [FAQ](docs/en/faq.md) · [Configuration](docs/en/configuration.md) · [Commands](docs/en/commands.md) · [Architecture](docs/en/architecture.md) · [MCP Servers Guide](mcp_servers/README.md) · [Changelog](CHANGELOG_en.md)
 
 ## Acknowledgements
 

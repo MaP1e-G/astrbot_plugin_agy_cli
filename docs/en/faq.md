@@ -1,0 +1,144 @@
+<p align="center">
+  <a href="../faq.md">中文</a> · <strong>English</strong> · <a href="../../README_en.md">Back to home</a>
+</p>
+
+# Frequently Asked Questions
+
+[Setup](#setup) · [Blocked text messages](#search) · [Images and tools](#media) · [Cold starts](#cold) · [Logs and recovery](#logs)
+
+If this is your first time configuring permissions for shared groups or open private chats, start with the [worked example](usage.md#bind). Menu labels below match AstrBot 4.30.3, and all `/agy` commands require an AstrBot administrator account.
+
+<a id="setup"></a>
+## Setup and bindings
+
+### Why can my terminal list models while AstrBot cannot find `agy`?
+
+First, make sure you run `agy --version` and `agy models` under the **same Windows account that runs AstrBot**. If your terminal lists models there, open the plugin settings (gear icon) under **Runtime & Model Defaults**, set `executable` to the absolute path of `agy.exe`, and save. After reload, run `/agy status` to confirm your target model loaded, then send a test text message.
+
+### Why aren't permission policies in the plugin settings gear?
+
+Permission policies live in the sidebar under **Extensions → AGY CLI**, not under the plugin gear. If you don't see that page:
+1. Confirm the plugin is enabled, reload it, and refresh the WebUI.
+2. If you installed via a Windows directory junction (`mklink /J`), note that **AstrBot 4.30.3 skips dashboard pages whose resolved path lies outside the plugins directory**. Disable the plugin, remove or move the junction out of the plugins folder (never install a ZIP on top of a junction), and install the ZIP into a regular directory instead.
+3. On older AstrBot hosts showing a missing management API notice, see the [compatibility notes](configuration.md#session-permissions).
+
+### Why is a capability blocked when Preview shows it as allowed?
+
+Work through these three checks in order:
+1. **Preview simulates your current draft**: Make sure **Policy** is set to **By binding** (picking a specific policy manually only simulates that policy) and verify the profile, actual model, and group vs. private chat type match reality.
+2. **Unsaved changes or a new profile ID**: Confirm you clicked **Save all → Save** and reload the page to check bindings. Duplicating a profile or deleting and recreating it with the same name creates a new AstrBot profile ID, which must be bound again.
+3. **Different mapping or model in practice**: Check **Manage session mappings**, then inspect the [actual call log](#logs). Image captioning, main chat, and fallback may use different providers, and model connectivity tests bypass session bindings altogether.
+
+### Why can friends still send images when the fallback is text-only?
+
+Because **direct bindings take priority over the fallback**, and each request uses only **one** policy — policies are not merged or stacked.
+
+The fallback applies only to unbound profiles and requests whose origin cannot be identified (which can include direct calls from third-party plugins). To tighten every chat, review all direct bindings as well as the fallback. Also note that duplicating a policy does not copy its bindings, and you must remove every reference to a policy before deleting it.
+
+<a id="search"></a>
+## Why does even arithmetic fail with Text chat or Image chat?
+
+Both templates disable native `agy` web search. Before sending your prompt, the plugin verifies that search denial can actually be enforced; if verification fails, it pauses that turn rather than silently allowing web search — even for a plain text math question.
+
+Check AstrBot logs or filter the local call logs by **Blocked**, then match the reason below:
+
+| Symptom or block reason | Check first |
+| --- | --- |
+| Missing model or unverified executable | Confirm an explicit model is configured and that you are running Windows `agy.exe` |
+| Page access conflict | Under **Web & tools**, deny both **Web search** and **Web page access** |
+| Sandbox or custom hook conflict | Search denial is not supported in this combination. Keep every protection your deployment requires and evaluate compatibility in an isolated test environment |
+| `search_init` or startup verification timeout | Record the CLI version, requested model, and error reason; verify the actual startup model and workspace, then retry in a test chat |
+| `cb=OPEN` | The circuit breaker tripped — investigate auth or rate-limit errors first, then wait for cooldown or run `/agy reset cb` |
+
+Switching **Web search** back to **Inherit** re-enables native search, so only do that where web access is acceptable. Remember that disabling native search does not prevent already-approved third-party tools from making their own network requests. See [search restrictions](configuration.md#session-permissions).
+
+<a id="media"></a>
+## Images and tools
+
+### Why did the bot reply even though the log shows a blocked call?
+
+AstrBot often sends a separate request to caption images for group chat context. If that caption request goes through AGY and the active policy denies images, the log can show a `caption_disabled` blocked entry — while the main chat request still answers the text message normally.
+
+Compare the timestamps, models, and active policies of the two log entries. Also note that denying images in AGY only stops AGY from reading them; it does not remove captions already produced by another provider or descriptions already present in chat history.
+
+### Why does one sent image show up as “4 received” in the log?
+
+The **received** count includes **every image carried in that request, including historical images replayed with the conversation** — for example, 1 quoted image plus 3 earlier images in history totals 4.
+
+Likewise, **allowed** only means the policy permitted the plugin to try loading those images — **images that fail to load are still counted as allowed**. Open **Image processing** to inspect sources and failure counts, and check the tool trace to see actual tool executions.
+
+### Why can't Image chat or Web Q&A see my picture?
+
+Run through these four checks:
+1. Confirm the model supports vision and includes `image` in `modalities`.
+2. Check that **Media & files → Images** is set to **Inherit** (note that **Web Q&A** denies images by default).
+3. Check the per-turn image limit (leaving it blank inherits the global limit; to turn images off completely, select **Deny**).
+4. Check the call log to see whether the image failed to download or load.
+
+### Why is an allowlisted tool still unavailable?
+
+First separate **native MCP servers** from **AstrBot Bridge tools**: for native MCP, check [server names and sources](../../mcp_servers/README.md); for AstrBot Bridge, check these three items:
+
+1. Run `/agy tools` as an admin to inspect the catalog and block reasons. Remember that group chats require the main Bridge switch, the group switch, and the group allowlist; private chats use their own separate allowlist.
+2. Check the model's `custom_extra_body`: omitting a list field inherits the global list, whereas an explicit `[]` clears it. On top of that, **Allow selected** in a policy intersects with that effective list.
+3. **Stateless calls never attach the Bridge**; even on stateful calls, the host must still expose the tool and authorize the current speaker at call time.
+
+> **Note**: What a model claims it can call in chat, what Preview lists as candidates, and what actually executes at runtime are three different things — rely on actual call logs to confirm execution.
+
+<a id="cold"></a>
+## Cold starts and Windows console flashes
+
+### Why do cold starts still happen with an idle timeout of `0`?
+
+`0` only disables timed idle eviction; other triggers still cause fresh process launches. Before adding RAM or raising pool limits, check the call type and cold-start reason in the call log:
+
+| Log reason | What to check next |
+| --- | --- |
+| `stateless` | Independent calls such as image captioning never keep a warm session; a larger warm pool won't help |
+| `no_warm_session` | Check whether it is the first turn, right after a reload, already evicted, or displaced by capacity pressure while switching chats |
+| `max_turns_reached`, `process_dead` | Check the per-session turn cap or why the process exited; a longer idle timeout won't help |
+| `config_changed`, `conversation_changed` | Check for recent model, policy, or conversation switches |
+| `system_prompt_changed`, `prefix_mismatch` | Check for persona changes, rewritten history, or context compression — the CLI process's history diverged from AstrBot's |
+
+Also keep in mind that `/agy reset` resets every managed instance and forces cold starts on the next turn; use `/agy status` when you only want to inspect state. See [suggested warm-session settings](usage.md#warm).
+
+### Why are zero processes ready when my standby limit is 3?
+
+This limit is a ceiling. Enable standby, save settings and check the startup list. With an empty list, the first successful real request triggers a refill. Connectivity tests and blocked requests do not count. Reopen Processes to refresh the snapshot.
+
+If a request still starts cold, check the provider, profile, chat type, Bridge tools and effective permissions. A mismatch requires a fresh start. Another group may also have claimed the only matching process while its replacement is starting.
+
+### Why does Task Manager show more than 6 processes when my limit is 6?
+
+`max_warm_processes` caps cached warm sessions **per provider instance**. Multiple AGY provider instances, in-flight stateless requests, and MCP child processes all add to the OS process count. The development build also counts the [global standby pool](usage.md#standby) separately.
+
+### How can I reduce Windows console flashes?
+
+The development build enables `disable_auto_update` by default. Check that setting as well as the launch commands of any local MCP servers (for Python servers, try `pythonw.exe`). If you only use `agy` through this plugin, remember to run `agy update` in a terminal periodically.
+
+Version `1.3.0` does not include `disable_auto_update` yet, though keeping warm sessions alive longer can cut down on some cold starts. See [troubleshooting details](getting-started.md#6-known-limitations-and-troubleshooting).
+
+<a id="logs"></a>
+## Logs and recovery
+
+### How can I verify effective permissions while recording as little chat content as possible?
+
+Follow this order so only permission metadata and counts are saved:
+
+1. On the machine running AstrBot, open the plugin settings (gear icon) under **Local Call Log & Viewer**. **Turn off** prompt, response & pre-tool progress, tool & stderr, model thinking, and raw context snapshot recording **first**, then enable the master switch and save (the master switch defaults to off, but several content checkboxes start checked).
+2. Run `/agy status` to see the `call_log` address and open [127.0.0.1:18765](http://127.0.0.1:18765/) locally if using the default port. If it reports `web failed`, check for port conflicts; if it reports `store failed`, check plugin data directory permissions and storage errors.
+3. Send a non-sensitive test message and inspect **Permissions & capabilities** on the latest entry to verify the policy, revision, and image counts. With tool recording off, only counts are kept — turn it on temporarily only when debugging a specific tool call, then turn it back off.
+
+> **Privacy note**: Logs can still contain policy names and diagnostics. Never expose the viewer to the public internet. When reporting issues, share versions, timestamps, error reasons, and redacted settings instead of full databases or raw chat logs.
+
+### How do I recover damaged permission records?
+
+1. **Preserve the current state first**: Back up both `permissions/` and `permissions.commit` together from the plugin data directory.
+2. **If the UI reports it recovered from a verified backup**: Review the restored policies and bindings carefully, then click **Save** to commit them.
+3. **If no verified backup was accepted**: Restore both `permissions/` and `permissions.commit` from the same earlier backup, then reload the plugin.
+
+> **Warning**: Deleting all permission files and restarting looks like a fresh install and removes all restrictions. See [recovery details](configuration.md#session-permissions).
+
+---
+
+[Setup examples](usage.md) · [Configuration](configuration.md) · [Commands](commands.md)

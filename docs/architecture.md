@@ -35,6 +35,8 @@ flowchart LR
 |---|---|
 | [`main.py`](../main.py) | AstrBot `Star` 入口：注册/注销 `agy_cli_chat_completion` 适配器、配置热重载（跨重载清池并保留非受管 Provider）、`on_waiting_llm_request` / `on_llm_request` / `on_llm_response` 事件与附件来源绑定、`/agy` 管理员指令。 |
 | [`agy_provider/provider.py`](../agy_provider/provider.py) | `AgyCliProvider` 适配器：实现 `text_chat()`、`text_chat_stream()`、`get_models()`、`test()`、`terminate()`，任务级 `ContextVar` 事件与附件来源绑定，以及 Provider 出口统一错误脱敏。 |
+| [`agy_provider/prewarm.py`](../agy_provider/prewarm.py) | 所有 Provider 共用预备容量。空进程按启动参数匹配，每次领取只转交给一个请求，领取时才登记 Bridge 会话。 |
+| [`agy_provider/process_settings.py`](../agy_provider/process_settings.py) | 进程管理页的配置校验、版本冲突检查、持久化和进程池刷新。 |
 | [`agy_provider/runner.py`](../agy_provider/runner.py) | `AgyProcessPool`：进程池生命周期（LRU 淘汰、空闲 TTL 清理、轮次上限回收、并发信号量与每会话互斥锁、不可逆卸载与重置串行化、无状态临时配置与媒体回收、单轮附件清理及实时目录租约）。 |
 | [`agy_provider/turn_stream.py`](../agy_provider/turn_stream.py) | 单轮 NDJSON I/O 编排：带 `deadline` / `abort_signal` / `shutdown_event` 的 `await_io()`、按步骤分段缓存与限时先发过渡句、媒体上下文缓冲切换与补发未交付增量、无正文空回复单层追问、权限拒绝双通道识别。 |
 | [`agy_provider/protocol.py`](../agy_provider/protocol.py) | NDJSON 协议解析：事件归一化（`init` / `tool_call` / `tool_error` / `thinking` / `text_delta` / `text_full` / `result`）、累计 Token 用量增量计算、错误分类、过渡句去重裁剪，并重导出路径脱敏接口。 |

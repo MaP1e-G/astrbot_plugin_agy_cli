@@ -225,8 +225,8 @@ class AgyCliProvider(Provider):
         self._key = key
 
     async def initialize(self) -> None:
-        """No-op initialize; never pre-spawns agy subprocesses."""
-        return None
+        if self._config_store.get().prewarm_enabled:
+            self._pool.schedule_startup(self.provider_config)
 
     async def terminate(self) -> None:
         """Close all warm and in-flight agy subprocesses owned by this provider instance."""
@@ -277,7 +277,7 @@ class AgyCliProvider(Provider):
             return self._fallback_models()
 
         proxy = str(self.provider_config.get("proxy") or "").strip()
-        env = build_subprocess_env(proxy)
+        env = build_subprocess_env(proxy, disable_auto_update=runtime_cfg.disable_auto_update)
 
         try:
             returncode, stdout_text, stderr_text = await self._models_runner(

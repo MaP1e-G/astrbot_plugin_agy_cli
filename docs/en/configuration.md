@@ -4,39 +4,53 @@
 
 # Configuration Reference
 
-Plugin settings and per-model overrides define the available capabilities. Editing plugin settings triggers a hot reload. [Session permissions](#session-permissions) can further restrict each AstrBot configuration. Saving a policy affects subsequent requests.
+If you are looking for recommended setups or troubleshooting steps first, start with [setup examples](usage.md) and the [FAQ](faq.md). The tables below reflect **development build** defaults — in **v1.3.0**, `idle_ttl_seconds` defaults to `1800`, and neither `disable_auto_update` nor `prewarm_idle_ttl_seconds` exists yet.
+
+Plugin-level settings combined with per-model overrides set the **upper bound** of available capabilities (saving plugin settings triggers a hot reload). On top of that, independent [session permissions](#session-permissions) let you tighten capabilities per AstrBot configuration profile, taking effect from the next request after saving.
 
 <a id="session-permissions"></a>
 
-## Session permissions
+## Session Permissions
 
-Open **Extensions → AGY CLI** in the sidebar. The plugin gear opens global settings. If the plugin is enabled but the entry is missing, check its installation path. AstrBot 4.30.3 ignores pages resolving outside the plugins directory, including Windows junctions pointing to external checkouts. For local testing, move the junction outside the plugins directory for safekeeping, copy the runtime files into a regular `data/plugins/astrbot_plugin_agy_cli/` directory, reload the plugin and refresh the dashboard. Avoid installing a ZIP over a junction.
+**Where to open it**: Go to **Extensions → AGY CLI** in the sidebar (the plugin gear popup holds global settings only).
 
-> **Requirements for denying native search** — Text and image templates deny native search by default. This currently requires Windows `agy.exe`, an explicit model, page access disabled, no CLI sandbox and no existing workspace `.agents/hooks.json`. Keep any sandbox or custom hooks your deployment requires. New models need no allowlist update. The tested agy version is 1.5.30. A different or unreadable version only triggers an AstrBot log warning.
+If the plugin is enabled but that sidebar entry is missing, check how the plugin was installed: AstrBot 4.30.3 skips dashboard pages whose resolved path lies outside the plugins directory, including Windows junctions pointing to an external checkout. For local testing, preserve the original junction by moving it outside the plugins directory first (never install a ZIP on top of a junction), copy the plugin runtime files into a regular `data/plugins/astrbot_plugin_agy_cli/` directory, reload the plugin, and refresh the dashboard.
+
+### Requirements and Boundaries for Denying Native Search
+
+> **Read these conditions and caveats before using Text chat or Image chat**:
 >
-> Preview checks static settings only. Before sending chat content on a cold start, the plugin checks the internal agent, exact requested model and working directory reported by the CLI. It verifies the agent definition and hook file before each send. Failed checks block the turn. A future CLI might change tool filtering or hook behavior while keeping the same startup protocol. These checks may miss that change. Retest search denial in a test chat after upgrading.
->
-> The plugin adds only the required native reading tool to the internal agent’s allowlist and uses a hook to deny `search_web`. The CLI does not expose an independently verifiable effective tool list. In tests with agy 1.5.30 and `gemini-4-hydrogen-high`, the model still listed `manage_task` with an empty allowlist. The plugin places no separate restriction on this tool. Its ability to execute tasks remains unverified.
->
-> A hook that crashes can allow search on its own. Choosing **Inherit** permits native search. Denying page access only limits direct URL reads. Neither setting controls network access by authorized third-party tools.
+> - **Prerequisites**: Both templates disable native `agy` web search by default. For this to work today, your setup must simultaneously use Windows `agy.exe`, specify an explicit model name, deny **Web page access**, keep CLI `--sandbox` off, and have no custom `.agents/hooks.json` in the workspace (keep any sandbox or custom hooks your deployment requires). Newly released models need no allowlist updates. This guard has been tested on `agy 1.5.30`; a different or unreadable CLI version only logs a warning in AstrBot.
+> - **Runtime verification**: **Preview** validates static settings only. On a cold start, before sending any chat text, the plugin verifies the internal agent, exact requested model name, and working directory reported by the CLI, and it re-verifies the agent definition and hook file before every send. Any failed check pauses that turn. Note that if a future CLI release keeps the same startup protocol while changing tool filtering or hook behavior, these checks may not detect it — retest search denial in a test chat after upgrading `agy`.
+> - **Known implementation boundaries**: The plugin allows only required native reading tools in the internal agent allowlist and uses a hook to deny `search_web`. Because the CLI does not expose an independently verifiable final tool list, tests on `agy 1.5.30` with `gemini-4-hydrogen-high` showed the model still listing `manage_task` even with an empty allowlist (the plugin does not separately restrict that tool, and its execution capability remains unverified).
+> - **Other network paths**: If the hook process crashes unexpectedly, search may still go through; choosing **Inherit** explicitly allows native search. Denying **Web page access** only blocks direct URL reads, and neither setting stops authorized third-party tools from making their own network requests.
 
-1. Map chats to base configurations in AstrBot. In **Extensions → AGY CLI**, create a policy. **Blank** inherits everything. **Text chat** disables web access, both tool lists and all media. **Image chat** additionally inherits image support. **Web Q&A** inherits page access and search only. Text and image templates trigger the search limitation above. Templates only initialize a draft.
-2. Open **Bindings**. Choose one policy per configuration and a fallback. Bindings use IDs. Copied or recreated configurations start unbound. Unbound, expired or unidentified calls use the fallback. Leave it empty to inherit model and plugin settings. A bound policy applies on its own. Copies start without bindings. Resolve every reference before deleting a policy.
-3. Use **Preview** to choose a model, configuration and chat type or simulate an unbound policy without calling a model. Review affected configurations before saving. A stale editor retains its draft on conflict. Record your changes before reloading.
+### Workflow
 
-| Controls | Behavior |
+1. **Create policies**: First map your group or private chats to base profiles in AstrBot, then open **Extensions → AGY CLI** to create policies. Built-in templates only initialize a draft and can be freely customized afterward:
+   - **Blank**: Inherits every capability by default.
+   - **Text chat**: Disables web access, both tool lists, and all media (triggers the search-denial prerequisites above).
+   - **Image chat**: Same as Text chat, except **Images** is set to **Inherit** (also triggers search-denial prerequisites).
+   - **Web Q&A**: Inherits page access and web search only, keeping media and external tools off.
+2. **Bind profiles and fallback**: In **Bindings**, assign a policy to each AstrBot profile and pick a global fallback. Bindings match by profile ID, so duplicated or recreated profiles start unbound. Unbound profiles, expired origins, and unidentified direct calls use the fallback (leaving it blank inherits effective model and plugin settings). A bound policy applies on its own; duplicating a policy does not copy its bindings, and you must resolve every reference before deleting a policy.
+3. **Preview and save**: Open **Preview** to simulate any combination of model, profile, and group/private chat type (or simulate an unbound policy) without calling the model. Review affected profiles before clicking **Save all**. If concurrent edits cause a save conflict, your stale editor keeps its draft in place — note your changes before reloading.
+
+### Control Behavior
+
+| Control | How it takes effect |
 | --- | --- |
-| Page access and web search | Inherit or deny independently, subject to the search limitation above |
-| Native MCP servers and AstrBot Bridge tools | Each list intersects with model permissions. Empty lists deny all. Group and private chats share the policy list but keep separate model and host checks. Native MCP requires a single discovered origin even when inherited. A changed origin leaves the saved entry inactive. Remove the entry and select the new origin in the same draft, then save once. The copy dialog reports any unavailable entries it skips |
-| Images and images per turn | Current input and Bridge images share a budget. Forwarded images also have a separate cap. History is counted per original turn. Independent caption calls have separate budgets. Existing descriptions remain available |
-| Video and audio, individual sizes and durations | Separate switches. Blank inherits. Sizes use MiB. Zero adds no duration limit. An explicit finite duration skips media of unknown length |
-| Files, file size, extensions and non-image attachment count | Extensions are intersected. An empty set blocks files. Smaller size, count and nonzero duration limits win |
+| Web page access & web search | Independently set to inherit or deny, subject to the search-denial prerequisites above. |
+| Native MCP servers & AstrBot Bridge tools | Each allowlist intersects with the model's effective list; an empty list denies all. Group and private chats share one policy list while keeping their separate model lists and host permission checks. Even under **Inherit**, native MCP only permits servers with a single discovered origin; if an origin changes, the saved entry stays inactive until you remove it, select the new origin in the same draft, and save once. The copy dialog reports any unavailable entries it skipped. |
+| Images & images per turn | Current-turn inputs and Bridge-returned images share one budget, while forwarded images also have a separate sub-cap. History is counted per original turn, and separate host caption calls get their own budgets. Turning image input off leaves existing text descriptions in chat history untouched. |
+| Video & audio reading, sizes, and durations | Category switches are independent. Blank inherits, sizes use MiB, and `0` adds no duration cap at this layer. When a finite duration limit is set, media whose duration cannot be verified is skipped. |
+| File reading, file size, extensions, and non-image attachment count | Allowed extensions are intersected (an empty set disables file reading). Whenever multiple limits apply, the smallest size, count, and nonzero duration cap wins. |
 
-**Scope and recovery**. Host dispatch and caption tests used AstrBot 4.30.3. 4.29.4 was tested for plugin loading and page SDK interactions. 4.24.0 lacks the required dashboard authentication API. It loads the provider and applies saved policies, with an upgrade notice in the dashboard. Requests without reliable session evidence use the fallback. Stateless calls cannot use Bridge. Connectivity checks skip session bindings but still stop on unrecoverable policy data. Other providers, host fallback and actions inside external tools are outside this provider's control.
+### Compatibility Scope and Data Recovery
 
-Back up `permissions/` and `permissions.commit` together in the plugin data directory. The plugin checks disk records at startup, when loading editor state and when saving. Chat requests use the in-memory snapshot. If the main file is damaged, only a backup matching the committed revision and digest is accepted. Review and save a recovered backup to repair the main file. If saving returns a conflict, review the draft before reloading.
-
-When recovery fails, the plugin stops sending new requests to AGY CLI. Preserve the damaged records, restore a consistent backup and reload, or explicitly rebuild policies in the editor. Restarting after removing every record looks like a fresh installation. Downgrading to a release without policies removes these restrictions.
+- **Host compatibility**: AstrBot `4.30.3` has been verified for host dispatch adapters and image captioning; `4.29.4` was verified for plugin loading and dashboard SDK interactions; `4.24.0` lacks the authentication API needed by the management page — it still loads the provider and enforces saved policies, while the dashboard shows an upgrade notice.
+- **Enforcement boundaries**: Requests without reliable session provenance use the fallback; stateless calls never attach Bridge; model connectivity tests skip session bindings (but still stop if policy storage is unrecoverable). Policies govern this provider only — other providers, host fallback models, and actions inside external tools are outside its control.
+- **Backup and verification**: Always back up `permissions/` and `permissions.commit` **together** from the plugin data directory. The plugin validates disk records on startup, when loading editor state, and on save, while live chat turns read from the in-memory snapshot. If the main file is damaged, only a backup matching the committed revision and digest is accepted; when the editor reports a backup recovery, review it and click **Save** to repair the main file. On save conflicts, review your draft before reloading.
+- **Unrecoverable failure protection**: If no verifiable backup can be found, the plugin **stops sending new requests to AGY CLI** rather than running unprotected. Preserve the damaged files first, then either restore both paths from the same earlier backup and reload, or explicitly rebuild policies in the editor. Deleting all files and restarting looks like a fresh install, and downgrading to a release without policies removes these restrictions.
 
 ---
 
@@ -44,15 +58,16 @@ When recovery fails, the plugin stops sending new requests to AGY CLI. Preserve 
 
 Plugin settings are organized into **7 collapsible groups** in the AstrBot WebUI. The first group expands by default. The plugin automatically migrates supported legacy settings into these groups on load.
 
-> **Upgrading from v1.2.0 or earlier** — The plugin no longer selects a custom agy Agent. Its instructions and tool restrictions will no longer apply. If you relied on those restrictions, review model and AstrBot tool permissions before upgrading. AstrBot personas and custom Agent files stay intact.
+> **Upgrading from v1.2.0 or earlier**: Custom `agy` Agent selection has been removed, so any prompt instructions or tool restrictions previously provided by that Agent no longer apply. If you relied on them, review your model and AstrBot tool permissions before upgrading (AstrBot personas and your custom Agent files on disk remain untouched).
 >
-> Migration removes the old global `agent` and `cli_runtime.agent` keys. The plugin ignores `custom_extra_body.agent` without rewriting saved model settings. Nonblank values trigger a log warning. Remove the obsolete field from the model's extra request body to prevent warnings on subsequent loads.
+> Migration automatically cleans up the old global `agent` and `cli_runtime.agent` keys. Per-model `custom_extra_body.agent` entries are ignored without rewriting AstrBot's saved model config, though nonblank values log a reminder — remove that obsolete field from the model's extra request body to silence warnings on future loads.
 
 ### Runtime & Model Defaults (`cli_runtime`, expanded by default)
 
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `executable` | `string` | `"auto"` | Path to the `agy` binary. `"auto"` probes `PATH` and Windows `%LOCALAPPDATA%\agy\bin\agy.exe`, or specify an absolute path. |
+| `disable_auto_update` | `bool` | `true` | Prevents plugin-launched `agy` processes from auto-updating in the background by setting [`AGY_CLI_DISABLE_AUTO_UPDATE=true`](https://antigravity.google/docs/cli/troubleshooting/) on chat, model-listing, and version-check subprocesses without altering host or system environment variables. Turning it off inherits the host environment. Allowing background updates can briefly pop up a console window and steal focus on Windows cold starts; if you only use `agy` through this plugin, run `agy update` manually from time to time. |
 | `workspace_dir` | `string` | `""` | Fixed working directory (`cwd`) for `agy` subprocesses. Blank defaults to `<plugin_data_dir>/workspace`. Only `.media_cache` and `.agents` are allowed in the root; never point at AstrBot `data/` or business folders. |
 | `default_effort` | `string` | `""` | Global default `--effort` tier: `""` (model default), `low`, `medium`, `high`, `xhigh`, or `max`. Automatically avoids conflicts with model-name suffixes and falls back if unsupported. |
 
@@ -65,6 +80,7 @@ Plugin settings are organized into **7 collapsible groups** in the AstrBot WebUI
 | `disable_slash_commands` | `bool` | `true` | Passes `--disable-slash-commands` to prevent user input or the model from triggering built-in CLI slash commands. |
 | `sandbox` | `bool` | `false` | Passes `--sandbox` to `agy` CLI. Confirm your host supports `agy` native sandboxing before enabling. |
 
+<a id="bridge"></a>
 ### AstrBot Tool MCP Bridge (`mcp_bridge`)
 
 | Plugin option | Default | Behavior |
@@ -75,11 +91,11 @@ Plugin settings are organized into **7 collapsible groups** in the AstrBot WebUI
 | `enabled_group_bridge_tools` | `[]` | Host tool names allowed in stateful group chats, including built-in tools such as `get_group_message_history` and third-party group tools. |
 | `bridge_tool_timeout_seconds` | `60` | Tool deadline in seconds, clamped to `5..300`. Queue time counts toward the limit. The turn deadline and the tool's own timeout also apply. |
 
-In `custom_extra_body`, `enabled_bridge_tools` overrides the private list and `enabled_group_bridge_tools` overrides the group list. Omit a field to inherit its global list or set `[]` to clear that list for the model. The warm-process configuration signature uses the sorted, deduplicated effective list for the current chat. Captions, compression, and other stateless requests keep their native MCP configuration. The plugin manages the reserved `astrbot_bridge` name. Native servers use `enabled_mcp_servers`.
+Per-model overrides in `custom_extra_body` use `enabled_bridge_tools` for private chats and `enabled_group_bridge_tools` for group chats: omitting a field inherits the global list for that chat type, while setting `[]` clears that list for the model. The sorted, deduplicated effective list feeds into the warm-process config signature; stateless calls such as captions and compression never attach Bridge and keep their native MCP config. Note that `astrbot_bridge` is a reserved internal name managed by the plugin — configure native MCP servers in `enabled_mcp_servers` instead.
 
-Host tools with the `admin` policy are blocked for every group member. Administrators must check whether a tool reads personal data or expands its actions based on identity. Use `/agy tools` to inspect membership, current policy, and high-risk indicators. [Permissions and trust](architecture.md)
+Host tools with the `admin` policy are blocked for every member in group chats. If a tool internally reads personal data or widens its scope based on caller identity, administrators must audit its implementation themselves. Run `/agy tools` to inspect allowlists, active policy state, and high-risk indicators. See [Permissions and trust](architecture.md).
 
-> Group members share a warm process. The host checks the active speaker’s permissions when it receives a request and cannot verify which turn issued it. A delayed request from a previous turn may execute as the current member. This risk has not been quantified. Allow only read-only tools shared by the current group. Keep tools that access personal data using the caller’s identity, assign tasks, proactively send messages, write files, or run commands off the group list. Verify what a third-party tool actually does before adding it.
+> **Group-chat security boundary**: Members of the same group share one warm process. When the host receives a tool request, it authorizes against the **currently active speaker** and cannot verify which turn originally issued the call — a delayed call from an earlier turn could execute under the next member's identity (this risk has not been quantified). Allow only read-only tools that access data shared by the current group, and keep tools that read personal data by caller identity, assign tasks, proactively send messages, write files, or run commands off the group list. Always verify what a third-party tool actually does before adding it.
 
 ### Interaction & Media Cache (`interaction_and_media`)
 
@@ -93,9 +109,14 @@ Host tools with the `admin` policy are blocked for every group member. Administr
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `max_warm_processes` | `int` | `6` | Max warm processes cached by `(provider_id, session_id)` (minimum `1`). Evicts least-recently-used idle sessions when exceeded. |
+| `max_warm_processes` | `int` | `6` | Maximum warm sessions retained per provider instance (minimum `1`). The least recently used idle session is evicted when capacity is needed. |
 | `max_turns_per_session` | `int` | `80` | Max completed turns per warm process (minimum `1`) before smoothly recycling into a fresh process on the next turn. |
-| `idle_ttl_seconds` | `int` | `1800` | Seconds of inactivity before an idle warm process is reaped (30 minutes default; `0` disables idle TTL eviction). |
+| `idle_ttl_seconds` | `int` | `7200` | Seconds of inactivity after the last completed reply before a warm session is reaped (default 2 hours; upgrades preserve saved values, including the old `1800` default). Set to `0` to disable idle eviction — capacity and turn limits still apply. |
+| `prewarm_enabled` | `bool` | `false` | Enable standby. Start with a [process preset](usage.md#standby). |
+| `prewarm_capacity` | `int` | `6` | Global limit across providers, including starting and ready processes. Minimum 1. |
+| `prewarm_idle_ttl_seconds` | `int` | `0` | Seconds since ready. Zero disables idle expiry. **Idle eviction does not trigger a refill.** |
+| `prewarm_startup` | `list` | `[]` | Each entry contains the chat type (group or private), configuration ID and provider ID separated by vertical bars. Leave the configuration ID blank for fallback. |
+| `prewarm_excluded` | `list` | `[]` | Provider IDs excluded from prewarming even if listed for startup. Warm sessions remain eligible for reuse. |
 | `max_concurrent_requests` | `int` | `3` | Max concurrent `agy` CLI requests across the pool (minimum `1`) to protect host resources and reduce rate-limit spikes. |
 | `empty_reply_retry` | `bool` | `true` | Performs at most 1 follow-up prompt when a stateful warm session returns an empty success body (never retries stateless calls, after streamed chunks, or on permission denials). |
 | `rate_limit_cooldown_seconds` | `int` | `60` | Cooldown seconds after `429` / `quota` / `rate_limit` errors (minimum `0`). Requests fail fast without invoking CLI during cooldown. |
@@ -103,11 +124,11 @@ Host tools with the `admin` policy are blocked for every group member. Administr
 
 ### Local Call Logs & Viewer (`call_log`)
 
-Open **Permissions & capabilities** in a new call's details to see its policy name, source, revision and media and web permissions. Search restrictions show startup verification or a warm process recheck. Native MCP servers, Bridge candidates and the Agent allowlist reflect plugin configuration. The CLI does not expose the final tool definitions. Check the tool events below for observed calls and results.
+Open any new call entry and check **Permissions & capabilities** to see its policy name, source, revision, and effective media/web/search/attachment permissions; search-restricted calls also display startup verification or warm-process recheck results. The native MCP allowlist, Bridge candidates, and Agent allowlist show what the plugin configured for that turn (the CLI itself does not expose final tool definitions) — check **Tool events** below to confirm which tools actually ran and what they returned.
 
-- **Image counts** include direct and quoted images, history replayed in this request, deduplicated QQ forwards and images returned by Bridge tools. Received equals allowed plus blocked. Allowed counts include failed loads, which are also shown separately. These counts cannot confirm that the model read an image. Group captions and main replies are counted as separate requests.
-- **Local logs** retain the policy name. When `call_log_record_tools` is off or a request is blocked before input, the snapshot omits tool names. Each list stores up to 64 names of up to 128 characters each.
-- **Older records** retain their original count of image parts before rendering. The viewer never infers past decisions from the current policy.
+- **Image counts**: Covers direct and quoted images, replayed history images, deduplicated QQ forwards, and Bridge-returned images, with `received = allowed + blocked`. Here **allowed** means the plugin permitted loading — failed loads are still counted as allowed (and listed separately as failures), and counts alone cannot prove the model read an image. Group captions and main replies are separate requests and counted independently.
+- **Tool-name redaction & limits**: Local logs always keep the policy name. Turning `call_log_record_tools` off — or blocking a request before input — omits tool names from the snapshot. Each list stores up to 64 names of up to 128 characters each.
+- **Older records**: Pre-upgrade entries retain their original pre-render image-part count; the viewer never backfills past permission decisions from your current policy.
 
 | Key | Type | Default | Valid Range / Fallback | Description |
 |---|---|---|---|---|
@@ -121,7 +142,7 @@ Open **Permissions & capabilities** in a new call's details to see its policy na
 | `call_log_max_records` | `int` | `2000` | `>= 50` (invalid falls back to `2000`) | Maximum number of call log records retained in SQLite; oldest records are pruned automatically once exceeded. |
 | `call_log_retention_days` | `int` | `14` | `>= 0` (invalid falls back to `14`; `0` disables age-based expiry) | Maximum retention age in days before old records are pruned automatically; `0` prunes strictly by `call_log_max_records`. |
 
-Select **Blocked** in the viewer to find requests stopped before sending and group captions skipped by policy. Search for `search_init` to find search guard startup failures or `revision=3` to find records mentioning that revision. Blocked entries retain diagnostic metadata such as model, provider, reason, policy revision and timing. They omit session identifiers, chat content and CLI output even when raw context logging is enabled. They count toward total requests and are excluded from success rates, warm/cold metrics and average latency. Requests sent to the model that receive a normal reply keep their usual logging behavior.
+Filter by **Blocked** in the viewer to inspect requests stopped before sending and group captions skipped by policy. Search `search_init` to locate search-guard startup failures, or `revision=3` to filter by policy revision. Even with raw context logging enabled, blocked entries keep only diagnostic metadata (model, provider, reason, policy revision, and timing) while omitting session IDs, chat content, and CLI output. Blocked calls count toward total requests but are excluded from success rates, warm/cold ratios, and average latency; requests that reach the model and return a normal reply follow regular logging rules.
 
 > **Behavior, Privacy & Warm-Pool Notes**:
 > - **Master switch & sub-toggles**: When `call_log_enabled` is `false`, none of the sub-toggles collect or persist data. When `call_log_enabled` is `true`, each sub-toggle lets you selectively exclude sensitive or bulky payloads while keeping lightweight telemetry counters.
@@ -201,4 +222,4 @@ Example `custom_extra_body` JSON on a model card (e.g. a dedicated image-caption
 
 ---
 
-See also: [Quick Start](getting-started.md) · [Commands Reference](commands.md) · [MCP Servers Guide](../../mcp_servers/README.md)
+See also: [Quick Start](getting-started.md) · [Setup examples](usage.md) · [FAQ](faq.md) · [Commands Reference](commands.md) · [MCP Servers Guide](../../mcp_servers/README.md)

@@ -165,6 +165,8 @@ class Main(Star):
             await self._initialize()
 
     async def _stop_bridge(self) -> None:
+        if RUNTIME_CONFIG_STORE.bridge_service is self._bridge:
+            RUNTIME_CONFIG_STORE.bridge_service = None
         if self._bridge is not None:
             await self._bridge.stop()
             self._bridge = None
@@ -187,6 +189,7 @@ class Main(Star):
                 RUNTIME_CONFIG_STORE,
                 self._iter_managed_providers,
                 plugin_data_dir,
+                plugin_config=self.config,
             ).register()
         except Exception as exc:
             logger.warning("AGY CLI 管理页不可用 (%s)", type(exc).__name__)
@@ -218,6 +221,7 @@ class Main(Star):
             await self._bridge.start(
                 len(runtime_cfg.enabled_bridge_tools), len(runtime_cfg.enabled_group_bridge_tools)
             )
+            RUNTIME_CONFIG_STORE.bridge_service = self._bridge
         await self._call_log_service.start(
             runtime_cfg,
             data_dir=plugin_data_dir,
@@ -500,6 +504,9 @@ class Main(Star):
             if st.get("group_bridge_tools_overridden"):
                 group_tools = ", ".join(st.get("enabled_group_bridge_tools") or ()) or "(none)"
                 mcp_override_suffix += f" group_bridge_tools={group_tools}"
+            standby = pool_st.get("standby", {})
+            if runtime_cfg.prewarm_enabled and standby:
+                mcp_override_suffix += f" standby={standby['ready']} starting={standby['starting']}"
             lines.append(
                 f"- [{st['id']}] model={st['model'] or '(default)'} "
                 f"modalities={st['modalities']} warm={pool_st['warm_count']} "

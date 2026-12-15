@@ -2,7 +2,7 @@
   "cli_runtime": {
     "description": "运行环境与模型默认",
     "type": "object",
-    "hint": "配置 agy CLI 路径、隔离工作区和全局默认思考强度。",
+    "hint": "配置 agy CLI 路径、后台自动更新、隔离工作区和全局默认思考强度。",
     "collapsed": false,
     "items": {
       "executable": {
@@ -10,6 +10,12 @@
         "type": "string",
         "hint": "填 \"auto\" 自动探测 PATH 与 Windows 默认安装路径（%LOCALAPPDATA%\\agy\\bin\\agy.exe），或填写绝对路径。",
         "default": "auto"
+      },
+      "disable_auto_update": {
+        "description": "禁止 agy CLI 后台自动更新",
+        "type": "bool",
+        "hint": "默认开启，仅禁止本插件启动的 agy 自动更新。关闭此项后沿用宿主环境设置。允许自动更新时，Windows 冷启动可能弹出黑框并抢占焦点。若只通过本插件使用 agy，请定期手动更新。",
+        "default": true
       },
       "workspace_dir": {
         "description": "隔离工作区目录",
@@ -267,10 +273,42 @@
         "default": 80
       },
       "idle_ttl_seconds": {
-        "description": "暖进程空闲回收时间（秒）",
+        "description": "暖会话进程空闲回收时间（秒）",
         "type": "int",
-        "hint": "暖进程超过该秒数无新请求时自动关闭释放。",
-        "default": 1800
+        "hint": "从上一轮回复完成时计时，默认 7200 秒（2 小时）。设为 0 可关闭空闲回收。容量、轮次上限和权限变更仍可能触发回收。",
+        "default": 7200
+      },
+      "prewarm_idle_ttl_seconds": {
+        "description": "预备进程空闲回收时间（秒）",
+        "type": "int",
+        "hint": "默认 0，不因空闲超时回收。设为正数时，从预热就绪开始计时。因空闲超时回收的预备进程不会自动补充。此项不会开启预热。",
+        "default": 0
+      },
+      "prewarm_enabled": {
+        "description": "启用预备进程池",
+        "type": "bool",
+        "hint": "默认关闭。开启后在成功调用后按需预热，预备进程占用额外内存。可在扩展功能 → AGY CLI → 进程管理中选预设。",
+        "default": false
+      },
+      "prewarm_capacity": {
+        "description": "预备进程全局上限",
+        "type": "int",
+        "hint": "所有 AGY 模型共享，最小为 1。满时优先保留指定组合，只替换最久未使用的自动预备进程。无可替换项时跳过补充。",
+        "default": 6
+      },
+      "prewarm_startup": {
+        "description": "启动时预热的组合",
+        "type": "list",
+        "items": {"type": "string"},
+        "hint": "建议在进程管理页面选择。每条格式为 group|配置文件 ID|Provider ID 或 private|配置文件 ID|Provider ID。配置文件 ID 留空使用兜底。",
+        "default": []
+      },
+      "prewarm_excluded": {
+        "description": "排除预热的 Provider ID",
+        "type": "list",
+        "items": {"type": "string"},
+        "hint": "优先于启动名单。排除预热不影响该模型已有暖会话的复用。",
+        "default": []
       },
       "max_concurrent_requests": {
         "description": "最大并发请求数",

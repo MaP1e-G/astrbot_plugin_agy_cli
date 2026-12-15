@@ -8,7 +8,7 @@ from pathlib import Path
 
 from astrbot.api import logger
 
-from . import bridge_tools, search_guard
+from . import bridge_tools, process_settings, search_guard
 from .config import resolve_effective_provider_options
 from .permission_store import Conflict
 from .permissions import (
@@ -37,7 +37,9 @@ def _values(decision):
 
 
 class PermissionAPI:
-    def __init__(self, host, store, runtime, providers, data_dir: Path):
+    def __init__(self, host, store, runtime, providers, data_dir: Path, *, plugin_config=None):
+        self.plugin_config = plugin_config
+        self.process_lock = asyncio.Lock()
         self.host = host
         self.store = store
         self.runtime = runtime
@@ -55,7 +57,9 @@ class PermissionAPI:
 
         def handler(action):
             async def invoke():
-                data = await request.body() if action in {"preview", "save"} else b""
+                data = (
+                    await request.body() if action in {"preview", "save", "process-save"} else b""
+                )
                 status, result = await self.handle(action, request.username, data)
                 return json_response(
                     result, status_code=status, headers={"Cache-Control": "no-store"}
@@ -63,8 +67,11 @@ class PermissionAPI:
 
             return invoke
 
-        for action in ("state", "catalog", "preview", "save"):
-            method = "GET" if action in {"state", "catalog"} else "POST"
+        actions = ["state", "catalog", "preview", "save"]
+        if self.plugin_config is not None:
+            actions.extend(("processes", "process-save"))
+        for action in actions:
+            method = "GET" if action in {"state", "catalog", "processes"} else "POST"
             register(BASE + action, handler(action), [method], "AGY CLI permissions")
 
     def _models(self):
@@ -210,6 +217,21 @@ class PermissionAPI:
                 return 200, await self._catalog()
             if len(raw) > MAX_BYTES:
                 return 413, {"error": "too_large"}
+            if action in {"processes", "process-save"} and self.plugin_config is not None:
+                async with self.process_lock:
+                    if self.store.closed:
+                        raise Conflict()
+                    if action == "process-save":
+                        changed = await process_settings.save(
+                            self.plugin_config,
+                            self.runtime,
+                            json.loads(raw, object_pairs_hook=_unique),
+                            self._models(),
+                            {p["id"] for p in self.host.astrbot_config_mgr.get_conf_list()},
+                        )
+                        if changed:
+                            await process_settings.refresh(self.providers(), limits=True)
+                    return 200, process_settings.snapshot(self.runtime, self.providers())
             if action == "preview":
                 body = json.loads(raw, object_pairs_hook=_unique)
                 if not isinstance(body, dict):
@@ -235,6 +257,9 @@ class PermissionAPI:
                 await asyncio.to_thread(
                     self.store.save, updated, repair_token=token, generation=generation
                 )
+                if self.runtime.get().prewarm_enabled:
+                    async with self.process_lock:
+                        await process_settings.refresh(self.providers())
                 return 200, self._state()
             return 404, {"error": "unknown_action"}
         except Conflict:

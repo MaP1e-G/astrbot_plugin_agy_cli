@@ -356,6 +356,25 @@ def test_prune_auto_trigger_and_update_retention(tmp_path: Path) -> None:
         store.close()
 
 
+def test_prewarm_is_separate_from_cold_and_warm(tmp_path):
+    store = CallLogStore(tmp_path / "calls.db")
+    try:
+        store.append(_make_record("one", cold_reason="prewarmed"))
+        store.append(_make_record("two", warm_hit=True, cold_reason=""))
+        store.append(_make_record("three"))
+        summary = store.get_summary(window="24h", now=1_700_000_001)
+        assert (
+            summary["cold_start_count"]
+            == summary["warm_hit_count"]
+            == summary["prewarm_count"]
+            == 1
+        )
+        assert [i["id"] for i in store.list_calls(prewarmed=True)["items"]] == ["one"]
+        assert [i["id"] for i in store.list_calls(warm_hit=False)["items"]] == ["three"]
+    finally:
+        store.close()
+
+
 def test_get_summary_windows_and_empty_db(tmp_path: Path) -> None:
     store = CallLogStore(tmp_path / "logs" / "call_logs.db")
     try:

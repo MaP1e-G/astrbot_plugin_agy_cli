@@ -262,7 +262,11 @@ class TurnTelemetryCollector:
         self.turn_stderr_start_seq = handle.stderr_seq
         if self.initial_warm_hit is None:
             self.initial_warm_hit = plan.warm_hit
-            self.initial_cold_reason = plan.cold_reason
+            self.initial_cold_reason = (
+                "prewarmed"
+                if not plan.warm_hit and getattr(handle, "from_standby", False)
+                else plan.cold_reason
+            )
         self.snapshot_handle()
 
     def release_handle(self) -> None:

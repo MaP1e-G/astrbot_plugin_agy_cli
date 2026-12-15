@@ -415,6 +415,41 @@ async def test_dirty_workspace_between_turns_aborts_before_stdin_and_closes_warm
     assert pool.get_status()["warm_count"] == 0
 
 
+@pytest.mark.parametrize(
+    ("overrides", "elapsed", "reuse"),
+    [
+        ({}, 7199, True),
+        ({}, 7200, False),
+        ({"prewarm_idle_ttl_seconds": 0}, 7201, False),
+        ({"idle_ttl_seconds": 0, "prewarm_idle_ttl_seconds": 1}, 86400, True),
+    ],
+)
+async def test_warm_session_idle_limit_and_capacity(
+    tmp_path, fake_process_factory, overrides, elapsed, reuse
+):
+    now = [100.0]
+    make_factory, spawned = fake_process_factory
+    pool, _ = _make_pool(
+        tmp_path,
+        make_factory(lambda *_: FakeAgyProcess(scripted_turns=[_success_events("ok")] * 2)),
+        runtime_overrides={"max_warm_processes": 1, **overrides},
+        clock_fn=lambda: now[0],
+    )
+    provider = {"provider_id": "p", "provider_config": {"id": "p"}}
+    try:
+        await pool.run_turn(**provider, session_id="a", prompt="one")
+        now[0] += elapsed
+        history = [{"role": "user", "content": "one"}, {"role": "assistant", "content": "ok"}]
+        await pool.run_turn(**provider, session_id="a", prompt="two", contexts=history)
+        assert len(spawned) == (1 if reuse else 2)
+        previous = spawned[-1][2]
+        await pool.run_turn(**provider, session_id="b", prompt="three")
+        assert previous.terminated or previous.killed
+        assert pool.get_status()["warm_count"] == 1
+    finally:
+        await pool.close_all()
+
+
 async def test_lru_ttl_timeout_and_abort_signal_cleanup(
     tmp_path: Path, fake_process_factory: Any
 ) -> None:

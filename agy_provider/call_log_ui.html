@@ -1164,6 +1164,7 @@
     <select id="filter-warm" class="ctrl-select" aria-label="Filter by warm or cold" data-i18n-aria="filter_warm_aria">
       <option value="" data-i18n="filter_warm_all">Warm &amp; Cold</option>
       <option value="warm" data-i18n="filter_warm_warm">Warm Hit</option>
+      <option value="prewarmed" data-i18n="badge_prewarmed">Prewarmed</option>
       <option value="cold" data-i18n="filter_warm_cold">Cold Start</option>
     </select>
 
@@ -1257,7 +1258,8 @@
       metric_success_rate: "成功率",
       metric_success_sub: "{errors} 错误 · {timeouts} 超时 · {aborted} 中止",
       metric_warm_rate: "暖命中率",
-      metric_warm_sub: "{warm} 暖命中 · {cold} 冷启动",
+      metric_warm_sub: "{warm} 暖命中 · {spare} 预热命中 · {cold} 冷启动",
+      badge_prewarmed: "预热命中",
       metric_tokens: "总 Token 消耗",
       metric_tokens_sub: "输入 {in} · 缓存 {cache} · 输出 {out}",
       metric_latency: "平均耗时 / TTFT",
@@ -1347,7 +1349,7 @@
       filter_provider_aria: "按服务商筛选",
       filter_provider_all: "全部服务商",
       filter_warm_aria: "按冷暖启动筛选",
-      filter_warm_all: "冷暖全部",
+      filter_warm_all: "全部启动方式",
       filter_warm_warm: "暖命中",
       filter_warm_cold: "冷启动",
       filter_reset: "重置",
@@ -1485,7 +1487,8 @@
       metric_success_rate: "Success Rate",
       metric_success_sub: "{errors} err · {timeouts} timeout · {aborted} aborted",
       metric_warm_rate: "Warm Hit Rate",
-      metric_warm_sub: "{warm} warm · {cold} cold",
+      metric_warm_sub: "{warm} warm · {spare} prewarmed · {cold} cold",
+      badge_prewarmed: "Prewarmed",
       metric_tokens: "Total Tokens",
       metric_tokens_sub: "In {in} · Cache {cache} · Out {out}",
       metric_latency: "Avg Latency / TTFT",
@@ -1575,7 +1578,7 @@
       filter_provider_aria: "Filter by provider",
       filter_provider_all: "All Providers",
       filter_warm_aria: "Filter by warm or cold",
-      filter_warm_all: "Warm & Cold",
+      filter_warm_all: "All start modes",
       filter_warm_warm: "Warm Hit",
       filter_warm_cold: "Cold Start",
       filter_reset: "Reset",
@@ -2076,6 +2079,7 @@
     }
     dom.mWarmSub.textContent = t("metric_warm_sub", {
       warm: formatInt(warmHits),
+      spare: formatInt(s.prewarm_count || 0),
       cold: formatInt(coldStarts),
     });
 
@@ -2314,7 +2318,10 @@
         // 4. Warm/Cold + cold_reason + Stream/Sync
         const isWarm = Boolean(item.warm_hit);
         const blocked = item.status === "blocked";
-        const warmBadge = blocked ? null : isWarm
+        const prewarmed = item.cold_reason === "prewarmed";
+        const warmBadge = blocked ? null : prewarmed
+          ? h("span", { className: "badge badge-purple", text: t("badge_prewarmed") })
+          : isWarm
           ? h("span", { className: "badge badge-green", text: t("badge_warm") })
           : h("span", { className: "badge badge-amber", text: t("badge_cold") });
         const streamBadge = h("span", {
@@ -2322,7 +2329,7 @@
           text: item.is_stream ? t("badge_stream") : t("badge_sync"),
         });
         const modeExtras = [];
-        if (!blocked && !isWarm && item.cold_reason) {
+        if (!blocked && !isWarm && !prewarmed && item.cold_reason) {
           modeExtras.push(
             h("span", {
               className: "sub-text mono",
@@ -2631,7 +2638,9 @@
       sent: formatInt(detail.sent_message_count || 0),
       img: formatInt(detail.image_count || 0),
     });
-    const warmText = blocked ? "—" : detail.warm_hit
+    const warmText = blocked ? "—" : detail.cold_reason === "prewarmed"
+      ? t("badge_prewarmed")
+      : detail.warm_hit
       ? t("meta_warm_hit")
       : (detail.cold_reason
           ? t("meta_cold_start_reason", { reason: formatColdReason(detail.cold_reason) })

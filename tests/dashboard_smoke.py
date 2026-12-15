@@ -52,6 +52,16 @@ window.addEventListener("message", ({data:m, source})=>{
   const state=states.get(width);
   let data, error;
   if(m.endpoint==='permissions/catalog') data=catalog;
+  else if(m.endpoint==='permissions/processes') data={
+    settings:{max_warm_processes:6,idle_ttl_seconds:7200,prewarm_capacity:6,
+      prewarm_idle_ttl_seconds:0,prewarm_enabled:false,prewarm_startup:[],prewarm_excluded:[]},
+    counts:{warm:1,ready:0,starting:0},revision:'sample'
+  };
+  else if(m.endpoint==='permissions/process-save'){
+    if(m.body.revision!=='sample'||m.body.settings.prewarm_capacity!==3||
+        m.body.settings.prewarm_startup.join()!=='group|club|model') error='bad preset';
+    data={};
+  }
   else if(m.endpoint==='permissions/state') data=state;
   else if(m.endpoint==='permissions/preview') data={
     effective:{read_url:false,search_web:false,mcp_servers:[],bridge_tools:['tool_12'],
@@ -125,6 +135,18 @@ try {
   find('#name').value='<Test>';
   fits(); submit(); fits();
   assert(!find('main test'),'unescaped name');
+  click('processes');
+  await until(()=>find('#standbyOn'));
+  find('[data-preset="1"]').click();
+  assert(find('#standbyOn').checked,'preset');
+  set(find('#startupConfig'),'club');
+  find('#startupAdd').click();
+  find('[name=exclude]').click();
+  assert(find('dialog .primary').disabled,'conflicting exclusion');
+  find('[name=exclude]').click();
+  fits();submit();
+  await until(()=>!find('dialog').open);
+  assert(find('main').textContent.includes('<Test>'),'lost draft');
   set(find('[data-rule=bridge_tools]'),'list');
   const search=find('[type=search]');
   search.value='tool_12';search.dispatchEvent(new Event('input',{bubbles:true}));
@@ -238,7 +260,7 @@ class Fixture(BaseHTTPRequestHandler):
         elif self.path == "/sdk.js":
             html = self.server.sdk
             mime = "text/javascript"
-        elif self.path in {"/app.js", "/fields.js", "/style.css"}:
+        elif self.path in {"/app.js", "/fields.js", "/processes.js", "/style.css"}:
             html = (ROOT / self.path[1:]).read_text(encoding="utf8")
             mime = "text/css" if self.path.endswith(".css") else "text/javascript"
         else:

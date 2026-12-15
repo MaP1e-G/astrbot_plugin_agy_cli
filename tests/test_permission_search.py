@@ -58,7 +58,7 @@ def setup(tmp_path, factory, monkeypatch, *, case="ok", model="gemini-4-neon-low
         return proc
 
     monkeypatch.setattr(guard, "WINDOWS", True)
-    monkeypatch.setattr(guard, "verified_executable", lambda _: "agy.exe")
+    monkeypatch.setattr(guard, "verified_executable", lambda _, **kw: "agy.exe")
     provider, store = install(tmp_path, factory(launch), template_rules("text"))
     provider.provider_config["model"] = model
     provider.set_model(model)
@@ -154,7 +154,8 @@ async def test_late_version_probe_preserves_request_epoch(
     entered = asyncio.Event()
     release = threading.Event()
 
-    def verify(_):
+    def verify(_, *, disable_auto_update):
+        assert disable_auto_update
         loop.call_soon_threadsafe(entered.set)
         assert release.wait(10)
         return "agy.exe"
@@ -283,7 +284,7 @@ async def test_missing_executable_or_page_access_never_spawns(
         update(store, {"search_web": False})
         assert "权限" in (await provider.text_chat(session_id="s", prompt="hi")).completion_text
         update(store, template_rules("image"))
-        monkeypatch.setattr(guard, "verified_executable", lambda _: None)
+        monkeypatch.setattr(guard, "verified_executable", lambda _, **kw: None)
         assert "权限" in (await provider.text_chat(session_id="s", prompt="hi")).completion_text
         assert not spawned
     finally:
@@ -301,7 +302,8 @@ async def test_unverified_combinations_never_launch_chat(
     hooks = tmp_path / "ws" / ".agents" / "hooks.json"
     probes = []
 
-    def probe(command):
+    def probe(command, *, disable_auto_update):
+        assert disable_auto_update
         probes.append(command)
         return "agy.exe" if len(probes) == 1 else None
 

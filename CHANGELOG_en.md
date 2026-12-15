@@ -12,6 +12,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ## [Unreleased]
 
+### Documentation
+
+- 2026-12-15 • Added [setup examples](docs/en/usage.md) and an [FAQ](docs/en/faq.md) covering policy bindings, verification and session tuning on a shared bot. The guides distinguish release settings from planned prewarming.
+
+### Added
+
+- The new `disable_auto_update` setting defaults to `true` for agy processes started by the plugin. This helps prevent the updater from briefly taking focus on Windows cold starts. Turn it off to inherit the host environment. Update the CLI manually if you only use it through the plugin.
+- Added Processes with three editable presets, startup selections, provider exclusions and on-demand replenishment. Standby is off by default. The default `prewarm_idle_ttl_seconds` of `0` disables idle eviction. Expiry alone never triggers a refill.
+- Added separate counts and filters for prewarmed calls and a short text chat memory sample in Processes.
+
+### Changed
+
+- Increased the default warm session idle timeout from 30 minutes to 2 hours. Upgrades preserve existing values. Set either timeout to `0` to disable its idle timer independently.
+
 ### Roadmap
 - Optimize subprocess overhead for high-frequency stateless image captioning (`provider_ltm_settings.image_caption_provider_id`), such as per-model concurrency limits, optional lightweight stateless reuse, or small-sticker throttling.
 - Convert QQ forwarded animated GIFs into 3×3 keyframe montages or short MP4 clips for multi-frame comprehension.

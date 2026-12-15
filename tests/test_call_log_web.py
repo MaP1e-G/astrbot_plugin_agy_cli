@@ -36,6 +36,7 @@ class FakeCallLogStore:
         provider_id: str | None = None,
         model: str | None = None,
         warm_hit: bool | None = None,
+        prewarmed: bool = False,
         session_id: str | None = None,
         q: str | None = None,
     ) -> dict[str, Any]:
@@ -46,10 +47,13 @@ class FakeCallLogStore:
             "provider_id": provider_id,
             "model": model,
             "warm_hit": warm_hit,
+            "prewarmed": prewarmed,
             "session_id": session_id,
             "q": q,
         }
         filtered = list(self.records)
+        if prewarmed:
+            filtered = [r for r in filtered if r.get("cold_reason") == "prewarmed"]
         if status is not None:
             filtered = [r for r in filtered if r.get("status") == status]
         if provider_id is not None:
@@ -446,6 +450,10 @@ async def test_list_calls_filters_clamping_and_pagination(running_web_server) ->
                 assert resp.status == 200
                 assert store.last_list_kwargs is not None
                 assert store.last_list_kwargs["warm_hit"] is expected
+
+        async with session.get(f"{server.url}api/calls?warm_hit=prewarmed") as resp:
+            assert resp.status == 200
+            assert store.last_list_kwargs["prewarmed"] is True
 
         # Combined filters
         async with session.get(

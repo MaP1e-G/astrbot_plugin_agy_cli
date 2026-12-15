@@ -317,6 +317,7 @@ class CallLogWebServer:
             provider_id=provider_id,
             model=model,
             warm_hit=warm_hit,
+            prewarmed=query.get("warm_hit") == "prewarmed",
             session_id=session_id,
             q=q,
         )

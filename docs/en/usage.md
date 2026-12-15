@@ -1,0 +1,158 @@
+<p align="center">
+  <a href="../usage.md">中文</a> · <strong>English</strong> · <a href="../../README_en.md">Back to home</a>
+</p>
+
+# Configure AGY CLI for Your Chats
+
+If you just installed the plugin, add a chat model with the [quick start](getting-started.md) first, then pick the scenario below that matches your setup. If your bot is already serving live chats, test changes in a sandbox chat first — especially before updating the fallback policy.
+
+[Choose a policy](#choose) · [Worked example](#bind) · [Verify](#verify) · [Warm sessions](#warm) · [Prewarming plans](#standby) · [FAQ](faq.md)
+
+<a id="choose"></a>
+## Choose a starting point
+
+| Who uses the bot | Recommended starting point | Why |
+| --- | --- | --- |
+| A private test chat only you can access | Leave policies unset, Bridge off, and the native MCP list empty | Focus on verifying sign-in and your model first. Keep in mind that search, page access, and media remain enabled by default — review before sharing |
+| A public group, or private chats open to strangers | **Text chat** (also a good default fallback) | Turns off images, attachments, native search, page access, and both external tool lists for this provider, minimizing unintended work from untrusted prompts |
+| A friends group that shares screenshots and stickers | **Image chat**, starting with **Images per turn** set to `2` | Enough to compare two screenshots without loading giant image dumps; raise it later if you frequently forward multi-image bundles |
+| A dedicated research / lookup group | **Web Q&A** | Keeps native search and page access enabled while leaving images, attachments, and external tools turned off |
+
+The three built-in templates are independent starting points that you can freely edit afterward, while a blank policy defaults every option to **Inherit**. Keep in mind that **Inherit follows your model and plugin settings** — for example, a text-only model will not gain vision just because a policy is set to Inherit.
+
+**Want both vision and web search?** Start from **Web Q&A**, then open **Media & files** and change **Images** to **Inherit** (the model itself must support images and include `image` in `modalities`).
+
+> **Check search-restriction requirements before using Text chat or Image chat**
+>
+> Both templates disable native `agy` web search by default. For the search-denial guard to pass, your environment must meet all of these conditions:
+> - Windows `agy.exe` and an explicit model name;
+> - Page access disabled, CLI sandbox off, and no custom `.agents/hooks.json` in the workspace.
+>
+> If any condition is not met, even plain text chats can be blocked. Keep every safeguard your deployment requires and check the [limitations](configuration.md#session-permissions) first. Remember that policies govern **this provider only** — review AstrBot fallback models, caption providers, and third-party tools separately.
+
+<a id="bind"></a>
+## Example: Two groups and open private chats on one bot
+
+Suppose everyone shares one AGY chat model, and you want the public group to be text-only, the friends group to allow images, and open private chats to default to text-only. Feel free to customize the profile and policy names below.
+
+| Chat | AstrBot profile | AGY CLI policy | Expected result |
+| --- | --- | --- | --- |
+| Public group | Public | Public text (Text chat) | Images denied |
+| Friends group | Friends | Friends vision (Image chat) | Images allowed, up to 2 per turn |
+| Other private chats | Any profile without a direct binding | Public text (as fallback) | Images denied |
+
+### 1. Prepare the profiles
+
+In AstrBot **Config**, create or duplicate two profiles named **Public** and **Friends** (or reuse existing ones that fit). Under **AI → Model** in both profiles, select the same AGY chat model and save.
+
+Groups that need different permission policies must be mapped to separate base profiles in AstrBot.
+
+### 2. Create and bind the policies
+
+1. Open **Extensions → AGY CLI** in the sidebar (the plugin gear icon handles global settings like process limits, while session policies live here).
+2. Click **Create policy**, pick **Text chat**, and name it **Public text**. Click **New**, pick **Image chat**, name it **Friends vision**, and set **Media & files → Images per turn** to `2`.
+3. Open **Bindings**, configure the two direct bindings and the fallback shown in the table above, and click **Confirm**. Before changing the fallback, check which other existing profiles have no direct binding so you do not restrict them by surprise.
+4. Open **Preview**, choose your actual model and chat type, and leave **Policy** on **By binding**. Preview **Public**, **Friends**, and **Unknown** against the table, then click **Save all → Save** and wait for **Saved**.
+
+### 3. Map each chat to its profile
+
+Back in AstrBot, go to **Config → Manage session mappings → Add mapping**:
+- Select the public group, assign it to **Public**, and click **Save mapping**.
+- Repeat for the friends group, assigning it to **Friends**.
+- Check which profile open private chats currently use so they do not accidentally land on **Friends** (leave existing correct mappings as they are).
+
+**How does the plugin decide which policy applies to a message?**
+1. First, it checks which AstrBot profile handled the message.
+2. Next, it looks for a direct binding on that profile (even a profile named `default` can have its own direct binding).
+3. Only unbound profiles or requests whose origin cannot be identified fall back to the fallback policy — and if the fallback is set to **Inherit**, the effective model and plugin settings apply.
+
+<a id="verify"></a>
+## Verify with three messages
+
+| Where | What to send | What to check |
+| --- | --- | --- |
+| Public group | “What is 13 × 7?” | Expect `91`. If plain text fails too, troubleshoot [search restrictions](faq.md#search) |
+| Public group | An image showing random digits, asking “What number is shown?” | The AGY request should deny images. If you enabled group image captioning through AGY, you may also see a separate blocked entry for captioning |
+| Friends group | A different test image with the same question | Confirm **Friends vision** is active, images are allowed, and no images failed to load |
+
+**Three tips while testing**:
+- Use fresh, non-sensitive images and do not write the answer in your message text (reusing old images can let prior captions in chat history mask the result).
+- **Preview** only simulates your current draft, and **a model claiming it can or cannot see images does not prove what was actually permitted**.
+- To verify real requests, open the [local call log](faq.md#logs) and inspect **Permissions & capabilities**.
+
+<details>
+<summary>Optional: Allow one AstrBot tool for the friends group only</summary>
+
+Before exposing any tool in a group chat, confirm that it only reads data shared by that group. The steps below use `get_group_message_history` as an example — verify its actual scope in your host setup first:
+
+1. In the plugin settings (gear icon), open **AstrBot Tool MCP Bridge**, enable both Bridge and group access, add the exact tool name to the group allowlist, and leave the private allowlist empty. Check whether other models or groups using **Inherit** might unintentionally gain access.
+2. Open the **Friends vision** policy, go to **Web & tools → AstrBot Bridge tools**, select **Allow selected**, and check only that tool. Preview both groups before saving.
+3. As an administrator, run `/agy tools` to inspect available tools and block reasons. Even allowlisted tools still pass model-list, host-visibility, and active-speaker permission checks at call time, and host tools marked `admin` are always blocked in groups.
+
+**Security note**: Members of the same group share one warm process, so a delayed tool call can be authorized under the next speaker's identity. Never expose tools that read personal data, send messages, or mutate state. See [Bridge boundaries](configuration.md#bridge).
+
+</details>
+
+<a id="warm"></a>
+## Reduce repeated cold starts
+
+Adjust these settings under **Plugins → Antigravity CLI Provider → Configuration** (Process Pool, Concurrency & Circuit Breaker).
+
+A warm session is an `agy` process kept alive in memory after a chat so follow-up messages skip startup time; the **very first message** in a new conversation can still require a cold start.
+
+| Use case | `max_warm_processes` | `idle_ttl_seconds` | Why |
+| --- | ---: | ---: | --- |
+| Everyday use across a few active groups | 6 | 7200 | Covers a typical two-hour break while releasing memory after longer quiet stretches |
+| Dedicated PC, 3–4 regular groups, plenty of RAM | 6 | 0 | Prevents overnight idle eviction (capacity, turn limits, and config changes still apply) |
+| Shared machine where memory matters | 2 | 900 | Frees idle processes quickly, at the cost of more cold starts when jumping between chats |
+
+A few things to keep in mind:
+- These are suggested starting values. **v1.3.0** defaults `idle_ttl_seconds` to `1800`, while the development build raises it to `7200` (existing saved values are preserved on upgrade).
+- Capacity is counted **per provider instance**. Two AGY provider instances each set to `6` can keep up to `12` warm processes alive.
+- Start by keeping the default turn limit (`80`) and concurrency (`3`) — raising concurrency does not keep warm sessions alive any longer.
+
+**How to verify**: Saving plugin settings reloads the plugin. Once reload finishes, send two consecutive messages in one chat and either inspect that session's `pid` and `turns` in `/agy status`, or confirm the second turn records a warm hit in the call log. If cold starts happen after long breaks, increase the idle timeout; if they happen when hopping between groups, check whether you hit the capacity limit first. See [other causes of cold starts](faq.md#cold).
+
+<a id="standby"></a>
+## How do standby processes differ from warm sessions?
+
+> **Development build only.** Standby is off by default. Upgrading preserves saved warm session settings. Version 1.3.0 has no standby pool.
+
+### Choose a preset
+
+Open **Extensions → AGY CLI → Processes**. Start with Balanced if you host several active groups on your personal computer.
+
+| Preset | Warm sessions per provider | Warm idle timeout | Global standby limit | Best for |
+| --- | ---: | ---: | ---: | --- |
+| Economy | 2 | 15 minutes | Off | Occasional use when memory matters more than first-turn latency |
+| Balanced | 6 | 2 hours | 3 | Several active groups with occasional new chats or captions |
+| Performance | 6 | No idle expiry | 6 | Always-on hosts with several models or policies and overnight conversations |
+
+1. Adjust the preset as needed. Both standby presets set standby idle expiry to `0`. All presets preserve startup and exclusion lists.
+2. Select your usual provider, your friends' profile and Group, then click Add. Leave the list empty if a cold first turn is fine. Exclude a rarely used caption provider to save memory.
+3. Click **Save settings**. The plugin updates its regular settings and rebuilds standby processes using saved permissions. Save permission drafts separately. Reopen any other plugin settings window before editing to avoid overwriting these values.
+4. Reopen Processes to check the ready count. Start a matching new conversation and follow up. With call logging enabled, expect **Prewarmed** then **WARM**. Requests that arrive before startup completes can still start cold.
+
+**How much memory does a session use?** We measured private committed memory (PrivateUsage) for one Windows `agy.exe` running agy `1.5.31` and `gemini-4-hydrogen-low` about three seconds after each milestone in a short text chat.
+
+| Ready | After turn 1 | After turn 2 |
+| ---: | ---: | ---: |
+| 155.4 MiB | 171.4 MiB | 172.1 MiB |
+
+Two short chats and one ready process would use roughly **500 MiB** at these sample sizes (2 × 172.1 + 155.4). This single run excludes AstrBot, MCP children, images and attachments. Longer sessions and other models may use more. Working set values in Task Manager measure something different.
+
+### How the pool allocates slots
+
+In short: a **warm session** already holds an active conversation, whereas a **standby process** is started ahead of time with no messages yet so new conversations can skip their initial cold start.
+
+Why can't the plugin just prewarm a single generic process? Because even with the same model, a text-only public group and a vision-enabled friends group may require different permissions. A **combination** means a group of requests under one provider that can share the same startup settings.
+- You can pin one or two frequently used provider + profile combinations to prewarm on startup.
+- Other eligible combinations can be replenished on demand after real use. Pin only your top one or two combinations at first so less frequent models and policies still have room.
+
+For example, suppose the global standby limit is `6`, with `2` user-selected slots and `4` automatic slots. A seventh combination can still start cold normally; when it later needs a standby slot, the pool replaces the least recently used automatic entry. If all `6` slots are user-selected, replenishment is simply skipped — and in all cases, active **warm conversations are never evicted** by standby rotation.
+
+The standby idle timeout is configured separately and defaults to `0` (disabling timed eviction). If you set a positive timeout, standby processes evicted for inactivity are not automatically replaced right away, though future real requests can still trigger on-demand replenishment.
+
+---
+
+[FAQ](faq.md) · [Configuration](configuration.md) · [Admin commands](commands.md)

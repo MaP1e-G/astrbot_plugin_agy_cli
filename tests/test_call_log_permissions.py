@@ -68,7 +68,7 @@ async def test_blocked_stream_records_once_without_content(
     elif reason == "search_page_access":
         update(policies, {"search_web": False})
     elif reason == "search_executable":
-        monkeypatch.setattr(search_guard, "verified_executable", lambda _: None)
+        monkeypatch.setattr(search_guard, "verified_executable", lambda _, **kw: None)
     elif reason == "search_local_hooks":
         hooks = tmp_path / "ws" / ".agents" / "hooks.json"
         hooks.parent.mkdir(parents=True, exist_ok=True)

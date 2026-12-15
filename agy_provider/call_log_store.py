@@ -708,6 +708,7 @@ class CallLogStore:
         provider_id: str | None = None,
         model: str | None = None,
         warm_hit: bool | None = None,
+        prewarmed: bool = False,
         session_id: str | None = None,
         q: str | None = None,
     ) -> dict[str, Any]:
@@ -727,10 +728,14 @@ class CallLogStore:
         if model:
             clauses.append("model = ?")
             params.append(model)
-        if warm_hit is not None:
+        if prewarmed:
+            clauses.append("status != 'blocked' AND cold_reason = 'prewarmed'")
+        elif warm_hit is not None:
             clauses.append("status != 'blocked'")
             clauses.append("warm_hit = ?")
             params.append(1 if warm_hit else 0)
+            if not warm_hit:
+                clauses.append("cold_reason != 'prewarmed'")
         if session_id:
             clauses.append("session_id = ?")
             params.append(session_id)
@@ -835,7 +840,10 @@ class CallLogStore:
                     COUNT(CASE WHEN status = 'blocked' THEN 1 END) AS blocked_count,
                     COUNT(CASE WHEN status != 'blocked' AND warm_hit = 1 THEN 1 END)
                         AS warm_hit_count,
-                    COUNT(CASE WHEN status != 'blocked' AND warm_hit = 0 THEN 1 END)
+                    COUNT(CASE WHEN status != 'blocked' AND cold_reason = 'prewarmed'
+                        THEN 1 END) AS prewarm_count,
+                    COUNT(CASE WHEN status != 'blocked' AND warm_hit = 0
+                        AND cold_reason != 'prewarmed' THEN 1 END)
                         AS cold_start_count,
                     COALESCE(SUM(input_tokens), 0) AS total_input_tokens,
                     COALESCE(SUM(cached_tokens), 0) AS total_cached_tokens,
@@ -867,6 +875,7 @@ class CallLogStore:
             "timeout_count": int(agg_row["timeout_count"]) if agg_row is not None else 0,
             "aborted_count": int(agg_row["aborted_count"]) if agg_row is not None else 0,
             "warm_hit_count": warm_hit_count,
+            "prewarm_count": int(agg_row["prewarm_count"]) if agg_row is not None else 0,
             "cold_start_count": int(agg_row["cold_start_count"]) if agg_row is not None else 0,
             "warm_hit_rate": round(warm_hit_count / admitted, 4) if admitted > 0 else 0.0,
             "total_input_tokens": int(agg_row["total_input_tokens"]) if agg_row is not None else 0,
