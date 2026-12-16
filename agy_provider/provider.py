@@ -16,6 +16,7 @@ from astrbot.api import logger
 from astrbot.api.provider import LLMResponse, Provider
 from astrbot.core.message.message_event_result import MessageChain
 
+from . import native_turn
 from .attachment_sources import acquire_attachment_sources, release_attachment_sources
 from .bridge_context import BridgeContext, consume_context
 from .cli_exec import (
@@ -358,22 +359,27 @@ class AgyCliProvider(Provider):
 
         return _send_progress
 
-    @staticmethod
-    def _canonicalize_session_id(session_id: str | None, persist: bool) -> str | None:
+    def _turn_identity(
+        self, session_id, persist, conversation_id, abort_signal
+    ) -> tuple[str | None, BridgeContext | None]:
         if not persist or not session_id:
-            return session_id
-        return resolve_canonical_session_id(session_id)
-
-    def _turn_bridge(self, session_id: str | None, persist: bool) -> BridgeContext | None:
+            return session_id, None
         runtime = self._config_store.get()
-        if not persist or not session_id or not runtime.bridge_enabled:
-            return None
-        ctx = consume_context(session_id)
-        if ctx is None or ctx.service is None or not ctx.service.url:
-            return None
-        if ctx.chat_identity(allow_group=runtime.bridge_allow_group_chat) is None:
-            return None
-        return ctx
+        native = native_turn.claim(self, session_id, conversation_id, abort_signal)
+        if native is None:
+            session_id = resolve_canonical_session_id(session_id)
+            ctx = consume_context(session_id) if runtime.bridge_enabled else None
+        else:
+            session_id, ctx = native
+        if (
+            not runtime.bridge_enabled
+            or ctx is None
+            or ctx.service is None
+            or not ctx.service.url
+            or ctx.chat_identity(allow_group=runtime.bridge_allow_group_chat) is None
+        ):
+            return session_id, None
+        return session_id, ctx
 
     async def text_chat(
         self,
@@ -415,7 +421,9 @@ class AgyCliProvider(Provider):
                         count=len(image_urls),
                     )
                     return LLMResponse(role="assistant", completion_text="")
-        effective_session_id = self._canonicalize_session_id(session_id, persist)
+        effective_session_id, bridge = self._turn_identity(
+            session_id, persist, conversation_id, abort_signal
+        )
 
         source_binding = acquire_attachment_sources(
             effective_session_id,
@@ -453,7 +461,7 @@ class AgyCliProvider(Provider):
                 abort_signal=abort_signal,
                 persist=persist,
                 on_progress_text=self._build_progress_sender(effective_session_id, persist),
-                bridge_context=self._turn_bridge(effective_session_id, persist),
+                bridge_context=bridge,
                 is_stream=False,
             )
             if response.role == "err":
@@ -496,7 +504,9 @@ class AgyCliProvider(Provider):
         """Execute a streaming turn via AgyProcessPool."""
         del func_tool, tool_calls_result, tool_choice
         conversation_id, abort_signal, persist = self._extract_turn_kwargs(kwargs)
-        effective_session_id = self._canonicalize_session_id(session_id, persist)
+        effective_session_id, bridge = self._turn_identity(
+            session_id, persist, conversation_id, abort_signal
+        )
         provider_id = str(self.provider_config.get("id") or "agy_cli")
         effective_model = (model or "").strip() or self.get_model()
 
@@ -537,7 +547,7 @@ class AgyCliProvider(Provider):
                     abort_signal=abort_signal,
                     persist=persist,
                     on_progress_text=None,
-                    bridge_context=self._turn_bridge(effective_session_id, persist),
+                    bridge_context=bridge,
                     is_stream=True,
                 )
             ) as stream:

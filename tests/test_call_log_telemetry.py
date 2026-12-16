@@ -858,6 +858,15 @@ async def test_sub_toggles_and_raw_contexts_image_sanitization(
     await pool_raw.close_all()
 
 
+@pytest.mark.parametrize("directory", ["pytest-502", "503", "quota", "403", "429"])
+def test_workspace_paths_do_not_trigger_http_classification(directory):
+    from agy_provider.call_log_telemetry import _classify_turn_error_kind
+
+    message = f"Dirty workspace rejected at /tmp/{directory}/ws: unexpected top-level entries"
+    assert _classify_turn_error_kind(message, []) == "workspace_error"
+    assert _classify_turn_error_kind("HTTP 503 Service Unavailable", []) == "transient"
+
+
 async def test_all_terminal_outcomes_and_effort_retry_and_recorder_isolation(
     tmp_path: Path, fake_process_factory: Any
 ) -> None:

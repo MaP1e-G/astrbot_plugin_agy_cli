@@ -1,0 +1,121 @@
+"""Native steering identity must be narrower than the task-local chat context."""
+
+import asyncio
+import contextvars
+from types import SimpleNamespace as NS
+
+import pytest
+
+from agy_provider import native_turn
+from agy_provider.bridge_context import BridgeContext
+
+ORIGIN = "qq:GroupMessage:42"
+
+
+def event(sender="alice"):
+    return NS(
+        unified_msg_origin=ORIGIN,
+        _execution_active=True,
+        get_platform_id=lambda: "qq",
+        get_sender_id=lambda: sender,
+        is_private_chat=lambda: False,
+        get_message_type=lambda: "GroupMessage",
+    )
+
+
+class Turn:
+    done = cancellation_requested = False
+
+    def steer(self, input):
+        receipt = object()
+        runner = self.session._runner
+        ticket = NS(seq=runner._follow_up_seq, consumed=True)
+        self.session._steering.append((ticket, receipt))
+        runner._follow_up_seq += 1
+        return receipt
+
+
+@pytest.fixture
+def turn():
+    turn = Turn()
+    owner = event()
+    turn.input = NS(event=owner, permissions="member")
+    service = NS(url="local")
+    provider = NS(_config_store=NS(bridge_service=service))
+    tool = NS(name="lookup")
+    run = NS(
+        context=NS(event=owner, permissions="member", _output_turn=turn), tools=NS(tools=[tool])
+    )
+    runner = NS(
+        provider=provider,
+        run_context=run,
+        _abort_signal=asyncio.Event(),
+        _follow_up_seq=0,
+        req=NS(session_id="42", conversation=NS(cid="chat")),
+    )
+    turn.session = NS(active_turn=turn, _runner=runner, umo=ORIGIN, is_main=True, _steering=[])
+    bridge = BridgeContext(
+        owner, None, frozenset({"42", ORIGIN}), True, {"lookup": tool}, True, run, service=service
+    )
+    assert native_turn.begin(owner, run, bridge, lambda x: x is provider)
+    try:
+        yield turn
+    finally:
+        native_turn.end(run)
+
+
+def claim(turn, **kwargs):
+    runner = turn.session._runner
+    params = dict(provider=runner.provider, sid="42", cid="chat", signal=runner._abort_signal)
+    return native_turn.claim(**{**params, **kwargs})
+
+
+def test_strict_binding_and_revoke_in_copied_context(turn):
+    for wrong in (
+        {"provider": object()},
+        {"signal": asyncio.Event()},
+        {"signal": None},
+        {"cid": "another"},
+        {"sid": "wrong"},
+    ):
+        assert claim(turn, **wrong) == (wrong.get("sid", "42"), None)
+    assert claim(turn)[1].host_tools_by_name.keys() == {"lookup"}
+    assert claim(turn) == (ORIGIN, None)
+    turn.steer(NS(event=event(), permissions="member", content=None))
+    turn.session._runner.run_context.tools.tools = [NS(name="lookup")]
+    origin, ctx = claim(turn)
+    assert origin == ORIGIN and ctx.host_tools_by_name == {}
+    turn.steer(NS(event=event(), permissions="member", content=None))
+    copied = contextvars.copy_context()
+    native_turn.end(turn.session._runner.run_context)
+    assert copied.run(claim, turn) == ("42", None)
+    assert "steer" not in vars(turn)
+
+
+def test_steer_before_agent_begin_cannot_inherit_initial_grant(turn):
+    Turn.steer(turn, NS(event=event("bob"), permissions="member", content=None))
+    assert claim(turn) == (ORIGIN, None)
+
+
+@pytest.mark.parametrize(
+    "change", ["author", "role", "synthetic", "unobserved", "unconsumed", "service"]
+)
+def test_unverified_steer_never_restores_bridge(turn, change):
+    input = NS(event=event(), permissions="member", content=None)
+    if change == "author":
+        input.event = event("bob")
+    elif change == "role":
+        input.permissions = "admin"
+    elif change == "synthetic":
+        input.content = ["text"]
+    if change == "unobserved":
+        Turn.steer(turn, input)
+    else:
+        turn.steer(input)
+    if change == "unconsumed":
+        turn.session._steering[0][0].consumed = False
+    if change == "service":
+        turn.session._runner.provider._config_store.bridge_service = object()
+    assert claim(turn) == (ORIGIN, None)
+    turn.steer(NS(event=event(), permissions="member", content=None))
+    assert claim(turn) == (ORIGIN, None)

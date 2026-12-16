@@ -55,6 +55,14 @@ Switching **Web search** back to **Inherit** re-enables native search, so only d
 <a id="media"></a>
 ## Images and tools
 
+### Why did captioning work while the bot said it received no image?
+
+When you send another image during generation, AstrBot 4.30.3 may append only a text marker such as `[图片]` to the main chat. The separate caption request can still receive the original. If the main call shows zero images received and zero blocked, resend the image after the bot finishes. The development build asks the model to explain the missing image and avoid guessing file paths.
+
+### Why did Bridge tools disappear after someone joined the conversation?
+
+The development build checks the active conversation, sender and tool authorization for follow-ups. If a different sender joins the same generation or the sender cannot be verified, Bridge stays unavailable for the rest of that run. Send a new request after the reply to authorize tools for the current sender.
+
 ### Why did the bot reply even though the log shows a blocked call?
 
 AstrBot often sends a separate request to caption images for group chat context. If that caption request goes through AGY and the active policy denies images, the log can show a `caption_disabled` blocked entry — while the main chat request still answers the text message normally.

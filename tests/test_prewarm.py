@@ -50,6 +50,40 @@ async def chat(provider, session, **kwargs):
     )
 
 
+@pytest.mark.parametrize("cancel", ["task", "signal", "reset", "reload"])
+async def test_cancelled_claim_replenishes_except_reset(tmp_path, fake_process_factory, cancel):
+    factory, spawned = fake_process_factory
+    p, store = make(tmp_path, factory, prewarm_startup=["group||p"])
+    try:
+        await p.initialize()
+        blank, _ = await ready(store)
+        blank.proc._scripted_turns.clear()
+        stop = asyncio.Event()
+        task = asyncio.create_task(chat(p, "a", prompt="hello", abort_signal=stop))
+        await until(lambda: blank.proc.stdin_lines)
+        assert blank.from_standby
+        if cancel == "reload":
+            store.update(replace(store.get(), prewarm_enabled=False))
+            task.cancel()
+        elif cancel == "task":
+            task.cancel()
+        elif cancel == "signal":
+            stop.set()
+        else:
+            await p.pool.reset()
+        (result,) = await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 5)
+        assert isinstance(result, BaseException)
+        assert not blank.alive and not p.pool._warm_pool
+        if cancel in {"reset", "reload"}:
+            assert not store.standby.entries and len(spawned) == 1
+        else:
+            replacement, _ = await ready(store)
+            assert replacement is not blank and not replacement.proc.stdin_lines
+            assert len(spawned) == 2 and len(store.standby.entries) == 1
+    finally:
+        await p.terminate()
+
+
 async def test_startup_transfer_and_reuse(tmp_path, fake_process_factory):
     factory, spawned = fake_process_factory
     p, store = make(tmp_path, factory, prewarm_startup=["group||p", "private||p"])

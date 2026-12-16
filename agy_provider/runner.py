@@ -1626,6 +1626,8 @@ class AgyProcessPool:
 
                             reused = False
                             pooled = False
+                            claimed_launch = None
+                            cancelled = False
                             binding: ActiveTurnBinding | None = None
 
                             try:
@@ -1676,6 +1678,8 @@ class AgyProcessPool:
                                         setup=setup,
                                         chat_scope=bridge.chat.scope if bridge else None,
                                     )
+                                    if active_handle.from_standby and not reused:
+                                        claimed_launch = launch
                                     if setup.media_scope.startswith("p_"):
                                         active_handle.media_binding = media_binding
                                         if (
@@ -1929,9 +1933,11 @@ class AgyProcessPool:
                                     break
 
                             except (asyncio.CancelledError, GeneratorExit) as exc:
+                                cancelled = not collector.turn_completed
                                 collector.mark_cancelled(exc)
                                 raise
                             except Exception as exc:
+                                cancelled = isinstance(exc, RequestAbortedError)
                                 err_msg = collector.mark_exception(
                                     exc, timeout_seconds=opts.timeout
                                 )
@@ -1964,6 +1970,10 @@ class AgyProcessPool:
                                             reused=reused,
                                         )
                                     )
+                                # Steering can cancel the provider after taking a blank.
+                                # Replace only that transfer, never an idle expiry or reset.
+                                if cancelled and claimed_launch and turn_epoch == self._pool_epoch:
+                                    self._standby.request(self, claimed_launch, runtime_cfg)
                     finally:
                         self._active_requests = max(0, self._active_requests - 1)
             finally:

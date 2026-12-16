@@ -102,6 +102,10 @@ Preview and execution share `permissions.py`. Each request captures its policy b
 
 ## Bridge sessions and permissions
 
+AstrBot 4.30.3 converts steering input to text. [native_turn.py](../../agy_provider/native_turn.py) binds the active runner and conversation at the start of the AGY main turn. With Bridge enabled, it temporarily wraps `steer` on that turn instance to verify accepted inputs and restores it on completion. The host class and files remain unchanged.
+
+Each restart must match the provider, session, conversation ID and cancellation signal. The plugin checks consumed tickets against observed same-sender receipts and restricts tools to the original set still active in the run. Each ticket sequence can be claimed once. Missing proof or mixed senders disable Bridge while preserving the verified session origin. Older hosts without native turn metadata keep the one-shot binding.
+
 In the managed workspace, `agy` starts the `astrbot_bridge` stdio adapter and exchanges a single-use credential for a process credential over `127.0.0.1`. Each turn binds its original event, host tools, and deadline. Access is revoked before the final response. Streaming `aclose()` after final delivery preserves the warm process. The next speaker in the same group gets a new turn binding. An authenticated tool call between turns permanently taints the slot and forces a fresh process and credential on the next turn. An idle `tools/list` or `ping` leaves the slot reusable.
 
 The bridge checks the allowlist, the tools visible in the current turn, and the tool category before checking host permissions for the sender. It supports text, JSON, session-scoped images, and messages yielded by tools. With response moderation enabled, text on the controlled send path returns through the main reply. A third-party tool calling `event.send()` directly bypasses this moderation step. The bridge excludes external `MCPTool`, `HandoffTool`, background tools, inactive tools, and unknown `_wrapped` proxies. WebChat `ViewResult` rendering stays disabled on this path.

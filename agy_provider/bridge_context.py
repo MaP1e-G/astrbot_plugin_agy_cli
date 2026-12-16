@@ -104,7 +104,7 @@ def capture_request(
     )
 
 
-def capture_run(event: Any, run_context: Any) -> None:
+def capture_run(event: Any, run_context: Any) -> BridgeContext | None:
     current = _active.get()
     if current is None or event is not current.event or run_context.context.event is not event:
         clear_context()
@@ -113,6 +113,7 @@ def capture_run(event: Any, run_context: Any) -> None:
     if hasattr(run_context, "tools"):
         current.host_tools_by_name = _tools(run_context.tools)
         current.proven = True
+    return current if current.proven else None
 
 
 def consume_context(session_id: str | None) -> BridgeContext | None:

@@ -33,6 +33,123 @@ from agy_provider.bridge_tools import build_mcp_tool_schemas, classify_bridge_to
 
 
 class TestHostExecutor(unittest.IsolatedAsyncioTestCase):
+    async def test_native_steering_restarts_keep_origin_and_check_sender(self):
+        from astrbot.core.agent.hooks import BaseAgentRunHooks
+        from astrbot.core.agent.run_context import ContextWrapper
+        from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
+        from astrbot.core.agent.runtime import AgentInput, AgentPermissions, AgentTurn
+        from astrbot.core.agent.tool_executor import BaseFunctionToolExecutor
+        from astrbot.core.astr_agent_runtime.session import NativeAgentSession
+        from astrbot.core.provider.entities import ProviderRequest
+
+        from agy_provider import bridge_context, native_turn
+        from tests.test_host_compat_rag import _build_host_provider, _HostFakeProc
+
+        origin = "qq:GroupMessage:42"
+
+        def event(sender):
+            return SimpleNamespace(
+                unified_msg_origin=origin,
+                session_id="42",
+                _execution_active=True,
+                plugins_name=[],
+                message_obj=SimpleNamespace(message=[]),
+                get_platform_id=lambda: "qq",
+                get_sender_id=lambda: sender,
+                get_self_id=lambda: "bot",
+                get_message_type=lambda: MessageType.GROUP_MESSAGE,
+                is_private_chat=lambda: False,
+                get_extra=lambda *_: None,
+                get_message_str=lambda: "",
+                get_message_outline=lambda: "[图片]",
+            )
+
+        async def exercise(streaming, sender):
+            with (
+                self.subTest(streaming=streaming, sender=sender),
+                tempfile.TemporaryDirectory() as tmp,
+            ):
+                service = BridgeService(AsyncMock(), lambda *_: [])
+                self.assertTrue(await service.start())
+                self.addAsyncCleanup(service.stop)
+                original = event("alice")
+                perms = AgentPermissions.from_event(original)
+                session = NativeAgentSession(SimpleNamespace(), "s", origin)
+                turn = AgentTurn(session, AgentInput(original, perms))
+                session.active_turn = turn
+                runner = ToolLoopAgentRunner()
+                session._runner = runner
+                calls = []
+                request = ProviderRequest(
+                    prompt="start", session_id="42", contexts=[], func_tool=ToolSet()
+                )
+                context = ContextWrapper(
+                    context=SimpleNamespace(event=original, permissions=perms, _output_turn=turn)
+                )
+
+                def on_stdin(proc, line):
+                    calls.append(
+                        [s.active_turn.principal for s in service._slots.values() if s.active_turn]
+                    )
+                    if len(calls) == 1:
+                        self.assertIsNotNone(turn.steer(AgentInput(event(sender), perms)))
+                    else:
+                        proc.stdout.feed_json({"event": "assistant", "delta": "ok"})
+                        proc.stdout.feed_json(
+                            {"event": "result", "result": {"status": "SUCCESS", "response": "ok"}}
+                        )
+
+                provider, processes, _ = _build_host_provider(
+                    Path(tmp), lambda i: _HostFakeProc(8100 + i, on_stdin)
+                )
+                store = provider._config_store
+                store.bridge_service = service
+                store.update(
+                    replace(
+                        store.get(),
+                        bridge_enabled=True,
+                        bridge_allow_group_chat=True,
+                        enabled_group_bridge_tools=("lookup",),
+                    )
+                )
+
+                class Hooks(BaseAgentRunHooks):
+                    async def on_agent_begin(self, run):
+                        capture_request(original, request, None, True, service)
+                        bridge = capture_run(original, run)
+                        native_turn.begin(original, run, bridge, lambda obj: obj is provider)
+                        bridge_context.clear_context()
+
+                    async def on_agent_done(self, run, resp):
+                        native_turn.end(run)
+
+                try:
+                    await runner.reset(
+                        provider=provider,
+                        request=request,
+                        run_context=context,
+                        streaming=streaming,
+                        tool_executor=BaseFunctionToolExecutor(),
+                        agent_hooks=Hooks(),
+                    )
+                    async with asyncio.timeout(6):
+                        async for _ in runner.step():
+                            pass
+                    principal = ("qq", origin, "alice")
+                    self.assertEqual(calls, [[principal], [principal] if sender == "alice" else []])
+                    self.assertIn(("agy_host", origin), provider.pool._warm_pool)
+                    self.assertNotIn("steer", vars(turn))
+                    self.assertIn(
+                        "请勿猜测文件名",
+                        json.loads(processes[-1].stdin_lines[0])["message"]["content"],
+                    )
+                finally:
+                    await provider.terminate()
+
+        await exercise(False, "alice")
+        await exercise(True, "alice")
+        await exercise(False, "bob")
+
     async def test_host_step_closes_provider_after_terminal_and_reuses_warm_pid(self):
         from astrbot.core.agent.hooks import BaseAgentRunHooks
         from astrbot.core.agent.run_context import ContextWrapper

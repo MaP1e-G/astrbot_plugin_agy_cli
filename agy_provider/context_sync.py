@@ -1373,7 +1373,23 @@ async def _render_message_text(
                 )
             else:
                 pieces.append(f"[附图 {img_idx_box[0]}: 图片加载失败]")
-    return "\n".join(pieces).strip()
+    body = "\n".join(pieces).strip()
+    # AstrBot can append a media outline as text while steering. Keep the hint
+    # out of history/fingerprints and never manufacture an image or a file path.
+    if (
+        is_current_user_turn
+        and not image_part_count
+        and not forward_seen
+        and any(p.kind == "text" and p.text.strip() in {"[图片]", "[Image]"} for p in msg.parts)
+    ):
+        if budget.limit == 0:
+            body += "\n" + budget.notice
+        body += (
+            "\n[本条消息只有图片占位符，没有可读取的图片数据。"
+            "请勿猜测文件名、搜索目录或调用工具寻找这张图片。"
+            "如需看图，请直接告诉用户没有收到图片，并请对方在回复结束后重新发送。]"
+        )
+    return body
 
 
 def _role_label(role: str) -> str:

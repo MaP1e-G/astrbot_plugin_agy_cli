@@ -117,6 +117,16 @@ def _classify_turn_error_kind(
         return "ask_denial"
     if "未返回有效文本内容" in err_msg:
         return "empty_reply"
+    # Local validation includes the full path, which can contain HTTP-like codes.
+    if err_msg.startswith(
+        (
+            "Dirty workspace rejected at ",
+            "Isolated workspace does not exist",
+            "workspace_dir is not a directory:",
+            "Bridge workspace links ",
+        )
+    ):
+        return "workspace_error"
     classified = classify_cli_error(err_msg, stderr_lines)
     if classified != CliErrorKind.UNKNOWN:
         return classified.value

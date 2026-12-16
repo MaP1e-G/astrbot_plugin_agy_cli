@@ -18,7 +18,7 @@ from astrbot.api.star import Context, Star
 from astrbot.core.provider.register import provider_cls_map, provider_registry
 
 if __package__:
-    from .agy_provider import bridge_context, permission_source
+    from .agy_provider import bridge_context, native_turn, permission_source
     from .agy_provider.attachment_sources import (
         bind_attachment_sources,
         clear_attachment_sources,
@@ -44,7 +44,7 @@ if __package__:
     )
     from .agy_provider.security import prune_bridge_workspaces
 else:
-    from agy_provider import bridge_context, permission_source
+    from agy_provider import bridge_context, native_turn, permission_source
     from agy_provider.attachment_sources import (
         bind_attachment_sources,
         clear_attachment_sources,
@@ -392,12 +392,16 @@ class Main(Star):
 
         @filter.on_agent_begin()
         async def on_agy_agent_begin(self, event: AstrMessageEvent, run_context: Any) -> None:
+            bridge = None
             if RUNTIME_CONFIG_STORE.get().bridge_enabled:
                 if not bridge_context.matches_event(event):
                     bridge_context.capture_request(
                         event, None, self.context, self._review_enabled(event), self._bridge
                     )
-                bridge_context.capture_run(event, run_context)
+                bridge = bridge_context.capture_run(event, run_context)
+            if native_turn.begin(event, run_context, bridge, _is_managed_inst):
+                clear_canonical_session()
+                bridge_context.clear_context()
 
     if hasattr(filter, "on_agent_done"):
 
@@ -405,6 +409,7 @@ class Main(Star):
         async def on_agy_agent_done(
             self, event: AstrMessageEvent, run_context: Any, resp: Any
         ) -> None:
+            native_turn.end(run_context)
             permission_source.clear_event()
             clear_canonical_session()
             bridge_context.clear_context()

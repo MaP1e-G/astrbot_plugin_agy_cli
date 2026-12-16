@@ -26,6 +26,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 - Increased the default warm session idle timeout from 30 minutes to 2 hours. Upgrades preserve existing values. Set either timeout to `0` to disable its idle timer independently.
 
+### Fixed
+
+- Preserve verified chat identity on AstrBot steering restarts and recheck the Bridge sender. Ask the model to request a resend when only an image marker arrives.
+- Replenish a claimed standby process after request cancellation. Manual resets and idle expiry still skip replenishment.
+- Avoid mistaking numbers in workspace validation paths for HTTP errors in call logs.
+
 ### Roadmap
 - Optimize subprocess overhead for high-frequency stateless image captioning (`provider_ltm_settings.image_caption_provider_id`), such as per-model concurrency limits, optional lightweight stateless reuse, or small-sticker throttling.
 - Convert QQ forwarded animated GIFs into 3×3 keyframe montages or short MP4 clips for multi-frame comprehension.
