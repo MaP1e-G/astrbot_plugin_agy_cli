@@ -53,6 +53,10 @@ def test_plugin_runtime_config_matches_schema_defaults() -> None:
     schema_path = Path(__file__).resolve().parent.parent / "_conf_schema.json"
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
 
+    guide = schema.pop("dashboard_guide")
+    assert len(guide["items"]) == 3
+    for entry in guide["items"].values():
+        assert entry["readonly"] and entry["options"] == [entry["default"]]
     assert list(schema) == list(CONFIG_GROUPS)
     assert "agent" not in schema["cli_runtime"]["items"]
     assert schema["cli_runtime"]["items"]["disable_auto_update"]["default"] is True

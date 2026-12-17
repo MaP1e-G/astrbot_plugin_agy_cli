@@ -57,6 +57,9 @@ class Entry:
     owner: AgyProcessPool
     launch: Launch = field(repr=False)
     pinned: bool
+    requested_at: float
+    source: str
+    ready_at: float | None = None
     done: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task | None = None
     ready: tuple[SessionHandle, _TurnSecuritySetup] | None = None
@@ -85,10 +88,17 @@ class StandbyPool:
         return entry
 
     def request(
-        self, owner, launch: Launch, cfg: PluginRuntimeConfig, *, pin=False, warm_hit=False
-    ):
+        self,
+        owner,
+        launch: Launch,
+        cfg: PluginRuntimeConfig,
+        *,
+        pin=False,
+        warm_hit=False,
+        claimed=False,
+    ) -> str:
         if not owner.standby_allowed(launch, cfg):
-            return
+            return "inactive"
         key = (owner, launch)
         if pin:
             self._pins.add(key)
@@ -97,25 +107,29 @@ class StandbyPool:
             current.pinned |= pinned
             if current.ready is None or self._usable(current):
                 self.entries.move_to_end(key)
-                return
+                return "pending" if current.ready is None else "exists"
             self._remove(key)
+        replaced = False
         if len(self.entries) >= cfg.prewarm_capacity:
             # A follow-up can refresh recency, but should not churn a full pool.
             if warm_hit and not pinned:
-                return
+                return "full"
             victim = next(
                 (k for k, v in self.entries.items() if not v.pinned and (pinned or v.ready)), None
             )
             if victim is None:
-                return
+                return "full"
             self._remove(victim)
+            replaced = True
         # Wait for retired processes to exit before starting replacements.
         retiring = [v.task for v in self._jobs if v.done.is_set() and v.task]
-        entry = Entry(owner, launch, pinned)
+        source = "startup" if pin else "claim" if claimed else "success"
+        entry = Entry(owner, launch, pinned, owner._clock(), source)
         self.entries[key] = entry
         self._jobs.add(entry)
         entry.task = asyncio.create_task(self._run(entry, cfg, retiring), context=Context())
         entry.task.add_done_callback(lambda _: self._jobs.discard(entry), context=Context())
+        return "rotated" if replaced else "scheduled"
 
     @staticmethod
     def _usable(entry):
@@ -123,14 +137,31 @@ class StandbyPool:
             entry.deadline is None or entry.owner._clock() < entry.deadline
         )
 
-    def take(self, owner, launch, cfg):
+    def take(self, owner, launch, cfg, trace):
         key = (owner, launch)
         entry = self.entries.get(key)
-        if entry is None or not entry.ready:
+        if entry is None:
+            trace["standby"] = (
+                "other" if any(e.owner is owner for e in self.entries.values()) else "empty"
+            )
+            return None
+        now = owner._clock()
+        trace.update(source=entry.source, pinned=entry.pinned)
+        if not entry.ready:
+            trace.update(standby="starting", starting_ms=round(1000 * (now - entry.requested_at)))
             return None
         self._remove(key)
-        if not self._usable(entry) or not owner.standby_allowed(launch, cfg):
+        if not self._usable(entry):
+            trace["standby"] = "expired" if entry.ready[0].alive else "dead"
             return None
+        if not owner.standby_allowed(launch, cfg):
+            trace["standby"] = "stale"
+            return None
+        if entry.ready_at is not None:
+            trace.update(
+                startup_ms=round(1000 * (entry.ready_at - entry.requested_at)),
+                idle_ms=round(1000 * (now - entry.ready_at)),
+            )
         # Ownership moves exactly once. A used process never re-enters the pool.
         result, entry.ready = entry.ready, None
         return result
@@ -144,7 +175,8 @@ class StandbyPool:
             if entry.done.is_set() or not owner.standby_allowed(launch, cfg):
                 return
             entry.ready = await owner.start_blank(launch, cfg, entry.done)
-            entry.deadline = cfg.idle_deadline(owner._clock(), prewarm=True)
+            entry.ready_at = owner._clock()
+            entry.deadline = cfg.idle_deadline(entry.ready_at, prewarm=True)
             while not entry.done.is_set() and owner.standby_allowed(launch, cfg):
                 if not self._usable(entry):
                     break

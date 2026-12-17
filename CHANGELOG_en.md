@@ -18,16 +18,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ### Added
 
+- Added separate Permissions, Processes and Scheduling pages with independent saves and a guide in the regular plugin settings.
+- Added optional fixed chat debounce with per-configuration overrides. It defaults to off. Call logs show wait time and exclude cancellations during the wait from cold starts.
 - The new `disable_auto_update` setting defaults to `true` for agy processes started by the plugin. This helps prevent the updater from briefly taking focus on Windows cold starts. Turn it off to inherit the host environment. Update the CLI manually if you only use it through the plugin.
 - Added Processes with three editable presets, startup selections, provider exclusions and on-demand replenishment. Standby is off by default. The default `prewarm_idle_ttl_seconds` of `0` disables idle eviction. Expiry alone never triggers a refill.
 - Added separate counts and filters for prewarmed calls and a short text chat memory sample in Processes.
 
 ### Changed
 
+- Schedule a replacement immediately after validating a standby claim. Call details now show warm session decisions, standby sources and misses, queue waits, first tool event and first text.
 - Increased the default warm session idle timeout from 30 minutes to 2 hours. Upgrades preserve existing values. Set either timeout to `0` to disable its idle timer independently.
 
 ### Fixed
 
+- Preserve AstrBot cancellation while replacing a warm process. If a follow-up cancels the request during shutdown, the cancelled request no longer claims a standby or sends its prompt to the CLI.
+- Prevent repeated summaries of short conversations after multi-step tool calls. AstrBot estimates context length from current messages. Token usage and call logs stay unchanged.
 - Preserve verified chat identity on AstrBot steering restarts and recheck the Bridge sender. Ask the model to request a resend when only an image marker arrives.
 - Replenish a claimed standby process after request cancellation. Manual resets and idle expiry still skip replenishment.
 - Avoid mistaking numbers in workspace validation paths for HTTP errors in call logs.

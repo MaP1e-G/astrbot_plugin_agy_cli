@@ -42,6 +42,7 @@ if __package__:
         clear_active_llm_event,
         clear_canonical_session,
     )
+    from .agy_provider.scheduling import ScheduleStore
     from .agy_provider.security import prune_bridge_workspaces
 else:
     from agy_provider import bridge_context, native_turn, permission_source
@@ -68,6 +69,7 @@ else:
         clear_active_llm_event,
         clear_canonical_session,
     )
+    from agy_provider.scheduling import ScheduleStore
     from agy_provider.security import prune_bridge_workspaces
 
 
@@ -177,6 +179,7 @@ class Main(Star):
         if self._policies:
             await asyncio.to_thread(self._policies.close)
         self._policies = await asyncio.to_thread(PermissionStore, plugin_data_dir)
+        RUNTIME_CONFIG_STORE.schedule = await asyncio.to_thread(ScheduleStore, plugin_data_dir)
         RUNTIME_CONFIG_STORE.permissions = permission_source.PermissionRuntime(
             self._policies, self.context
         )

@@ -92,6 +92,81 @@ def _success_events(
     return events
 
 
+async def test_cancel_during_debounce_preserves_warm_process(tmp_path, fake_process_factory):
+    factory, spawned = fake_process_factory
+    pool, _ = _make_pool(
+        tmp_path,
+        factory(
+            lambda *_: FakeAgyProcess(
+                scripted_turns=[_success_events("a"), _success_events("b", num_turns=2)]
+            )
+        ),
+        runtime_overrides={"call_log_enabled": True},
+    )
+    records = []
+    pool._call_log_recorder = records.append
+    opts = dict(provider_id="p", provider_config={}, session_id="s")
+    try:
+        await pool.run_turn(**opts, prompt="start")
+        pending = asyncio.create_task(pool.run_turn(**opts, prompt="cancel", debounce_seconds=4))
+        await asyncio.sleep(0.03)
+        assert not pending.done() and pool._active_requests == 0
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert records[-1]["cold_reason"] == "debounced"
+        assert records[-1]["status"] == "aborted" and not records[-1]["pid"]
+        assert "debounce_ms" in records[-1]["diagnostics"]
+        assert pool.get_status()["warm_count"] == 1
+        await pool.run_turn(
+            **opts,
+            prompt="continue",
+            debounce_seconds=0.01,
+            contexts=[{"role": "user", "content": "start"}, {"role": "assistant", "content": "a"}],
+        )
+        assert records[-1]["warm_hit"] and len(spawned) == 1
+        assert len(spawned[0][2].stdin_lines) == 2
+    finally:
+        await pool.close_all(shutdown=True)
+
+
+@pytest.mark.parametrize("evict_other", [False, True], ids=["prefix-mismatch", "capacity"])
+async def test_cancel_while_replacing_warm_process(tmp_path, fake_process_factory, evict_other):
+    factory, spawned = fake_process_factory
+    closing = asyncio.Event()
+
+    class SlowExit(FakeAgyProcess):
+        async def wait(self):
+            closing.set()
+            return await super().wait()
+
+    pool, _ = _make_pool(
+        tmp_path,
+        factory(lambda *_: SlowExit(scripted_turns=[_success_events("ok")])),
+        runtime_overrides={"max_warm_processes": 1, "call_log_enabled": True},
+    )
+    records = []
+    pool._call_log_recorder = records.append
+    opts = dict(provider_id="p", provider_config={}, session_id="s")
+    try:
+        await pool.run_turn(**opts, prompt="start")
+        if evict_other:
+            opts["session_id"] = "other"
+        pending = asyncio.create_task(pool.run_turn(**opts, prompt="superseded"))
+        await asyncio.wait_for(closing.wait(), timeout=2)
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert len(spawned) == 1 and spawned[0][2].returncode is not None
+        assert pool._pending_warm_spawns == 0
+        assert records[-1]["status"] == "aborted"
+        assert "stdin_ms" not in records[-1]["diagnostics"]
+        await pool.run_turn(**opts, prompt="latest")
+        assert len(spawned) == 2 and pool.get_status()["warm_count"] == 1
+    finally:
+        await pool.close_all(shutdown=True)
+
+
 def test_resolve_agy_command_and_env_args(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fake_exe = tmp_path / "agy.exe"
     fake_exe.write_bytes(b"")
@@ -192,6 +267,7 @@ async def test_warm_reuse_incremental_stdin_model_switch_and_proxy_rebuild(
     assert "hello 1" not in sent_turn2
     assert r2.usage is not None
     assert (r2.usage.input_other, r2.usage.input_cached, r2.usage.output) == (30, 80, 15)
+    assert r1.context_token_usage == r2.context_token_usage == 0
 
     # Turn 3: dynamic model switch A -> B triggers rebuild with --model model-B & full history
     r3 = await pool.run_turn(

@@ -1504,6 +1504,12 @@ const flushMicrotasks = async () => {
       sent_message_count: 1,
       image_count: 0,
       latency_ms: 420,
+      diagnostics: {
+        warm_reason: "prefix_mismatch", matched: 1, committed: 4, incoming: 2,
+        standby: "starting", source: "claim", starting_ms: 245, refill: "pending",
+        session_ms: 2, queue_ms: 4, stdin_ms: 25, first_tool_ms: 80,
+        tool_ms: 31, paired_tools: 2
+      },
       capabilities: {
         profile: "<b>Friends</b>", revision: 8, source: "binding",
         image_read: false, read_url: false, search_web: false, guard: "verified",
@@ -1545,6 +1551,8 @@ const flushMicrotasks = async () => {
   assert.ok(collectAllText(enBoot.byId.get("calls-tbody")).includes("prefix_mismatch"));
   assert.ok(enBoot.byId.get("pagination-info").textContent.includes("Showing"));
   assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("Metadata"));
+  assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("Starting for 245ms"));
+  assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("31ms · 2 matched"));
   assert.ok(
     collectAllText(enBoot.byId.get("drawer-body")).includes("Not recorded (disabled in config)")
   );
@@ -1575,6 +1583,11 @@ const flushMicrotasks = async () => {
   assert.ok(enBoot.byId.get("page-indicator").textContent.includes("第 1 / 1 页"));
   const drawerZhText = collectAllText(enBoot.byId.get("drawer-body"));
   assert.ok(drawerZhText.includes("元数据"));
+  assert.ok(drawerZhText.includes("进程与耗时"));
+  assert.ok(drawerZhText.includes("已预热 245ms，尚未就绪"));
+  assert.ok(drawerZhText.includes("前缀一致 1 条"));
+  assert.ok(drawerZhText.includes("首次工具事件"));
+  assert.ok(drawerZhText.includes("领取后补位"));
   assert.ok(drawerZhText.includes("权限与能力"));
   assert.ok(drawerZhText.includes("<b>Friends</b>"));
   assert.ok(drawerZhText.includes("lookup"));

@@ -904,6 +904,17 @@
   }
   .cap-tools .meta-label { min-width: 120px; }
   .cap-tools .mono { flex: 1 1 185px; }
+  .time-row {
+    display: grid;
+    grid-template-columns: minmax(0, 9em) minmax(28px, 1fr) minmax(5em, auto);
+    gap: 8px;
+    align-items: center;
+    font-size: 12px;
+  }
+  .time-row .num { text-align: right; }
+  .time-track { height: 6px; border-radius: 3px; background: var(--accent-soft); }
+  .time-track > div { height: 100%; background: var(--accent); border-radius: inherit; }
+  .time-list { display: grid; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--border); margin-bottom: 12px; }
 
   .code-block {
     margin: 0;
@@ -1228,6 +1239,50 @@
   const I18N = {
     zh: {
       page_title: "AGY 调用日志 — 本机活动观测台",
+      diag_title: "进程与耗时",
+      diag_order: "从请求开始计时",
+      diag_first: "首次工具事件",
+      diag_stdin: "首次写入 CLI",
+      diag_text: "首段正文 · TTFT",
+      diag_end: "请求结束",
+      diag_session: "等待同会话",
+      diag_debounce: "消息防抖",
+      badge_debounced: "防抖中取消",
+      diag_queue: "等待并发名额",
+      diag_span: "工具执行区间合计",
+      diag_paired: "{ms} · 已配对 {n} 次",
+      diag_note: "仅合计起止事件完整的工具区间，重叠部分计一次。此时长已包含在请求耗时中。",
+      diag_partial: "工具事件缺少完整的起止时间。",
+      diag_warm: "暖会话",
+      diag_pool: "预备池",
+      diag_warm_ok: "复用已有进程",
+      diag_prefix: "前缀一致 {m} 条 · 已有 {a} 条 · 传入 {b} 条",
+      diag_source: "预备进程来源",
+      diag_source_startup: "启动清单",
+      diag_source_claim: "领取后补位",
+      diag_source_success: "成功调用后补位",
+      diag_pinned: "指定组合",
+      diag_age: "已预热 {time}，尚未就绪",
+      diag_ready: "预热耗时 / 就绪后等待",
+      diag_refill: "补位安排",
+      diag_refill_scheduled: "已安排",
+      diag_refill_rotated: "替换自动预备进程",
+      diag_refill_exists: "已有就绪进程",
+      diag_refill_pending: "已有匹配进程在启动",
+      diag_refill_inactive: "当前配置不允许补位",
+      diag_refill_full: "无可分配名额",
+      diag_pool_disabled: "未开启",
+      diag_pool_excluded: "Provider 已排除",
+      diag_pool_bypass: "本次跳过",
+      diag_pool_warm: "暖命中，无需领取",
+      diag_pool_hit: "已领取，立即安排补位",
+      diag_pool_other: "同一 Provider 下只有其他启动组合",
+      diag_pool_empty: "此 Provider 无预备进程",
+      diag_pool_expired: "匹配进程空闲超时",
+      diag_pool_dead: "匹配进程已退出",
+      diag_pool_stale: "配置已变化",
+      diag_pool_invalid: "领取校验失败，已丢弃",
+      diag_pool_starting: "匹配进程正在启动",
       brand_title: "AGY 调用日志",
       readonly_pill: "127.0.0.1 · 只读",
       server_connecting: "连接中...",
@@ -1330,6 +1385,7 @@
       cap_messages: "上下文={ctx} · 发送={sent}",
       cap_message_title: "消息数",
       metric_blocked: "权限拦截 {count} 次",
+      metric_debounced: "防抖中取消 {count} 次",
       blocked_hint: "未发送聊天内容。仅保留诊断信息，此记录不计入成功率、冷暖统计和平均耗时。",
       block_policy_closed: "权限服务已关闭",
       block_policy_damaged: "权限记录损坏，请在管理页检查",
@@ -1457,6 +1513,50 @@
     },
     en: {
       page_title: "AGY Call Logs — Local Activity Viewer",
+      diag_title: "Processes & timing",
+      diag_order: "Elapsed since request start",
+      diag_first: "First tool event",
+      diag_stdin: "First CLI write",
+      diag_text: "First text · TTFT",
+      diag_end: "Request end",
+      diag_session: "Session wait",
+      diag_debounce: "Message debounce",
+      badge_debounced: "Cancelled during debounce",
+      diag_queue: "Concurrency wait",
+      diag_span: "Tool intervals",
+      diag_paired: "{ms} · {n} matched",
+      diag_note: "Only complete tool intervals are measured. Overlap counts once. Included in total latency.",
+      diag_partial: "No complete tool interval was observed.",
+      diag_warm: "Warm session",
+      diag_pool: "Standby pool",
+      diag_warm_ok: "Reused",
+      diag_prefix: "{m} matching · {a} committed · {b} incoming",
+      diag_source: "Standby source",
+      diag_source_startup: "Startup list",
+      diag_source_claim: "Refilled on claim",
+      diag_source_success: "Refilled after success",
+      diag_pinned: "Pinned",
+      diag_age: "Starting for {time}",
+      diag_ready: "Time to ready / idle",
+      diag_refill: "Refill",
+      diag_refill_scheduled: "Scheduled",
+      diag_refill_rotated: "Rotated automatic slot",
+      diag_refill_exists: "Already ready",
+      diag_refill_pending: "Already starting",
+      diag_refill_inactive: "Inactive configuration",
+      diag_refill_full: "No slot available",
+      diag_pool_disabled: "Disabled",
+      diag_pool_excluded: "Provider excluded",
+      diag_pool_bypass: "Bypassed",
+      diag_pool_warm: "Warm hit, no claim needed",
+      diag_pool_hit: "Claimed, refill requested",
+      diag_pool_other: "Only other launch configurations available",
+      diag_pool_empty: "No standby for this provider",
+      diag_pool_expired: "Matching standby expired",
+      diag_pool_dead: "Matching standby exited",
+      diag_pool_stale: "Configuration changed",
+      diag_pool_invalid: "Claim validation failed, discarded",
+      diag_pool_starting: "Matching standby starting",
       brand_title: "AGY Call Logs",
       readonly_pill: "127.0.0.1 · Read-Only",
       server_connecting: "Connecting...",
@@ -1559,6 +1659,7 @@
       cap_messages: "ctx={ctx} · sent={sent}",
       cap_message_title: "Messages",
       metric_blocked: "{count} blocked",
+      metric_debounced: "{count} cancelled during debounce",
       blocked_hint: "No chat content was sent. Only diagnostic metadata is retained. This request is excluded from success, warm/cold and average latency metrics.",
       block_policy_closed: "Permission service closed",
       block_policy_damaged: "Damaged policy records. Check the dashboard.",
@@ -2045,7 +2146,8 @@
     const timeouts = Number(s.timeout_count || 0);
     const aborted = Number(s.aborted_count || 0);
     const blocked = Number(s.blocked_count || 0);
-    const admitted = total - blocked;
+    const debounced = Number(s.debounced_count || 0);
+    const admitted = total - blocked - debounced;
     const warmHits = Number(s.warm_hit_count || 0);
     const coldStarts = Number(s.cold_start_count || 0);
 
@@ -2058,6 +2160,9 @@
     if (blocked) {
       dom.mTotalSub.textContent = t("metric_blocked", { count: formatInt(blocked) }) + " · " + dom.mTotalSub.textContent;
     }
+    if (debounced) {
+      dom.mTotalSub.textContent = t("metric_debounced", {count:formatInt(debounced)}) + " · " + dom.mTotalSub.textContent;
+    }
     dom.mTotalSub.title = dom.mTotalSub.textContent;
     if (admitted > 0) {
       const succPct = ((success / admitted) * 100).toFixed(1);
@@ -2068,7 +2173,7 @@
     dom.mSuccessSub.textContent = t("metric_success_sub", {
       errors: formatInt(errors),
       timeouts: formatInt(timeouts),
-      aborted: formatInt(aborted),
+      aborted: formatInt(aborted - debounced),
     });
 
     if (admitted > 0) {
@@ -2319,7 +2424,10 @@
         const isWarm = Boolean(item.warm_hit);
         const blocked = item.status === "blocked";
         const prewarmed = item.cold_reason === "prewarmed";
-        const warmBadge = blocked ? null : prewarmed
+        const debounced = item.cold_reason === "debounced";
+        const warmBadge = blocked ? null : debounced
+          ? h("span", { className: "badge badge-neutral", text: t("badge_debounced") })
+          : prewarmed
           ? h("span", { className: "badge badge-purple", text: t("badge_prewarmed") })
           : isWarm
           ? h("span", { className: "badge badge-green", text: t("badge_warm") })
@@ -2329,7 +2437,7 @@
           text: item.is_stream ? t("badge_stream") : t("badge_sync"),
         });
         const modeExtras = [];
-        if (!blocked && !isWarm && !prewarmed && item.cold_reason) {
+        if (!blocked && !debounced && !isWarm && !prewarmed && item.cold_reason) {
           modeExtras.push(
             h("span", {
               className: "sub-text mono",
@@ -2454,6 +2562,49 @@
       h("span", { className: "meta-label", text: label }),
       h("div", { className: "meta-value mono" }, valNode)
     );
+  }
+
+  function diagnosticsBlock(detail) {
+    const d = detail.diagnostics;
+    const label = (group, value) => {
+      const k = "diag_" + group + "_" + value;
+      return Object.hasOwn(I18N.en, k) ? t(k) : "—";
+    };
+    const milestones = [
+      ["stdin", d.stdin_ms], ["first", d.first_tool_ms], ["text", detail.ttft_ms],
+      ["end", detail.latency_ms]
+    ].filter(([, ms]) => Number.isFinite(ms)).sort((a,b) => a[1]-b[1]);
+    const timeline = h("div", { className: "time-list" }, milestones.map(([name, ms]) => {
+      const width = Math.max(0, Math.min(100, 100 * ms / (detail.latency_ms || 1)));
+      return h("div", { className: "time-row" },
+        h("span", { text: t("diag_" + name) }),
+        h("div", { className: "time-track", "aria-hidden": "true" },
+          h("div", { style: "width:" + width + "%" })),
+        h("span", { className: "num mono", text: formatMs(ms) }));
+    }));
+    const grid = h("div", { className: "meta-grid" });
+    const item = (key, text) => grid.appendChild(makeMetaItem(t("diag_" + key), text));
+    if (d.debounce_ms != null) item("debounce", formatMs(d.debounce_ms));
+    if (d.session_ms != null) item("session", formatMs(d.session_ms));
+    if (d.queue_ms != null) item("queue", formatMs(d.queue_ms));
+    if (d.warm_reason || d.standby === "warm") {
+      const prefix = d.matched == null ? "" : " · " + t("diag_prefix", {
+        m: d.matched, a: d.committed, b: d.incoming
+      });
+      item("warm", (d.warm_reason ? formatColdReason(d.warm_reason) : t("diag_warm_ok")) + prefix);
+    }
+    if (d.standby) item("pool", d.starting_ms != null
+      ? t("diag_age", {time: formatMs(d.starting_ms)}) : label("pool", d.standby));
+    if (d.source) item("source", label("source", d.source) + (d.pinned ? " · " + t("diag_pinned") : ""));
+    if (d.startup_ms != null) item("ready", formatMs(d.startup_ms) + " / " + formatMs(d.idle_ms));
+    if (d.refill) item("refill", label("refill", d.refill));
+    if (d.first_tool_ms != null) item("span", d.paired_tools
+      ? t("diag_paired", {ms:formatMs(d.tool_ms), n:d.paired_tools}) : t("diag_partial"));
+    return h("div", { className: "detail-block" },
+      h("div", { className: "detail-block-head" },
+        h("span", {text:t("diag_title")}), h("span", {className:"sub-text",text:t("diag_order")})),
+      h("div", {className:"detail-block-body"}, timeline, grid,
+        d.paired_tools ? h("div", {className:"sub-text", style:"margin-top:8px",text:t("diag_note")}) : null));
   }
 
   function capabilityBlock(cap) {
@@ -2627,6 +2778,7 @@
       );
     }
 
+    if (detail.diagnostics) dom.drawerBody.appendChild(diagnosticsBlock(detail));
     dom.drawerBody.appendChild(capabilityBlock(detail.capabilities));
     // 2. Metadata Grid
     const retriesText = t("meta_retries_val", {
@@ -2638,7 +2790,7 @@
       sent: formatInt(detail.sent_message_count || 0),
       img: formatInt(detail.image_count || 0),
     });
-    const warmText = blocked ? "—" : detail.cold_reason === "prewarmed"
+    const warmText = blocked ? "—" : detail.cold_reason === "debounced" ? t("badge_debounced") : detail.cold_reason === "prewarmed"
       ? t("badge_prewarmed")
       : detail.warm_hit
       ? t("meta_warm_hit")

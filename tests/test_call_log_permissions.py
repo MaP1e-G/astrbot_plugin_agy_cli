@@ -181,8 +181,10 @@ def test_blocked_calls_do_not_bias_existing_metrics(tmp_path):
     try:
         store.append({"warm_hit": True, "latency_ms": 200, "status": "success"})
         store.append({"status": "blocked", "latency_ms": 1})
+        store.append({"status": "aborted", "latency_ms": 2500, "cold_reason": "debounced"})
         data = store.get_summary()
-        assert data["total_calls"] == 2
+        assert data["total_calls"] == 3
+        assert data["debounced_count"] == 1
         assert data["warm_hit_rate"] == 1 and data["avg_latency_ms"] == 200
         assert data["blocked_count"] == 1 and data["cold_start_count"] == 0
     finally:
@@ -294,6 +296,9 @@ async def test_capabilities_follow_request_not_later_policy(
             store.append({"id": "old", "image_count": 3})
             assert "capabilities" not in json.dumps(store.list_calls())
             assert store.get_call("old")["capabilities"] is None
+            assert store.get_call("old")["diagnostics"] is None
+            assert "diagnostics" not in json.dumps(store.list_calls())
+            assert store.get_call(records[0]["id"])["diagnostics"] == records[0]["diagnostics"]
             assert store.get_call(records[0]["id"])["capabilities"] == first
         finally:
             store.close()

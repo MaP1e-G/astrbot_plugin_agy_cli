@@ -53,7 +53,10 @@ async def chat(provider, session, **kwargs):
 @pytest.mark.parametrize("cancel", ["task", "signal", "reset", "reload"])
 async def test_cancelled_claim_replenishes_except_reset(tmp_path, fake_process_factory, cancel):
     factory, spawned = fake_process_factory
-    p, store = make(tmp_path, factory, prewarm_startup=["group||p"])
+    p, store = make(tmp_path, factory, prewarm_startup=["group||p"], call_log_enabled=True)
+    records = []
+    p.pool._call_log_recorder = records.append
+    p.pool._idle_reap_poll_max_seconds = 0.02
     try:
         await p.initialize()
         blank, _ = await ready(store)
@@ -62,6 +65,8 @@ async def test_cancelled_claim_replenishes_except_reset(tmp_path, fake_process_f
         task = asyncio.create_task(chat(p, "a", prompt="hello", abort_signal=stop))
         await until(lambda: blank.proc.stdin_lines)
         assert blank.from_standby
+        replacement, _ = await ready(store)
+        assert not task.done() and len(spawned) == 2 and not replacement.proc.stdin_lines
         if cancel == "reload":
             store.update(replace(store.get(), prewarm_enabled=False))
             task.cancel()
@@ -74,13 +79,80 @@ async def test_cancelled_claim_replenishes_except_reset(tmp_path, fake_process_f
         (result,) = await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 5)
         assert isinstance(result, BaseException)
         assert not blank.alive and not p.pool._warm_pool
+        trace = records[0]["diagnostics"]
+        assert trace["standby"] == "hit" and trace["refill"] == "scheduled"
+        assert trace["source"] == "startup"
         if cancel in {"reset", "reload"}:
-            assert not store.standby.entries and len(spawned) == 1
+            await until(lambda: not store.standby._jobs)
+            assert not store.standby.entries and len(spawned) == 2 and not replacement.alive
         else:
-            replacement, _ = await ready(store)
+            assert (await ready(store))[0] is replacement
             assert replacement is not blank and not replacement.proc.stdin_lines
             assert len(spawned) == 2 and len(store.standby.entries) == 1
+            await chat(p, "a", prompt="again")
+            assert p.pool._warm_pool["p", "a"] is replacement
+            assert records[1]["diagnostics"]["source"] == "claim"
+            assert records[1]["diagnostics"]["warm_reason"] == "no_warm_session"
     finally:
+        await p.terminate()
+
+
+async def test_expired_replacement_not_refilled_on_completion(tmp_path, fake_process_factory):
+    factory, spawned = fake_process_factory
+    p, store = make(tmp_path, factory, prewarm_startup=["group||p"], prewarm_idle_ttl_seconds=1)
+    p.pool._idle_reap_poll_max_seconds = 0.02
+    try:
+        await p.initialize()
+        first, _ = await ready(store)
+        first.proc._scripted_turns.clear()
+        task = asyncio.create_task(chat(p, "a", prompt="hello"))
+        await until(lambda: first.proc.stdin_lines)
+        replacement, _ = await ready(store)
+        now = p.pool._clock()
+        p.pool._clock = lambda: now + 2
+        await until(lambda: not store.standby._jobs)
+        assert not replacement.alive
+        for event in _success_events("ok")[1:]:
+            first.proc.emit_stdout_event(event)
+        await task
+        assert not store.standby.entries and len(spawned) == 2
+    finally:
+        await p.terminate()
+
+
+async def test_trace_starting_does_not_block_and_prefix_mismatch_is_preserved(
+    tmp_path, fake_process_factory, monkeypatch
+):
+    factory, _ = fake_process_factory
+    p, store = make(tmp_path, factory, prewarm_startup=["group||p"], call_log_enabled=True)
+    records = []
+    p.pool._call_log_recorder = records.append
+    gate = asyncio.Event()
+    original = p.pool.start_blank
+
+    async def delay(*args):
+        await gate.wait()
+        return await original(*args)
+
+    monkeypatch.setattr(p.pool, "start_blank", delay)
+    try:
+        await p.initialize()
+        await until(lambda: store.standby.entries)
+        await asyncio.wait_for(chat(p, "a", prompt="old"), 3)
+        trace = records[0]["diagnostics"]
+        assert trace["standby"] == "starting" and trace["starting_ms"] >= 0
+        assert trace["refill"] == "pending"
+        gate.set()
+        await ready(store)
+        await chat(p, "a", prompt="changed")
+        trace = records[1]["diagnostics"]
+        assert (
+            records[1]["cold_reason"] == "prewarmed" and trace["warm_reason"] == "prefix_mismatch"
+        )
+        assert trace["committed"] == 2 and trace["matched"] == 0 and trace["incoming"] == 1
+        assert trace["startup_ms"] >= 0 and trace["idle_ms"] >= 0
+    finally:
+        gate.set()
         await p.terminate()
 
 
@@ -165,6 +237,65 @@ async def test_stateless_claim_is_single_use(tmp_path, fake_process_factory):
         next_blank, _ = await ready(store)
         assert not next_blank.proc.stdin_lines
     finally:
+        await p.terminate()
+
+
+async def test_parallel_stateless_burst_queues_only_beyond_provider_limit(
+    tmp_path, fake_process_factory
+):
+    factory, spawned = fake_process_factory
+    records = []
+
+    def pending(cmd, kwargs):
+        proc = launch(cmd, kwargs)
+        proc._scripted_turns.clear()
+        return proc
+
+    p, store = _make_provider(
+        tmp_path,
+        {"id": "p", "model": "demo"},
+        process_factory=factory(pending),
+        runtime_overrides={
+            "max_concurrent_requests": 3,
+            "prewarm_enabled": True,
+            "prewarm_startup": ["group||p"],
+            "call_log_enabled": True,
+        },
+    )
+    p.pool._call_log_recorder = records.append
+
+    def running():
+        return [proc for _, _, proc in spawned if proc.returncode is None and proc.stdin_lines]
+
+    def finish(proc):
+        for event in _success_events("caption")[1:]:
+            proc.emit_stdout_event(event)
+
+    tasks = []
+    try:
+        await p.initialize()
+        first, _ = await ready(store)
+        tasks = [asyncio.create_task(chat(p, None, prompt=f"caption {n}")) for n in range(4)]
+        await until(lambda: len(running()) == 3 and p.pool._active_requests == 4)
+        batch = running()
+        assert first.proc in batch and len({x.pid for x in batch}) == 3
+        await ready(store)
+        assert len(running()) == 3 and not p.pool._warm_pool
+        finish(batch[0])
+        await until(lambda: any(proc not in batch for proc in running()))
+        assert len(running()) == 3
+        for proc in running():
+            finish(proc)
+        await asyncio.wait_for(asyncio.gather(*tasks), 5)
+        await ready(store)
+        assert len(records) == 4 and len({r["pid"] for r in records}) == 4
+        assert all(r["is_stateless"] for r in records)
+        assert max(r["diagnostics"]["queue_ms"] for r in records) > 0
+        assert len(store.standby.entries) == 1 and not p.pool._warm_pool
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         await p.terminate()
 
 

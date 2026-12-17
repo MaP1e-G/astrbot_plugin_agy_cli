@@ -52,6 +52,14 @@ window.addEventListener("message", ({data:m, source})=>{
   const state=states.get(width);
   let data, error;
   if(m.endpoint==='permissions/catalog') data=catalog;
+  else if(m.endpoint==='permissions/schedule') data=state.schedule??{
+    revision:0,default:{enabled:false,wait_ms:3000,max_wait_ms:10000},overrides:{}
+  };
+  else if(m.endpoint==='permissions/schedule-save'){
+    if(!m.body.default.enabled||m.body.overrides.club.wait_ms!==1500||
+      m.body.overrides.copy.enabled) error='bad schedule';
+    data=state.schedule={...m.body,revision:1};
+  }
   else if(m.endpoint==='permissions/processes') data={
     settings:{max_warm_processes:6,idle_ttl_seconds:7200,prewarm_capacity:6,
       prewarm_idle_ttl_seconds:0,prewarm_enabled:false,prewarm_startup:[],prewarm_excluded:[]},
@@ -60,7 +68,7 @@ window.addEventListener("message", ({data:m, source})=>{
   else if(m.endpoint==='permissions/process-save'){
     if(m.body.revision!=='sample'||m.body.settings.prewarm_capacity!==3||
         m.body.settings.prewarm_startup.join()!=='group|club|model') error='bad preset';
-    data={};
+    data={...m.body,counts:{warm:1,ready:0,starting:0}};
   }
   else if(m.endpoint==='permissions/state') data=state;
   else if(m.endpoint==='permissions/preview') data={
@@ -142,11 +150,28 @@ try {
   set(find('#startupConfig'),'club');
   find('#startupAdd').click();
   find('[name=exclude]').click();
-  assert(find('dialog .primary').disabled,'conflicting exclusion');
+  assert(find('#processes .primary').disabled,'conflicting exclusion');
   find('[name=exclude]').click();
-  fits();submit();
-  await until(()=>!find('dialog').open);
-  assert(find('main').textContent.includes('<Test>'),'lost draft');
+  fits();find('#processes form').requestSubmit();
+  await until(()=>!find('#processes').inert && !find('#processes').dataset.edited);
+  click('schedule');
+  await until(()=>find('[data-global]'));
+  assert(!find('[data-global] input').checked,'delay default');
+  find('[data-global] input').click();
+  set(find('[data-config=club] select'),'custom');
+  set(find('[data-config=copy] select'),'off');
+  const delay = find('[data-config=club] [name=wait_ms]');
+  set(delay,'11');
+  assert(!find('#schedule form').checkValidity(),'missing upper bound');
+  set(delay,'1.5');
+  fits();
+  click('app');click('schedule');
+  assert(find('[data-config=club] [name=wait_ms]').value==='1.5','lost draft');
+  find('#schedule form').requestSubmit();
+  await until(()=>!find('#schedule').inert && !find('#schedule').dataset.edited);
+  assert(find('[data-config=club] [name=wait_ms]').value==='1.5','schedule save');
+  click('app');
+  assert(find('#app main').textContent.includes('<Test>'),'lost draft');
   set(find('[data-rule=bridge_tools]'),'list');
   const search=find('[type=search]');
   search.value='tool_12';search.dispatchEvent(new Event('input',{bubbles:true}));
@@ -260,7 +285,13 @@ class Fixture(BaseHTTPRequestHandler):
         elif self.path == "/sdk.js":
             html = self.server.sdk
             mime = "text/javascript"
-        elif self.path in {"/app.js", "/fields.js", "/processes.js", "/style.css"}:
+        elif self.path in {
+            "/app.js",
+            "/fields.js",
+            "/processes.js",
+            "/scheduling.js",
+            "/style.css",
+        }:
             html = (ROOT / self.path[1:]).read_text(encoding="utf8")
             mime = "text/css" if self.path.endswith(".css") else "text/javascript"
         else:

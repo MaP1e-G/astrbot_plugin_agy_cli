@@ -7,6 +7,7 @@ or reconstruct authorization from text, bare session IDs or a matching role.
 
 from __future__ import annotations
 
+import time
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -14,6 +15,7 @@ from typing import Any
 from astrbot.api import logger
 
 from .bridge_context import BridgeContext
+from .scheduling import TurnWindow
 
 _current: ContextVar[NativeTurn | None] = ContextVar("agy_native_turn", default=None)
 
@@ -31,6 +33,7 @@ class NativeTurn:
     last_claim: int = -1
     observer: Any = None
     closed: bool = False
+    window: TurnWindow = field(default_factory=TurnWindow)
 
     def observe(self):
         # Do not overwrite another plugin's per-instance customization.
@@ -69,11 +72,11 @@ class NativeTurn:
             del self.turn.steer
         self.observer = None
 
-    def claim(self, provider, sid, cid, signal):
+    def matches(self, provider, sid, cid, signal):
         turn, runner = self.turn, self.runner
         request = runner.req
         expected_cid = getattr(request.conversation, "cid", None)
-        if (
+        return not (
             self.closed
             or turn.done
             or turn.cancellation_requested
@@ -92,8 +95,12 @@ class NativeTurn:
             or sid != request.session_id
             or not sid
             or cid != (str(expected_cid) if expected_cid else None)
-        ):
+        )
+
+    def claim(self, provider, sid, cid, signal):
+        if not self.matches(provider, sid, cid, signal):
             return sid, None
+        turn, runner = self.turn, self.runner
 
         # The native origin is authoritative even if Bridge must stay unavailable.
         bridge = self.bridge
@@ -155,6 +162,30 @@ def end(run):
     if scope is not None and scope.run is run:
         scope.close()
         _current.set(None)
+
+
+def debounce_delay(provider, sid, cid, signal):
+    scope = _current.get()
+    if scope is None:
+        return 0
+    try:
+        runtime = provider._config_store
+        if runtime.schedule is None or not scope.matches(provider, sid, cid, signal):
+            return 0
+        event = scope.event
+        seq = getattr(scope.runner, "_follow_up_seq", None)
+        if type(seq) is not int or getattr(event, "event_kind", "message") != "message":
+            return 0
+        schedule = runtime.schedule.state
+        rule = schedule.default
+        if schedule.overrides:
+            manager = runtime.permissions.host.astrbot_config_mgr
+            profile = manager.get_conf_info(scope.origin)["id"]
+            rule = schedule.overrides.get(profile, rule)
+        return scope.window.delay(seq, rule, time.monotonic())
+    except Exception:
+        logger.debug("Native chat schedule unavailable", exc_info=True)
+        return 0
 
 
 def claim(provider, sid, cid, signal):

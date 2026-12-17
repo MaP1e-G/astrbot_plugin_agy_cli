@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .permission_source import PermissionRuntime
+    from .scheduling import ScheduleStore
 
 from astrbot.api import logger
 
@@ -572,6 +573,7 @@ class RuntimeConfigStore:
         from .prewarm import StandbyPool
 
         self.standby = StandbyPool()
+        self.schedule: ScheduleStore | None = None
         self.bridge_service = None
         self.permissions: PermissionRuntime | None = None
         self._lock = threading.Lock()

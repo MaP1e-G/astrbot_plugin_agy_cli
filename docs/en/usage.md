@@ -94,6 +94,18 @@ Before exposing any tool in a group chat, confirm that it only reads data shared
 </details>
 
 <a id="warm"></a>
+## Reduce restarts during bursts of messages
+
+Open **Extensions → AGY CLI → Scheduling**. Permissions, Processes and Scheduling each save independently. The regular plugin settings also list these destinations.
+
+Keep the global default off for immediate submission. For a busy group, choose **Custom** on its AstrBot configuration, set a **3 second** delay and a **10 second** limit, then save the schedule. Chats sharing a configuration share its rule. New and copied configurations inherit the global setting. Select **Off** to bypass an enabled global default.
+
+If AstrBot adds messages at seconds 2 and 4 to a chat that started at second 0, agy receives the combined request around second 7. The wait uses no process or concurrency slot. Further follow-ups can extend it to second 10. The limit covers only debounce time. Queueing, generation and tools can take longer.
+
+The delay ranges from 0.1 to 30 seconds. The limit must be at least the delay and at most 60 seconds. **Single messages also wait.** AstrBot controls which messages join a turn. Independently queued turns remain separate and follow-ups can interrupt a request already sent to agy. Only recognized native main chats qualify. Captions, summaries and stateless calls skip the delay.
+
+Send two wake messages during the delay. If AstrBot accepts the follow-up, look for “Cancelled during debounce” in the call log. This does not count as a cold start. Check the next call's timing for the wait. The plugin stores these settings in `scheduling.json` in its data directory.
+
 ## Reduce repeated cold starts
 
 Adjust these settings under **Plugins → Antigravity CLI Provider → Configuration** (Process Pool, Concurrency & Circuit Breaker).
@@ -140,6 +152,14 @@ Open **Extensions → AGY CLI → Processes**. Start with Balanced if you host s
 | 155.4 MiB | 171.4 MiB | 172.1 MiB |
 
 Two short chats and one ready process would use roughly **500 MiB** at these sample sizes (2 × 172.1 + 155.4). This single run excludes AstrBot, MCP children, images and attachments. Longer sessions and other models may use more. Working set values in Task Manager measure something different.
+
+### Which limit helps a busy group with frequent images?
+
+Check **Processes & timing** in call details. If concurrency waits are frequent, consider a separate provider instance for captioning. For example, run chat on High and captions on Medium, each with the default three slots. Both still share the host and upstream account. Measure queue times before increasing concurrency.
+
+If a matching standby is still starting, a previous request may have just claimed it. The plugin immediately schedules a replacement and starts cold if the next request arrives too soon. Each compatible combination gets at most one standby. Raising the global limit makes room for more combinations.
+
+AstrBot 4.30.3 processes images within a single message sequentially. Captions for separate messages can run concurrently in independent processes that are released afterwards. Consider adjusting group caption settings, active reply probability and the active reply allowlist for busy public groups.
 
 ### How the pool allocates slots
 

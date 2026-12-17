@@ -146,6 +146,40 @@ def _invoke_call_log_recorder(recorder: CallLogRecorder, record: dict[str, Any])
         logger.warning("Failed to record agy call log: %s", exc)
 
 
+def _tool_timing(events: Sequence[dict[str, Any]]) -> dict[str, int]:
+    """Measure CLI-observed intervals, counting overlapping tools only once."""
+    starts: dict[str, int] = {}
+    intervals: list[tuple[int, int]] = []
+    result = {}
+    for event in events:
+        at = event.get("elapsed_ms")
+        if not isinstance(at, int):
+            continue
+        result.setdefault("first_tool_ms", at)
+        step = event.get("step_id")
+        if not step:
+            continue
+        state = event.get("state")
+        if state in {"ACTIVE", "RUNNING", "IN_PROGRESS", "STARTED"}:
+            starts.setdefault(step, at)
+        elif event.get("kind") == "tool_error" or state in {
+            "DONE",
+            "SUCCESS",
+            "COMPLETED",
+            "FINISHED",
+        }:
+            start = starts.pop(step, None)
+            if start is not None and at >= start:
+                intervals.append((start, at))
+    if intervals:
+        total = end = 0
+        for left, right in sorted(intervals):
+            total += max(0, right - max(left, end))
+            end = max(right, end)
+        result.update(tool_ms=total, paired_tools=len(intervals))
+    return result
+
+
 class TurnTelemetryCollector:
     """Encapsulates per-turn telemetry state, outcome classification, and one-shot emission."""
 
@@ -211,6 +245,18 @@ class TurnTelemetryCollector:
         self.record_emitted = False
         self.capabilities: dict[str, Any] | None = None
         self.image_stats: ImageStats | None = None
+        self.diagnostics: dict[str, Any] = {}
+        self._waiting: tuple[str, float] | None = None
+
+    def begin_wait(self, key: str) -> None:
+        if self.should_record:
+            self._waiting = key, self._clock()
+
+    def end_wait(self) -> None:
+        if self._waiting:
+            key, start = self._waiting
+            self._waiting = None
+            self.diagnostics[key] = max(0, round(1000 * (self._clock() - start)))
 
     def capture_policy(
         self, decision: PermissionDecision, profile: Profile | None, *, bound: bool
@@ -328,6 +374,10 @@ class TurnTelemetryCollector:
     def mark_prompt_written(self, prompt_text: str) -> None:
         """Record the rendered user prompt once it has been written to CLI stdin."""
         self.rendered_prompt = prompt_text
+        if self.should_record and "stdin_ms" not in self.diagnostics:
+            self.diagnostics["stdin_ms"] = max(
+                0, round(1000 * (self._clock() - self.turn_started_at))
+            )
         if self.capabilities is not None and self.capabilities.get("search_web") is False:
             # This callback follows both init verification and the pre-write file check.
             self.capabilities["guard"] = (
@@ -435,6 +485,10 @@ class TurnTelemetryCollector:
             return asdict(CallLogRecord(**metadata))
 
         self.snapshot_handle()
+        self.end_wait()
+        if self.record_tools:
+            self.diagnostics.update(_tool_timing(self.attempt_state.tool_events))
+        metadata["diagnostics"] = dict(self.diagnostics) or None
         ttft_ms = (
             max(0, int(round((self.attempt_state.first_text_at - self.turn_started_at) * 1000)))
             if self.attempt_state.first_text_at is not None

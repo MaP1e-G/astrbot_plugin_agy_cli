@@ -257,7 +257,7 @@
   "pool_and_reliability": {
     "description": "进程池、并发与熔断",
     "type": "object",
-    "hint": "调整暖进程池容量、空闲回收、请求并发上限、空回复追问与错误熔断冷却。",
+    "hint": "暖会话与预热设置也可在「扩展功能 → AGY CLI → 进程管理」调整，两处共用配置。并发与熔断在此设置。",
     "collapsed": true,
     "items": {
       "max_warm_processes": {
@@ -287,7 +287,7 @@
       "prewarm_enabled": {
         "description": "启用预备进程池",
         "type": "bool",
-        "hint": "默认关闭。开启后在成功调用后按需预热，预备进程占用额外内存。可在扩展功能 → AGY CLI → 进程管理中选预设。",
+        "hint": "默认关闭。首次成功调用后按需预热，领取后立即安排补位。预备进程占用额外内存。可在扩展功能 → AGY CLI → 进程管理中选预设。",
         "default": false
       },
       "prewarm_capacity": {
@@ -313,7 +313,7 @@
       "max_concurrent_requests": {
         "description": "最大并发请求数",
         "type": "int",
-        "hint": "限制同时执行的 agy CLI 请求并发数，避免本地资源或上游限流过载。",
+        "hint": "每个 Provider 实例分别限制同时执行的请求数。共用一个实例的聊天、图说和压缩会共享名额。后台预热另受预备池容量限制。",
         "default": 3
       },
       "empty_reply_retry": {
@@ -395,6 +395,37 @@
         "type": "int",
         "hint": "按天数自动清理过期调用日志（最小 0，非法值自动回退 14；设为 0 表示不按天数过期，仅按最大条数清理）。",
         "default": 14
+      }
+    }
+  },
+  "dashboard_guide": {
+    "description": "AGY CLI 插件视图 · 配置入口",
+    "type": "object",
+    "hint": "请从左侧「扩展功能 → AGY CLI」打开权限策略、进程管理或会话调度。下方仅展示路径。",
+    "items": {
+      "permissions_path": {
+        "type": "string",
+        "description": "权限策略",
+        "hint": "创建策略、绑定 AstrBot 配置文件并预览生效权限。",
+        "readonly": true,
+        "options": ["AGY CLI → 权限策略"],
+        "default": "AGY CLI → 权限策略"
+      },
+      "processes_path": {
+        "type": "string",
+        "description": "进程管理",
+        "hint": "查看进程数量，选择预设并配置暖会话与预热。与上方进程池共用设置，请勿同时编辑。",
+        "readonly": true,
+        "options": ["AGY CLI → 进程管理"],
+        "default": "AGY CLI → 进程管理"
+      },
+      "scheduling_path": {
+        "type": "string",
+        "description": "会话调度",
+        "hint": "为群聊、私聊设置固定消息防抖。默认关闭，可按 AstrBot 配置文件单独调整。",
+        "readonly": true,
+        "options": ["AGY CLI → 会话调度"],
+        "default": "AGY CLI → 会话调度"
       }
     }
   }

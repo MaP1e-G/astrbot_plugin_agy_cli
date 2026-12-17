@@ -117,7 +117,7 @@ Host tools with the `admin` policy are blocked for every member in group chats. 
 | `prewarm_idle_ttl_seconds` | `int` | `0` | Seconds since ready. Zero disables idle expiry. **Idle eviction does not trigger a refill.** |
 | `prewarm_startup` | `list` | `[]` | Each entry contains the chat type (group or private), configuration ID and provider ID separated by vertical bars. Leave the configuration ID blank for fallback. |
 | `prewarm_excluded` | `list` | `[]` | Provider IDs excluded from prewarming even if listed for startup. Warm sessions remain eligible for reuse. |
-| `max_concurrent_requests` | `int` | `3` | Max concurrent `agy` CLI requests across the pool (minimum `1`) to protect host resources and reduce rate-limit spikes. |
+| `max_concurrent_requests` | `int` | `3` | Concurrent requests per provider instance (minimum `1`). Chat, captions and compression share the instance's slots. Background prewarming has a separate global standby limit. |
 | `empty_reply_retry` | `bool` | `true` | Performs at most 1 follow-up prompt when a stateful warm session returns an empty success body (never retries stateless calls, after streamed chunks, or on permission denials). |
 | `rate_limit_cooldown_seconds` | `int` | `60` | Cooldown seconds after `429` / `quota` / `rate_limit` errors (minimum `0`). Requests fail fast without invoking CLI during cooldown. |
 | `fatal_error_pause_seconds` | `int` | `600` | Pause seconds after fatal `403` / auth / account-suspended errors (minimum `0`). |

@@ -58,7 +58,9 @@ class PermissionAPI:
         def handler(action):
             async def invoke():
                 data = (
-                    await request.body() if action in {"preview", "save", "process-save"} else b""
+                    await request.body()
+                    if action in {"preview", "save", "process-save", "schedule-save"}
+                    else b""
                 )
                 status, result = await self.handle(action, request.username, data)
                 return json_response(
@@ -68,10 +70,12 @@ class PermissionAPI:
             return invoke
 
         actions = ["state", "catalog", "preview", "save"]
+        if self.runtime.schedule is not None:
+            actions.extend(("schedule", "schedule-save"))
         if self.plugin_config is not None:
             actions.extend(("processes", "process-save"))
         for action in actions:
-            method = "GET" if action in {"state", "catalog", "processes"} else "POST"
+            method = "GET" if action in {"state", "catalog", "processes", "schedule"} else "POST"
             register(BASE + action, handler(action), [method], "AGY CLI permissions")
 
     def _models(self):
@@ -217,6 +221,14 @@ class PermissionAPI:
                 return 200, await self._catalog()
             if len(raw) > MAX_BYTES:
                 return 413, {"error": "too_large"}
+            if action in {"schedule", "schedule-save"} and self.runtime.schedule is not None:
+                store = self.runtime.schedule
+                if action == "schedule-save":
+                    configs = {p["id"] for p in self.host.astrbot_config_mgr.get_conf_list()}
+                    await asyncio.to_thread(
+                        store.save, json.loads(raw, object_pairs_hook=_unique), configs, self.store
+                    )
+                return 200, asdict(store.state)
             if action in {"processes", "process-save"} and self.plugin_config is not None:
                 async with self.process_lock:
                     if self.store.closed:

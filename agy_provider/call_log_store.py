@@ -356,6 +356,7 @@ class CallLogRecord:
     raw_contexts: dict[str, Any] | None = None
     recorded_flags: dict[str, bool] = field(default_factory=dict)
     capabilities: dict[str, Any] | None = None
+    diagnostics: dict[str, Any] | None = None
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any]) -> CallLogRecord:
@@ -429,6 +430,9 @@ class CallLogRecord:
             stderr_lines=_coerce_str_tuple(data.get("stderr_lines")),
             raw_contexts=raw_contexts,
             recorded_flags=recorded_flags,
+            diagnostics=data.get("diagnostics")
+            if isinstance(data.get("diagnostics"), dict)
+            else None,
             capabilities=data.get("capabilities")
             if isinstance(data.get("capabilities"), dict)
             else None,
@@ -438,6 +442,7 @@ class CallLogRecord:
 def _row_to_summary_dict(row: sqlite3.Row, *, detail: bool = False) -> dict[str, Any]:
     flags = safe_json_loads(row["recorded_flags_json"], default={})
     capabilities = flags.pop("_capabilities", None) if isinstance(flags, dict) else None
+    diagnostics = flags.pop("_diagnostics", None) if isinstance(flags, dict) else None
     result = {
         "seq": int(row["seq"]),
         "id": row["id"],
@@ -480,6 +485,7 @@ def _row_to_summary_dict(row: sqlite3.Row, *, detail: bool = False) -> dict[str,
     }
     if detail:
         result["capabilities"] = capabilities if isinstance(capabilities, dict) else None
+        result["diagnostics"] = diagnostics if isinstance(diagnostics, dict) else None
     return result
 
 
@@ -577,6 +583,8 @@ class CallLogStore:
         flags = dict(rec.recorded_flags)
         if rec.capabilities is not None:
             flags["_capabilities"] = rec.capabilities
+        if rec.diagnostics is not None:
+            flags["_diagnostics"] = rec.diagnostics
         recorded_flags_json = safe_json_dumps(flags, max_bytes=None) or "{}"
 
         params = (
@@ -735,7 +743,7 @@ class CallLogStore:
             clauses.append("warm_hit = ?")
             params.append(1 if warm_hit else 0)
             if not warm_hit:
-                clauses.append("cold_reason != 'prewarmed'")
+                clauses.append("cold_reason NOT IN ('prewarmed', 'debounced')")
         if session_id:
             clauses.append("session_id = ?")
             params.append(session_id)
@@ -838,18 +846,20 @@ class CallLogStore:
                     COALESCE(SUM(CASE WHEN status = 'aborted' THEN 1 ELSE 0 END), 0)
                         AS aborted_count,
                     COUNT(CASE WHEN status = 'blocked' THEN 1 END) AS blocked_count,
+                    COUNT(CASE WHEN cold_reason = 'debounced' THEN 1 END) AS debounced_count,
                     COUNT(CASE WHEN status != 'blocked' AND warm_hit = 1 THEN 1 END)
                         AS warm_hit_count,
                     COUNT(CASE WHEN status != 'blocked' AND cold_reason = 'prewarmed'
                         THEN 1 END) AS prewarm_count,
                     COUNT(CASE WHEN status != 'blocked' AND warm_hit = 0
-                        AND cold_reason != 'prewarmed' THEN 1 END)
+                        AND cold_reason NOT IN ('prewarmed', 'debounced') THEN 1 END)
                         AS cold_start_count,
                     COALESCE(SUM(input_tokens), 0) AS total_input_tokens,
                     COALESCE(SUM(cached_tokens), 0) AS total_cached_tokens,
                     COALESCE(SUM(output_tokens), 0) AS total_output_tokens,
                     COALESCE(SUM(total_tokens), 0) AS total_tokens,
-                    COALESCE(AVG(CASE WHEN status != 'blocked' THEN latency_ms END), 0.0)
+                    COALESCE(AVG(CASE WHEN status != 'blocked' AND cold_reason != 'debounced'
+                        THEN latency_ms END), 0.0)
                         AS avg_latency_ms,
                     AVG(CASE WHEN status != 'blocked' THEN ttft_ms END) AS avg_ttft_ms
                 FROM call_logs
@@ -860,7 +870,8 @@ class CallLogStore:
 
         total_calls = int(agg_row["total_calls"]) if agg_row is not None else 0
         blocked_count = int(agg_row["blocked_count"]) if agg_row is not None else 0
-        admitted = total_calls - blocked_count
+        debounced_count = int(agg_row["debounced_count"]) if agg_row is not None else 0
+        admitted = total_calls - blocked_count - debounced_count
         warm_hit_count = int(agg_row["warm_hit_count"]) if agg_row is not None else 0
         avg_ttft_raw = agg_row["avg_ttft_ms"] if agg_row is not None else None
         avg_latency_raw = float(agg_row["avg_latency_ms"]) if agg_row is not None else 0.0
@@ -869,6 +880,7 @@ class CallLogStore:
             "window": norm_window,
             "total_calls": total_calls,
             "blocked_count": blocked_count,
+            "debounced_count": debounced_count,
             "all_time_calls": int(global_row["all_time_calls"]) if global_row is not None else 0,
             "success_count": int(agg_row["success_count"]) if agg_row is not None else 0,
             "error_count": int(agg_row["error_count"]) if agg_row is not None else 0,

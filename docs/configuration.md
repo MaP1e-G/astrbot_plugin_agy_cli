@@ -117,7 +117,7 @@
 | `prewarm_idle_ttl_seconds` | `int` | `0` | 从就绪开始计时，默认 `0` 表示不因空闲超时回收。**因空闲超时回收的预备进程不会自动补充。** |
 | `prewarm_startup` | `list` | `[]` | 启动组合，依次为会话类型（group 或 private）、配置文件 ID、Provider ID，用竖线分隔。配置文件 ID 留空使用兜底。 |
 | `prewarm_excluded` | `list` | `[]` | 排除预热的 Provider ID，优先于启动清单，不影响暖会话。 |
-| `max_concurrent_requests` | `int` | `3` | 同时执行的 `agy` CLI 请求最大并发数（最小 `1`），用于保护本机资源与降低上游限流风险。 |
+| `max_concurrent_requests` | `int` | `3` | 每个 Provider 实例同时执行的请求上限（最小 `1`）。同一实例的主聊天、图说和压缩共用名额。预热另受全局预备池容量限制。 |
 | `empty_reply_retry` | `bool` | `true` | 开启后，仅在「有状态暖会话 + 真无正文空回复 + 未发过流式分片 + 未触发权限拒绝」时自动执行最多 1 次追问。无状态直调绝不追问。 |
 | `rate_limit_cooldown_seconds` | `int` | `60` | 触发 `429` / `quota` / `rate_limit` 错误后的熔断冷却秒数（最小 `0`）。冷却期内新请求快速失败，不向 CLI 写入。 |
 | `fatal_error_pause_seconds` | `int` | `600` | 触发 `403` / 认证失效 / 账号封禁等致命错误后的熔断暂停秒数（最小 `0`）。 |

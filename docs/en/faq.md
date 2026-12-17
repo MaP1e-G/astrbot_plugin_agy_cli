@@ -96,6 +96,22 @@ First separate **native MCP servers** from **AstrBot Bridge tools**: for native 
 <a id="cold"></a>
 ## Cold starts and Windows console flashes
 
+### Does a high token total in the call log trigger compression on the next turn?
+
+Not necessarily. During a single reply, agy can read the same input across several tool calls. The log counts each read. When the plugin returns `context_token_usage = 0`, AstrBot 4.30.3 estimates context length from the messages it retains. This estimate excludes some internal CLI state. Compression still runs when the estimate reaches the threshold.
+
+An existing chat may still trigger compression on the first turn after upgrading because AstrBot saved the previous total. Once AGY replies successfully and AstrBot saves the conversation, compare the call log with `Compress completed` entries in AstrBot to check for repeated summaries of short chats. You can keep your history and settings.
+
+### Why reload context after compression?
+
+AstrBot replaces part of the history with a summary. The old process still remembers the original text, which could influence later answers. The plugin checks the history prefix and can load the compressed context into a compatible blank process. Summary generation can also claim a compatible standby and releases it after use.
+
+### How do I read Processes & timing?
+
+Each bar shows elapsed time since the provider received this request, including session and concurrency waits. Do not add the bars together. TTFT marks the first response text. Thinking and tool events do not count as text. Tool duration covers only matched start and end events, counting overlap once. It is unavailable when tool traces are disabled.
+
+Warm session explains whether history can be reused. Standby pool explains whether a compatible blank process was claimed. A prefix mismatch can therefore appear alongside a successful standby claim. Refill status describes scheduling. Check Processes for readiness. Older logs do not contain these fields.
+
 ### Why do cold starts still happen with an idle timeout of `0`?
 
 `0` only disables timed idle eviction; other triggers still cause fresh process launches. Before adding RAM or raising pool limits, check the call type and cold-start reason in the call log:

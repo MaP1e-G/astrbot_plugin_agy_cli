@@ -185,6 +185,8 @@ def _ensure_astrbot_stubs() -> None:
             return self.input_other + self.input_cached
 
     class LLMResponse:
+        context_token_usage: int | None = None
+
         def __init__(
             self,
             role: str,

@@ -74,6 +74,7 @@ EXPECTED_CALL_LOG_KEYS: frozenset[str] = frozenset(
         "raw_contexts",
         "recorded_flags",
         "capabilities",
+        "diagnostics",
     }
 )
 
@@ -315,6 +316,32 @@ def test_plan_context_sync_all_cold_reasons_and_priority() -> None:
         ).cold_reason
         == "prefix_mismatch"
     )
+
+
+def test_tool_timing_counts_overlaps_once_and_ignores_incomplete_pairs():
+    from agy_provider.call_log_telemetry import _tool_timing
+
+    def ev(step, state, at):
+        return dict(
+            step_id=step,
+            state=state,
+            elapsed_ms=at,
+            kind="tool_error" if state == "ERROR" else "tool_call",
+        )
+
+    events = [
+        ev("a", "ACTIVE", 10),
+        ev("b", "RUNNING", 20),
+        ev("a", "DONE", 40),
+        ev("b", "ERROR", 50),
+        ev("c", "ACTIVE", 70),
+        ev("d", "ACTIVE", 80),
+        ev("d", "DONE", 85),
+        ev("e", "DONE", 90),
+    ]
+    assert _tool_timing(events) == dict(first_tool_ms=10, tool_ms=45, paired_tools=3)
+    assert _tool_timing([ev("a", "DONE", 10)]) == dict(first_tool_ms=10)
+    assert _tool_timing([]) == {}
 
 
 def test_protocol_extracts_thinking_and_tool_fields_with_truncation() -> None:
@@ -692,6 +719,9 @@ async def test_telemetry_disabled_vs_shared_recorder_and_provider_stream_sync(
         assert rec1["tool_call_count"] == 1
         assert rec1["tool_error_count"] == 0
         assert rec1["tool_events"] is not None and len(rec1["tool_events"]) == 1
+        diag = rec1["diagnostics"]
+        assert diag["stdin_ms"] <= diag["first_tool_ms"] <= rec1["latency_ms"]
+        assert diag["queue_ms"] >= 0 and diag["session_ms"] >= 0
         assert rec1["stderr_lines"] == ("turn1 stderr notice",)
         assert rec1["stdin_prompt"] == "first question"
         assert rec1["final_response"] == "Hello stream"
@@ -789,6 +819,7 @@ async def test_sub_toggles_and_raw_contexts_image_sanitization(
     assert r_min["progress_segments"] is None
     assert r_min["response_preview"] == ""
     assert r_min["tool_events"] is None
+    assert "first_tool_ms" not in r_min["diagnostics"]
     assert r_min["stderr_lines"] is None
     assert r_min["thinking_text"] is None
     assert r_min["raw_contexts"] is None

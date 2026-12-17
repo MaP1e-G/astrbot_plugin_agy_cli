@@ -40,6 +40,32 @@ class DashboardConfig(dict):
         self.update(patch)
 
 
+async def test_session_schedule_is_independent_and_revision_checked(api):
+    from agy_provider.scheduling import ScheduleStore
+
+    api.runtime.schedule = ScheduleStore(api.data_dir)
+    assert (await api.handle("schedule", "guest"))[0] == 403
+    code, state = await api.handle("schedule", "owner")
+    assert code == 200 and not state["default"]["enabled"]
+    state["overrides"]["club"] = dict(state["default"], enabled=True, wait_ms=1500)
+
+    async def save(body):
+        return await api.handle("schedule-save", "owner", json.dumps(body).encode())
+
+    for value in (True, 40, -100, 11000, 1500.5):
+        assert (await save(dict(state, default=dict(state["default"], wait_ms=value))))[0] == 400
+    assert (await save(dict(state, overrides={"missing": state["default"]})))[0] == 400
+    code, updated = await save(state)
+    assert code == 200 and updated["revision"] == 1
+    assert (await save(state))[0] == 409
+    assert api.store.state.policies.revision == 0
+    assert api.runtime.generation == 0
+    assert ScheduleStore(api.data_dir).state.overrides["club"].wait_ms == 1500
+    updated["overrides"] = {}
+    assert (await save(updated))[0] == 200
+    assert not ScheduleStore(api.data_dir).state.overrides
+
+
 async def test_process_settings(api):
     config = DashboardConfig(pool_and_reliability={"max_turns_per_session": 55}, secret="SECRET")
     api.plugin_config = config

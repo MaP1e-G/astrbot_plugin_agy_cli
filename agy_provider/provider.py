@@ -462,6 +462,11 @@ class AgyCliProvider(Provider):
                 persist=persist,
                 on_progress_text=self._build_progress_sender(effective_session_id, persist),
                 bridge_context=bridge,
+                debounce_seconds=native_turn.debounce_delay(
+                    self, session_id, conversation_id, abort_signal
+                )
+                if persist and session_id
+                else 0,
                 is_stream=False,
             )
             if response.role == "err":
@@ -548,6 +553,11 @@ class AgyCliProvider(Provider):
                     persist=persist,
                     on_progress_text=None,
                     bridge_context=bridge,
+                    debounce_seconds=native_turn.debounce_delay(
+                        self, session_id, conversation_id, abort_signal
+                    )
+                    if persist and session_id
+                    else 0,
                     is_stream=True,
                 )
             ) as stream:

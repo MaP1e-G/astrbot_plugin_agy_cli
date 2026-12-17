@@ -116,8 +116,8 @@ def _record_tool_event(
                         existing["mcp_server"] = ev.mcp_server
                     if detail and len(detail) >= len(str(existing.get("detail") or "")):
                         existing["detail"] = detail
-                    if elapsed_ms is not None:
-                        existing["elapsed_ms"] = elapsed_ms
+                    # Repeated snapshots can enrich details but must not move
+                    # the first observed timestamp of this transition.
                     return
                 break
 
@@ -578,13 +578,18 @@ def finalize_turn_success(
     )
     active_handle.committed_fps = incoming_fps + (compute_assistant_turn_fp(final_text),)
     active_handle.last_used_at = clock()
-    return LLMResponse(
+    response = LLMResponse(
         role="assistant",
         result_chain=MessageChain([Comp.Plain(final_text)]),
         is_chunk=False,
         id=active_handle.agy_conversation_id or None,
         usage=response_usage,
     )
+    # CLI usage includes repeated input across internal tool steps. AstrBot
+    # falls back to usage.total for None, while 0 asks it to count live messages.
+    if hasattr(response, "context_token_usage"):
+        response.context_token_usage = 0
+    return response
 
 
 def compute_unsent_stream_suffix(

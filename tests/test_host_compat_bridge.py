@@ -33,6 +33,102 @@ from agy_provider.bridge_tools import build_mcp_tool_schemas, classify_bridge_to
 
 
 class TestHostExecutor(unittest.IsolatedAsyncioTestCase):
+    async def test_debounce_steering_only_submits_combined_prompt(self):
+        from astrbot.core.agent.hooks import BaseAgentRunHooks
+        from astrbot.core.agent.run_context import ContextWrapper
+        from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
+        from astrbot.core.agent.runtime import AgentInput, AgentPermissions, AgentTurn
+        from astrbot.core.agent.tool_executor import BaseFunctionToolExecutor
+        from astrbot.core.astr_agent_runtime.session import NativeAgentSession
+        from astrbot.core.provider.entities import ProviderRequest
+
+        from agy_provider import native_turn
+        from agy_provider.scheduling import Delay, Schedule
+        from tests.test_host_compat_rag import _build_host_provider, _HostFakeProc
+
+        def reply(proc, line):
+            proc.stdout.feed_json({"event": "assistant", "delta": "ok"})
+            proc.stdout.feed_json(
+                {"event": "result", "result": {"status": "SUCCESS", "response": "ok"}}
+            )
+
+        origin = "qq:GroupMessage:42"
+
+        async def exercise(streaming):
+            with self.subTest(streaming=streaming), tempfile.TemporaryDirectory() as tmp:
+                provider, processes, _ = _build_host_provider(
+                    Path(tmp), lambda i: _HostFakeProc(8400 + i, reply)
+                )
+                store = provider._config_store
+                store.update(replace(store.get(), call_log_enabled=True))
+                store.schedule = SimpleNamespace(state=Schedule(default=Delay(True, 200, 1000)))
+                records = []
+                provider.pool._call_log_recorder = records.append
+                event = SimpleNamespace(
+                    unified_msg_origin=origin,
+                    _execution_active=True,
+                    plugins_name=[],
+                    message_obj=SimpleNamespace(message=[]),
+                    get_self_id=lambda: "bot",
+                    get_extra=lambda *_: None,
+                    get_message_str=lambda: "second",
+                    get_message_type=lambda: MessageType.GROUP_MESSAGE,
+                    get_sender_id=lambda: "alice",
+                    is_private_chat=lambda: False,
+                    get_platform_id=lambda: "qq",
+                )
+                perms = AgentPermissions.from_event(event)
+                session = NativeAgentSession(SimpleNamespace(), "s", origin)
+                turn = AgentTurn(session, AgentInput(event, perms))
+                session.active_turn = turn
+                runner = ToolLoopAgentRunner()
+                session._runner = runner
+                context = ContextWrapper(
+                    context=SimpleNamespace(event=event, permissions=perms, _output_turn=turn)
+                )
+
+                class Hooks(BaseAgentRunHooks):
+                    async def on_agent_begin(self, run):
+                        native_turn.begin(event, run, None, lambda obj: obj is provider)
+
+                    async def on_agent_done(self, run, resp):
+                        native_turn.end(run)
+
+                original = provider.pool.stream_turn
+
+                async def observed(**kwargs):
+                    if not records:
+                        asyncio.get_running_loop().call_soon(turn.steer, AgentInput(event, perms))
+                    async with aclosing(original(**kwargs)) as stream:
+                        async for item in stream:
+                            yield item
+
+                provider.pool.stream_turn = observed
+                try:
+                    await runner.reset(
+                        provider=provider,
+                        request=ProviderRequest(prompt="first", session_id="42", contexts=[]),
+                        run_context=context,
+                        streaming=streaming,
+                        tool_executor=BaseFunctionToolExecutor(),
+                        agent_hooks=Hooks(),
+                    )
+                    async with asyncio.timeout(5):
+                        async for _ in runner.step():
+                            pass
+                    self.assertEqual([r["status"] for r in records], ["aborted", "success"])
+                    self.assertEqual(records[0]["cold_reason"], "debounced")
+                    self.assertIn("debounce_ms", records[1]["diagnostics"])
+                    self.assertEqual(len(processes), 1)
+                    self.assertEqual(len(processes[0].stdin_lines), 1)
+                    for text in ("first", "second"):
+                        self.assertIn(text, processes[0].stdin_lines[0])
+                finally:
+                    await provider.terminate()
+
+        await exercise(False)
+        await exercise(True)
+
     async def test_native_steering_restarts_keep_origin_and_check_sender(self):
         from astrbot.core.agent.hooks import BaseAgentRunHooks
         from astrbot.core.agent.run_context import ContextWrapper

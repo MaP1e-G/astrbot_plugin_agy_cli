@@ -70,6 +70,40 @@ def claim(turn, **kwargs):
     return native_turn.claim(**{**params, **kwargs})
 
 
+def test_fixed_wait_only_for_verified_chat_and_new_steering(turn):
+    from agy_provider.scheduling import Delay, Schedule, TurnWindow
+
+    runner = turn.session._runner
+    store = runner.provider._config_store
+    manager = NS(get_conf_info=lambda origin: {"id": "club" if origin == ORIGIN else "other"})
+    store.permissions = NS(host=NS(astrbot_config_mgr=manager))
+    store.schedule = NS(state=Schedule(overrides={"club": Delay(True, 1500, 4000)}))
+
+    def delay(signal):
+        return native_turn.debounce_delay(runner.provider, "42", "chat", signal)
+
+    assert delay(asyncio.Event()) == 0
+    turn.input.event.event_kind = "agent_wakeup"
+    assert delay(runner._abort_signal) == 0
+    turn.input.event.event_kind = "message"
+    assert delay(runner._abort_signal) == 1.5
+    assert delay(runner._abort_signal) == 0
+    turn.steer(NS(event=event("bob"), permissions="member", content=None))
+    assert delay(runner._abort_signal) == 1.5
+    assert claim(turn) == (ORIGIN, None)
+    window = TurnWindow()
+    rule = Delay(True)
+    assert [window.delay(i, rule, at) for i, at in enumerate([0, 2, 4, 6, 8, 10, 12])] == [
+        3,
+        3,
+        3,
+        3,
+        2,
+        0,
+        0,
+    ]
+
+
 def test_strict_binding_and_revoke_in_copied_context(turn):
     for wrong in (
         {"provider": object()},

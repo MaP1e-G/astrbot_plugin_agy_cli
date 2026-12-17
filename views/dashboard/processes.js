@@ -28,7 +28,7 @@ export function processForm({settings:s, counts:c}, catalog) {
     </div>
     <small>${t("续聊优先复用。两种空闲时间填 0 都表示不因空闲回收，仍受容量限制。", "Follow-ups reuse the session first. Set either timeout to 0 to disable idle expiry. Capacity limits still apply.")}</small>
     <h3><label class="process-check"><input id="standbyOn" type="checkbox" ${s.prewarm_enabled?"checked":""}>${t("启用预备进程","Enable standby processes")}</label></h3>
-    <small>${t("开启后，未排除的 Provider 首次成功使用后按需补位。预备进程空闲回收后不会立即补位。", "Eligible providers refill after successful use. Idle expiry alone never triggers a refill.")}</small>
+    <small>${t("未排除的组合在首次成功调用后按需预热。领走后立即安排补位，空闲超时回收不触发补位。", "Eligible combinations prewarm after first success. Claiming one schedules a refill immediately. Idle expiry alone never triggers a refill.")}</small>
     <fieldset id="standbyFields">
       <div class="process-grid">
         ${number("spareLimit", t("全局预备上限","Global standby limit"), s.prewarm_capacity,1)}
@@ -67,7 +67,7 @@ export function setupProcesses({settings:s}, catalog) {
     }
     const conflict = rows.some(row=>excluded().includes(row.split("|").slice(2).join("|")));
     const full = $("standbyOn").checked && rows.length > Number($("spareLimit").value);
-    $("error").textContent = conflict ? t("请从启动清单或排除名单中移除重复的 Provider。", "Remove providers that are both excluded and selected for startup.") :
+    $("processes-error").textContent = conflict ? t("请从启动清单或排除名单中移除重复的 Provider。", "Remove providers that are both excluded and selected for startup.") :
       full ? t("启动组合超过全局预备上限，请提高上限或移除组合。", "Increase the global limit or remove startup entries.") : "";
     body.closest("form").querySelector(".primary").disabled = conflict || full;
   }

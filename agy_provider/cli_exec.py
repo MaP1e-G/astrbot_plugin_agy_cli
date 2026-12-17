@@ -53,7 +53,7 @@ async def kill_process_tree(proc: Any, *, use_taskkill: bool = True) -> None:
     if getattr(proc, "returncode", None) is None:
         with contextlib.suppress(ProcessLookupError, OSError):
             proc.kill()
-    with contextlib.suppress(BaseException):
+    with contextlib.suppress(Exception):
         await asyncio.wait_for(proc.wait(), timeout=2.0)
 
 
