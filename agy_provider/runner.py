@@ -23,7 +23,7 @@ from astrbot.core.provider.entities import LLMResponse
 
 from . import bridge_tools, search_guard
 from .attachment_notices import NoticeIndex
-from .attachments import TurnAttachmentManager
+from .attachments import ProactiveAttachment, TurnAttachmentManager
 from .bridge_context import BridgeChatIdentity, BridgeContext
 from .bridge_service import ActiveTurnBinding, BridgeService, ProcessBridgeSession
 from .call_log_telemetry import (
@@ -1461,6 +1461,7 @@ class AgyProcessPool:
         audio_urls: Sequence[str] | None = None,
         attachment_offset: int = 0,
         attachment_sources: Sequence[tuple[str, str]] = (),
+        proactive_attachments: tuple[ProactiveAttachment, ...] = (),
         attachment_notices: Sequence[str] = (),
         attachment_notice_origins: Sequence[tuple[int, str]] = (),
         attachment_notice_request_id: str | None = None,
@@ -1592,6 +1593,7 @@ class AgyProcessPool:
                 audio_urls=audio_urls,
                 attachment_offset=attachment_offset,
                 attachment_sources=attachment_sources,
+                proactive_attachments=proactive_attachments,
                 attachment_notices=attachment_notices,
                 attachment_notice_origins=attachment_notice_origins,
                 attachment_notice_history=indexed_notices,
@@ -2115,6 +2117,7 @@ class AgyProcessPool:
         audio_urls: Sequence[str] | None = None,
         attachment_offset: int = 0,
         attachment_sources: Sequence[tuple[str, str]] = (),
+        proactive_attachments: tuple[ProactiveAttachment, ...] = (),
         attachment_notices: Sequence[str] = (),
         attachment_notice_origins: Sequence[tuple[int, str]] = (),
         attachment_notice_request_id: str | None = None,
@@ -2144,6 +2147,7 @@ class AgyProcessPool:
                 audio_urls=audio_urls,
                 attachment_offset=attachment_offset,
                 attachment_sources=attachment_sources,
+                proactive_attachments=proactive_attachments,
                 attachment_notices=attachment_notices,
                 attachment_notice_origins=attachment_notice_origins,
                 attachment_notice_request_id=attachment_notice_request_id,

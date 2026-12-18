@@ -32,6 +32,57 @@ from agy_provider.bridge_service import ActiveTurnBinding, BridgeService  # noqa
 from agy_provider.bridge_tools import build_mcp_tool_schemas, classify_bridge_tool  # noqa: E402
 
 
+async def _proactive_request(event, component, quoted):
+    """Use the built-in group handler and the real host request collector."""
+    from astrbot.builtin_stars.astrbot import main as builtin
+    from astrbot.core.agent_media import append_quoted_content
+    from astrbot.core.astr_agent_runtime.main_agent.request import collect_initial_request
+    from astrbot.core.message.components import File, Plain, Reply
+    from astrbot.core.platform.astr_message_event import AstrMessageEvent
+    from astrbot.core.star.star_manager import PluginManager
+
+    from agy_provider.attachment_sources import observe_attachment_materialization
+
+    extras = {}
+    event.get_extra = extras.get
+    event.set_extra = extras.__setitem__
+    event.is_at_or_wake_command = False
+    event.session_id = "42"
+    event.message_str = "first"
+    event.get_platform_name = lambda: "qq_official"
+    event.request_llm = lambda **kw: AstrMessageEvent.request_llm(event, **kw)
+    event.message_obj.message = [
+        Reply(id="q", chain=[component]) if quoted else component,
+        Plain("first"),
+    ]
+    manager = SimpleNamespace(
+        get_curr_conversation_id=AsyncMock(return_value="cid"),
+        get_conversation=AsyncMock(return_value=SimpleNamespace(cid="cid", token_usage=0)),
+    )
+    ctx = SimpleNamespace(
+        conversation_manager=manager,
+        get_using_provider_async=AsyncMock(return_value=True),
+        get_config=lambda **kw: {"provider_ltm_settings": {"group_icl_enable": False}},
+    )
+    handler = SimpleNamespace(
+        context=ctx,
+        group_context_enabled=lambda e: True,
+        group_chat_context=SimpleNamespace(need_active_reply=AsyncMock(return_value=True)),
+    )
+    (original,) = [req async for req in builtin.Main.on_message(handler, event)]
+    # StarRequestSubStage tags the yielded request before the waiting hook.
+    plugin = PluginManager._load_plugin_metadata(str(Path(builtin.__file__).parent))
+    original._plugin_id = plugin.plugin_id
+    extras["provider_request"] = original
+    observe_attachment_materialization(event)
+    if isinstance(component, File):
+        await component.get_file()
+    req, _ = await collect_initial_request(event, ctx, SimpleNamespace())
+    await append_quoted_content(event, req, "", ctx)
+    assert all(" Attachment" not in p.text for p in req.extra_user_content_parts)
+    return req
+
+
 class TestHostExecutor(unittest.IsolatedAsyncioTestCase):
     async def test_debounce_steering_only_submits_combined_prompt(self):
         import struct
@@ -79,11 +130,13 @@ class TestHostExecutor(unittest.IsolatedAsyncioTestCase):
 
         pushing = False
 
-        async def exercise(streaming, *, file=False, same=True, count=1, progress=False):
+        async def exercise(
+            streaming, *, file=False, same=True, count=1, progress=False, proactive=None
+        ):
             nonlocal pushing
             pushing = progress
             with (
-                self.subTest(streaming=streaming, file=file, same=same, progress=progress),
+                self.subTest(streaming=streaming, file=file, same=same, proactive=proactive),
                 tempfile.TemporaryDirectory() as tmp,
             ):
                 provider, processes, _ = _build_host_provider(
@@ -177,8 +230,14 @@ class TestHostExecutor(unittest.IsolatedAsyncioTestCase):
                             component = File(name=source.name, file=str(source))
                             notice = f"[File Attachment: name {source.name}, path {source}]"
                         provider.pool._allowed_attachment_dir = Path(tmp)
-                        event.message_obj.message = [component]
-                        req.extra_user_content_parts.append(TextPart(text=notice))
+                        if proactive:
+                            req = await _proactive_request(event, component, proactive == "quote")
+                            req.extra_user_content_parts.append(
+                                TextPart(text="temp-rag").mark_as_temp()
+                            )
+                        else:
+                            event.message_obj.message = [component]
+                            req.extra_user_content_parts.append(TextPart(text=notice))
                         bind_attachment_sources(event, req)
                     event.send = AsyncMock()
                     if progress:
@@ -197,11 +256,15 @@ class TestHostExecutor(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(
                         [r["status"] for r in records], ["aborted"] * count + ["success"]
                     )
-                    self.assertEqual(records[0]["cold_reason"], "debounced")
+                    if count:
+                        self.assertEqual(records[0]["cold_reason"], "debounced")
                     self.assertIn("debounce_ms", records[-1]["diagnostics"])
                     self.assertEqual(len(processes), 1)
                     self.assertEqual(len(processes[0].stdin_lines), 1)
-                    for text in ("first", "second", "temp-rag", "This is a steer"):
+                    expected = ["first", "temp-rag"]
+                    if count:
+                        expected.extend(["second", "This is a steer"])
+                    for text in expected:
                         self.assertIn(text, processes[0].stdin_lines[0])
                     self.assertEqual(
                         event.send.await_count, int(progress and same and not streaming)
@@ -215,9 +278,21 @@ class TestHostExecutor(unittest.IsolatedAsyncioTestCase):
                     # AstrBot drops temporary retrieval text and steering instructions
                     # from the next request. Both user messages must still match.
                     history = dump_messages(context.messages)
+                    if proactive:
+                        self.assertNotIn("read_file(", str(history))
+                        self.assertNotIn(str(source), str(history))
+                        if not same and proactive == "quote":
+                            # After a sender change the quote belongs to history.
+                            self.assertIn("缺少当前消息的可信附件来源", body)
+                            self.assertNotIn("引用仅含附件占位符", body)
                     self.assertNotIn("temp-rag", str(history))
                     self.assertNotIn("This is a steer", str(history))
-                    await provider.text_chat(session_id=origin, contexts=history, prompt="third")
+                    await provider.text_chat(
+                        session_id=origin,
+                        conversation=req.conversation,
+                        contexts=history,
+                        prompt="third",
+                    )
                     self.assertTrue(records[-1]["warm_hit"], records[-1]["diagnostics"])
                     self.assertEqual(len(processes), 1)
                     self.assertEqual(records[-1]["sent_message_count"], 1)
@@ -235,6 +310,10 @@ class TestHostExecutor(unittest.IsolatedAsyncioTestCase):
             for ext in ("txt", "pdf", "wav", "mp4"):
                 await exercise(streaming, file=ext, progress=True, count=2)
             await exercise(streaming, file="txt", same=False, progress=True)
+            for ext in ("txt", "wav", "mp4"):
+                await exercise(streaming, file=ext, proactive="direct", count=0)
+                await exercise(streaming, file=ext, proactive="quote", count=1)
+            await exercise(streaming, file="txt", proactive="quote", same=False)
 
     async def test_native_steering_restarts_keep_origin_and_check_sender(self):
         from astrbot.core.agent.hooks import BaseAgentRunHooks

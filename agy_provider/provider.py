@@ -451,6 +451,11 @@ class AgyCliProvider(Provider):
                 image_urls=image_urls,
                 audio_urls=audio_urls,
                 attachment_sources=source_binding.sources if source_binding else (),
+                proactive_attachments=native_turn.proactive_attachments(
+                    self, session_id, conversation_id, abort_signal, source_binding
+                )
+                if persist and prompt is None
+                else (),
                 attachment_notices=source_binding.notices if source_binding else (),
                 attachment_notice_origins=source_binding.resolved_notice_origins()
                 if source_binding
@@ -553,6 +558,11 @@ class AgyCliProvider(Provider):
                     image_urls=image_urls,
                     audio_urls=audio_urls,
                     attachment_sources=source_binding.sources if source_binding else (),
+                    proactive_attachments=native_turn.proactive_attachments(
+                        self, session_id, conversation_id, abort_signal, source_binding
+                    )
+                    if persist and prompt is None
+                    else (),
                     attachment_notices=source_binding.notices if source_binding else (),
                     attachment_notice_origins=source_binding.resolved_notice_origins()
                     if source_binding

@@ -59,6 +59,16 @@ Switching **Web search** back to **Inherit** re-enables native search, so only d
 
 When you send another image during generation, AstrBot 4.30.3 may append only a text marker such as `[图片]` to the main chat. The separate caption request can still receive the original. If the main call shows zero images received and zero blocked, resend the image after the bot finishes. The plugin asks the model to explain the missing image and avoid guessing file paths.
 
+<a id="proactive-attachments"></a>
+### How can I ask about a file without mentioning the bot?
+
+When AstrBot chooses to reply proactively, the plugin can read a file, video or audio clip attached to that message or its direct quote, subject to the current policy.
+
+- **Send together** if your app supports it. Include the attachment and the question in one message.
+- **Send separately** by uploading the file first, then using Reply on that file to ask your question. This also works when the file alone did not start a conversation.
+
+A separate question without a quote cannot select an earlier upload. If your platform provides only a filename, try quoting the file and mentioning the bot. The plugin leaves AstrBot’s wake rules unchanged.
+
 ### Should I resend a file after adding a follow-up?
 
 If AstrBot accepts a text follow-up from the same sender, the plugin can keep the original attachments after verifying the conversation, sender and permissions. If the sender changes or the source cannot be verified, resend the file and question together after the reply.

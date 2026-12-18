@@ -54,6 +54,136 @@ from tests.test_host_compat_rag import _HostFakeProc  # noqa: E402
 
 
 class TestHostAttachments(unittest.IsolatedAsyncioTestCase):
+    async def test_file_outline_only_on_the_current_quote(self):
+        quote = "<Quoted Message>\n[File:sample.txt]\n</Quoted Message>"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sample.txt").write_text("not attached")
+            manager = TurnAttachmentManager(
+                session_media_dir=root / "session",
+                config=PluginRuntimeConfig().attachment_config(),
+                allowed_root=root,
+            )
+            self.addCleanup(manager.cleanup)
+            contexts = [{"role": "user", "content": quote}]
+            for current in (True, False):
+                plan = plan_context_sync(
+                    build_sync_payload(contexts=contexts),
+                    session_id="session",
+                    conversation_id=None,
+                    current_config_sig="c",
+                    max_turns_per_session=80,
+                    warm_session=None,
+                )
+                body = await render_prompt_for_agy(
+                    plan, MediaCacheManager(root / "images"), attachment_manager=manager
+                )
+                self.assertEqual("请勿猜测路径" in body, current)
+                self.assertNotIn("read_file(", body)
+                self.assertFalse(manager.turn_dir.exists())
+                contexts.append({"role": "user", "content": "next"})
+
+    async def test_proactive_sources_require_components_and_builtin_origin(self):
+        from astrbot.core.message.components import Plain
+
+        from agy_provider.attachment_sources import acquire_attachment_sources
+
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td) / "current.txt"
+            source.write_text("current")
+            file = File(name=source.name, file=str(source))
+            active = ProviderRequest(session_id="s", prompt="read")
+            active._plugin_id = "astrbot team/astrbot"
+            req = ProviderRequest(session_id="s", prompt="read")
+            req._plugin_id = active._plugin_id
+            event = SimpleNamespace(
+                message_obj=SimpleNamespace(message=[]),
+                session_id="s",
+                is_at_or_wake_command=False,
+                get_extra={"provider_request": active}.get,
+            )
+
+            def candidates(chain):
+                event.message_obj.message = chain
+                bind_attachment_sources(event, req)
+                try:
+                    return acquire_attachment_sources(
+                        "s",
+                        conversation_id=None,
+                        prompt="read",
+                        contexts=[],
+                        extra_user_content_parts=req.extra_user_content_parts,
+                    ).proactive
+                finally:
+                    clear_attachment_sources()
+
+            quote = Reply(id="q", chain=[file])
+            self.assertTrue(candidates([quote])[0].quoted)
+            self.assertEqual(len(candidates([file, quote])), 1)
+            self.assertFalse(candidates([Reply(id="outer", chain=[quote])]))
+            notice = f"[File Attachment: name current.txt, path {source}]"
+            self.assertFalse(candidates([Plain(notice)]))
+            self.assertFalse(candidates([Plain("read")]))
+            req.extra_user_content_parts.append(TextPart(text=notice))
+            self.assertFalse(candidates([file]))
+            req.extra_user_content_parts.clear()
+            event.is_at_or_wake_command = True
+            self.assertFalse(candidates([file]))
+            event.is_at_or_wake_command = False
+            active._plugin_id = "third/party"
+            self.assertFalse(candidates([quote]))
+            req._plugin_id = "third/party"
+            self.assertFalse(candidates([file]))
+
+    async def test_proactive_remote_video_policy_and_cleanup(self):
+        from astrbot.core.utils import media_utils
+
+        from agy_provider.attachments import ProactiveAttachment
+
+        url = "https://example.invalid/sample.mp4?secret=hidden"
+        item = ProactiveAttachment("Video", url, "", True)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = root / "source.mp4"
+
+            async def download(ref, path):
+                self.assertEqual(ref, url)
+                Path(path).write_bytes(b"\x00\x00\x00\x0cftypisom")
+
+            manager = TurnAttachmentManager(
+                session_media_dir=root / "session",
+                config=PluginRuntimeConfig(enable_video_read=False).attachment_config(),
+                allowed_root=root,
+            )
+            self.addCleanup(manager.cleanup)
+            with (
+                patch.object(media_utils, "_temp_media_path", return_value=target),
+                patch.object(media_utils, "download_file", side_effect=download) as fetch,
+            ):
+                self.assertIn("已关闭", await manager.render_proactive(item))
+                fetch.assert_not_awaited()
+                manager.config = replace(
+                    manager.config,
+                    enable_video_read=True,
+                    max_video_seconds=0,
+                    max_attachments_per_turn=2,
+                )
+                hint = await manager.render_proactive(item)
+                fetch.assert_awaited_once()
+                self.assertIn("read_file(", hint)
+                self.assertNotIn("secret", hint)
+                self.assertFalse(target.exists())
+                self.assertEqual(len(list(manager.turn_dir.glob("att_*"))), 1)
+                fetch.side_effect = OSError(url)
+                failed = await manager.render_proactive(item)
+                self.assertNotIn("secret", failed)
+                self.assertNotIn("read_file(", failed)
+                self.assertIn("请勿猜测", failed)
+                self.assertIn("数量上限", await manager.render_proactive(item))
+                self.assertEqual(fetch.await_count, 2)
+                manager.cleanup()
+                self.assertFalse(manager.turn_dir.exists())
+
     async def test_query_and_file_audio_boundaries_have_identical_complete_render(self):
         suffix = " Please explain this, path /docs. Keep [this] exactly."
         with tempfile.TemporaryDirectory() as td:

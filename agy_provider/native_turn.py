@@ -238,6 +238,25 @@ def steering_input(provider, sid, cid, signal, contexts):
     return contexts, 0, None, None
 
 
+def proactive_attachments(provider, sid, cid, signal, binding):
+    """Authorize missing media only on its owning native group request."""
+    scope = _current.get()
+    if scope is None or not binding or not binding.proactive:
+        return ()
+    try:
+        if (
+            scope.matches(provider, sid, cid, signal)
+            and binding.request is scope.runner.req
+            and binding.proactive_event is scope.event
+            and scope.verified_inputs()
+            and scope.identity.group_origin == scope.origin
+        ):
+            return binding.proactive
+    except (AttributeError, TypeError, ValueError, IndexError):
+        logger.debug("Proactive attachment provenance unavailable")
+    return ()
+
+
 def debounce_delay(provider, sid, cid, signal):
     scope = _current.get()
     if scope is None:

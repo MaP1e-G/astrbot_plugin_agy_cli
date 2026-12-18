@@ -10,7 +10,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ---
 
-## [1.4.0] - 2026-12-18
+## [1.4.0] - 2026-12-19
 
 ### Documentation
 
@@ -33,6 +33,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ### Fixed
 
+- Restore missing file, audio and video attachments for AstrBot’s built-in proactive group replies. The triggering message must include or explicitly quote the attachment. See the [FAQ](docs/en/faq.md#proactive-attachments).
 - Retain verified original attachments and progress delivery when the same sender adds a follow-up. Log explicit aborts during debounce correctly and use the global delay if profile lookup fails.
 - Apply the same Bridge filters during prewarming and live requests. Release old standby slots across providers before starting new combinations.
 - Allow disabling standby with malformed legacy entries. Detect scheduling file conflicts and require confirmation to back up and replace damaged settings.

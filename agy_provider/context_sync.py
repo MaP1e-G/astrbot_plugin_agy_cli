@@ -25,7 +25,7 @@ from .attachment_notices import (
     notice_block_digest,
     notice_pattern,
 )
-from .attachments import TurnAttachmentManager
+from .attachments import ProactiveAttachment, TurnAttachmentManager
 from .media import (
     CachedMedia,
     ImageBudget,
@@ -133,6 +133,7 @@ class NormalizedMessage:
     attachment_notices: tuple[str, ...] = ()
     require_notice_origins: bool = False
     steered_source: bool = False
+    proactive_attachments: tuple[ProactiveAttachment, ...] = field(default=(), repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +149,7 @@ class ContextSyncPayload:
     def has_attachments(self) -> bool:
         return any(
             msg.attachment_sources
+            or msg.proactive_attachments
             or any(
                 _ATTACHMENT_NOTICE_RE.search(part.text) for part in msg.parts if part.kind == "text"
             )
@@ -450,6 +452,7 @@ def build_sync_payload(
     audio_urls: Iterable[str] | None = None,
     attachment_offset: int = 0,
     attachment_sources: Sequence[tuple[str, str]] = (),
+    proactive_attachments: tuple[ProactiveAttachment, ...] = (),
     attachment_notices: Sequence[str] = (),
     attachment_notice_origins: Sequence[tuple[int, str]] = (),
     attachment_notice_history: Sequence[str] = (),
@@ -725,6 +728,7 @@ def build_sync_payload(
             ),
             stripped_indices=msg.stripped_indices,
             attachment_sources=msg.attachment_sources,
+            proactive_attachments=proactive_attachments if index == current_index else (),
             steered_source=bool(attachment_offset and index == current_index),
             attachment_notices=notices,
             require_notice_origins=bool(attachment_notice_origins) and index == current_index,
@@ -1394,6 +1398,25 @@ async def _render_message_text(
                 )
             else:
                 pieces.append(f"[附图 {img_idx_box[0]}: 图片加载失败]")
+    # Render-only metadata stays out of host history and warm fingerprints.
+    if is_current_user_turn and attachment_manager is not None:
+        for item in msg.proactive_attachments:
+            hint = await attachment_manager.render_proactive(item)
+            pieces.append(("[引用消息] " if item.quoted else "") + hint)
+        # Text-only outlines can explain missing data, never authorize a read.
+        if (
+            not msg.proactive_attachments
+            and not msg.attachment_sources
+            and any(
+                p.kind == "text"
+                and p.text.startswith("<Quoted Message>\n")
+                and re.search(r"\[(?:File(?::[^\n]*)?|Video|Audio)\]", p.text)
+                for p in msg.parts
+            )
+        ):
+            pieces.append(
+                "[引用仅含附件占位符。请勿猜测路径或搜索目录，如需读取请用户重新引用并 @ 机器人。]"
+            )
     body = "\n".join(pieces).strip()
     # AstrBot can append a media outline as text while steering. Keep the hint
     # out of history/fingerprints and never manufacture an image or a file path.
