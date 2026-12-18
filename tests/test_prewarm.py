@@ -6,6 +6,7 @@ import pytest
 
 from agy_provider.bridge_context import BridgeContext
 from agy_provider.bridge_service import BridgeService
+from agy_provider.config import AgyProviderError
 from agy_provider.permissions import template_rules
 from tests.conftest import FakeAgyProcess
 from tests.test_permission_search import setup
@@ -93,6 +94,28 @@ async def test_cancelled_claim_replenishes_except_reset(tmp_path, fake_process_f
             assert p.pool._warm_pool["p", "a"] is replacement
             assert records[1]["diagnostics"]["source"] == "claim"
             assert records[1]["diagnostics"]["warm_reason"] == "no_warm_session"
+    finally:
+        await p.terminate()
+
+
+async def test_oversized_replay_never_writes_or_commits(tmp_path, fake_process_factory):
+    factory, _ = fake_process_factory
+    p, store = make(tmp_path, factory, prewarm_startup=["group||p"], call_log_enabled=True)
+    records = []
+    p.pool._call_log_recorder = records.append
+    try:
+        await p.initialize()
+        blank, _ = await ready(store)
+        history = [{"role": "user", "content": "旧" * 59999}]
+        with pytest.raises(AgyProviderError, match="超限"):
+            await chat(p, "a", contexts=history, prompt="now")
+        assert not blank.proc.stdin_lines and not blank.committed_fps
+        assert not blank.alive and not p.pool._warm_pool
+        assert records[0]["cold_reason"] == "prewarmed"
+        assert records[0]["diagnostics"]["prompt_writes"][0]["body_bytes"] > 180000
+        replacement, _ = await ready(store)
+        assert replacement is not blank and not replacement.proc.stdin_lines
+        assert (await chat(p, "a", prompt="short")).completion_text == "ok"
     finally:
         await p.terminate()
 

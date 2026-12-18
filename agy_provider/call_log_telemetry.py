@@ -21,7 +21,7 @@ from .context_sync import ContextSyncPayload, ContextSyncPlan
 from .media import ImageStats
 from .permissions import PermissionDecision, Profile
 from .protocol import CliErrorKind, classify_cli_error
-from .turn_stream import PromptAttemptState, RequestAbortedError
+from .turn_stream import PromptAttemptState, PromptFrame, PromptTooLarge, RequestAbortedError
 
 __all__ = [
     "CallLogRecorder",
@@ -371,9 +371,25 @@ class TurnTelemetryCollector:
         self.terminal_error_message = f"{reason} · revision={revision}"
         self.emit_once()
 
-    def mark_prompt_written(self, prompt_text: str) -> None:
+    def note_prompt(self, frame: PromptFrame) -> None:
+        """Record sizes independently of whether retaining prompt text is enabled."""
+        if self.should_record:
+            self.diagnostics.setdefault("prompt_writes", []).append(
+                {
+                    "body_bytes": frame.body_bytes,
+                    "wire_bytes": len(frame.wire),
+                    "action": "warn" if frame.warn else "allow",
+                    "written": False,
+                }
+            )
+
+    def mark_prompt_written(self, frame: PromptFrame) -> None:
         """Record the rendered user prompt once it has been written to CLI stdin."""
-        self.rendered_prompt = prompt_text
+        if self.should_record:
+            self.diagnostics["prompt_writes"][-1]["written"] = True
+        if self.empty_retry_used:
+            return
+        self.rendered_prompt = frame.text
         if self.should_record and "stdin_ms" not in self.diagnostics:
             self.diagnostics["stdin_ms"] = max(
                 0, round(1000 * (self._clock() - self.turn_started_at))
@@ -441,7 +457,20 @@ class TurnTelemetryCollector:
         self.snapshot_handle()
         if not self.status_finalized:
             self.status_finalized = True
-            if isinstance(exc, TimeoutError):
+            if isinstance(exc, PromptTooLarge):
+                self.terminal_status = "error"
+                self.terminal_error_kind = "prompt_too_large"
+                self.diagnostics.setdefault("prompt_writes", []).append(
+                    {
+                        "body_bytes": exc.body_bytes,
+                        "wire_bytes": exc.wire_bytes,
+                        "action": "body_limit" if exc.wire_bytes is None else "wire_limit",
+                        "written": False,
+                    }
+                )
+                self.record_raw_contexts = False
+                logger.warning("%s", err_msg)
+            elif isinstance(exc, TimeoutError):
                 self.terminal_status = "timeout"
                 self.terminal_error_kind = "timeout"
             elif isinstance(exc, RequestAbortedError):
@@ -504,7 +533,11 @@ class TurnTelemetryCollector:
             sent_msgs = (
                 self.plan.messages_to_send if self.plan is not None else self.payload.messages
             )
-            sent_msg_count = len(self.plan.messages_to_send) if self.plan is not None else 0
+            sent_msg_count = (
+                len(self.plan.messages_to_send)
+                if self.plan is not None and self.rendered_prompt is not None
+                else 0
+            )
             img_count = sum(1 for msg in sent_msgs for part in msg.parts if part.kind == "image")
         else:
             context_msg_count = 0

@@ -883,6 +883,14 @@
     gap: 5px 8px;
   }
   .cap-line .badge { white-space: normal; }
+  .input-write {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+    align-items: center;
+    gap: 8px 14px;
+  }
+  .input-write .badge { white-space: normal; justify-self: start; }
+  .input-write + .input-write { border-top: 1px solid var(--border); padding-top: 10px; }
   .cap-counts {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1035,6 +1043,7 @@
     .app-shell { padding: 10px 12px 24px; }
     .metrics-grid { grid-template-columns: 1fr; }
     .meta-grid { grid-template-columns: 1fr; }
+    .input-write { grid-template-columns: 1fr; }
     .cap-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 </style>
@@ -1239,6 +1248,15 @@
   const I18N = {
     zh: {
       page_title: "AGY 调用日志 — 本机活动观测台",
+      input_title: "输入大小",
+      input_note: "按每次写入检查。正文按 UTF-8 计，NDJSON 包含转义和换行。写入量仅表示已交给本机 CLI 输入流。",
+      input_planned: "拟发送 · 正文 / NDJSON",
+      input_written: "已写入 · 正文 / NDJSON",
+      input_warn: "正文接近上限",
+      input_body_limit: "正文超限，已拦截",
+      input_wire_limit: "NDJSON 超限，已拦截",
+      input_allow: "通过检查",
+      input_skipped: "未编码",
       diag_title: "进程与耗时",
       diag_order: "从请求开始计时",
       diag_first: "首次工具事件",
@@ -1513,6 +1531,15 @@
     },
     en: {
       page_title: "AGY Call Logs — Local Activity Viewer",
+      input_title: "Input size",
+      input_note: "Each write is checked separately. UTF-8 body size excludes NDJSON framing and escapes. Written bytes measure submission to local CLI stdin only.",
+      input_planned: "Planned · Body / NDJSON",
+      input_written: "Written · Body / NDJSON",
+      input_warn: "Body near limit",
+      input_body_limit: "Blocked · Body too large",
+      input_wire_limit: "Blocked · NDJSON too large",
+      input_allow: "Size check passed",
+      input_skipped: "Not encoded",
       diag_title: "Processes & timing",
       diag_order: "Elapsed since request start",
       diag_first: "First tool event",
@@ -2516,6 +2543,9 @@
           h(
             "td",
             null,
+            item.prompt_warning ? h("span", {
+              className: "badge badge-amber", text: t("input_warn")
+            }) : null,
             h("div", {
               className: isErr ? "preview-text is-error" : "preview-text",
               title: preview,
@@ -2562,6 +2592,23 @@
       h("span", { className: "meta-label", text: label }),
       h("div", { className: "meta-value mono" }, valNode)
     );
+  }
+
+  function inputSizeBlock(writes) {
+    const bytes = n => Number.isFinite(n) ? formatInt(n) + " B" : t("input_skipped");
+    const rows = writes.map((w, index) => {
+      const planned = bytes(w.body_bytes) + " / " + bytes(w.wire_bytes);
+      const color = w.action === "warn" ? "amber" : w.action === "allow" ? "neutral" : "red";
+      return h("div", { className: "input-write" },
+        makeMetaItem(t("input_planned"), planned),
+        makeMetaItem(t("input_written"), w.written ? planned : "0 B / 0 B"),
+        h("span", { className: "badge badge-" + color,
+          text: (writes.length > 1 ? "#" + (index + 1) + " · " : "") + t("input_" + w.action) }));
+    });
+    return h("div", {className:"detail-block"},
+      h("div", {className:"detail-block-head",text:t("input_title")}),
+      h("div", {className:"detail-block-body cap-body"}, rows,
+        h("div", {className:"sub-text",text:t("input_note")})));
   }
 
   function diagnosticsBlock(detail) {
@@ -2778,6 +2825,8 @@
       );
     }
 
+    const writes = detail.diagnostics?.prompt_writes;
+    if (Array.isArray(writes) && writes.length) dom.drawerBody.appendChild(inputSizeBlock(writes));
     if (detail.diagnostics) dom.drawerBody.appendChild(diagnosticsBlock(detail));
     dom.drawerBody.appendChild(capabilityBlock(detail.capabilities));
     // 2. Metadata Grid

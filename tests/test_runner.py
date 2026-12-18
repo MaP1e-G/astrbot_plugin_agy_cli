@@ -92,6 +92,107 @@ def _success_events(
     return events
 
 
+def test_encoded_limit_includes_json_escapes_and_newline():
+    from agy_provider.protocol import encode_user_message
+    from agy_provider.turn_stream import PromptFrame, PromptTooLarge
+
+    # A short body can expand dramatically after JSON escaping.
+    remaining = 184000 - len(encode_user_message(""))
+    body = "\n" * (remaining // 2) + "x" * (remaining % 2)
+    assert len(PromptFrame(body).wire) == 184000
+    with pytest.raises(PromptTooLarge) as failure:
+        PromptFrame(body + "x")
+    assert failure.value.wire_bytes == 184001
+
+
+@pytest.mark.parametrize(
+    ("prompt", "action"),
+    [
+        ("a" * 149999, "allow"),
+        ("群" * 50000, "warn"),
+        ("群" * 60000, "warn"),
+        ("群" * 60000 + "a", "body_limit"),
+        ('"' * 93000, "wire_limit"),
+    ],
+    ids=["small", "warn", "at-limit", "over-limit", "escaped"],
+)
+async def test_prompt_limits(tmp_path, fake_process_factory, prompt, action):
+    from agy_provider.call_log_store import CallLogStore
+    from agy_provider.protocol import encode_user_message
+
+    factory, spawned = fake_process_factory
+    pool, _ = _make_pool(
+        tmp_path,
+        factory(lambda *_: FakeAgyProcess(scripted_turns=[_success_events("ok")])),
+        runtime_overrides={
+            "call_log_enabled": True,
+            "call_log_record_prompt": False,
+            "call_log_record_raw_contexts": True,
+        },
+    )
+    records = []
+    pool._call_log_recorder = records.append
+    try:
+        opts = dict(provider_id="p", provider_config={}, prompt=prompt, session_id=None)
+        blocked = action.endswith("_limit")
+        if blocked:
+            with pytest.raises(AgyProviderError, match="超限"):
+                await pool.run_turn(**opts)
+            assert not spawned[0][2].stdin_lines
+            assert records[0]["error_kind"] == "prompt_too_large"
+            assert records[0]["status"] == "error" and records[0]["sent_message_count"] == 0
+            assert records[0]["raw_contexts"] is None
+            assert "stdin_ms" not in records[0]["diagnostics"]
+        else:
+            assert (await pool.run_turn(**opts)).completion_text == "ok"
+            assert len(spawned[0][2].stdin_lines) == 1
+        assert records[0]["stdin_prompt"] is None
+        (check,) = records[0]["diagnostics"]["prompt_writes"]
+        assert check["action"] == action
+        assert check["body_bytes"] == len(prompt.encode())
+        assert check["written"] == (not blocked)
+        if action != "body_limit":
+            assert check["wire_bytes"] == len(encode_user_message(prompt))
+        store = CallLogStore(tmp_path / "limits.db")
+        try:
+            store.append(records[0])
+            row = store.list_calls()["items"][0]
+            assert row.get("prompt_warning", False) == (action == "warn")
+            assert store.get_call(row["id"])["diagnostics"]["prompt_writes"] == [check]
+        finally:
+            store.close()
+    finally:
+        await pool.close_all(shutdown=True)
+
+
+async def test_oversized_warm_input_keeps_prior_history(tmp_path, fake_process_factory):
+    factory, spawned = fake_process_factory
+    pool, _ = _make_pool(
+        tmp_path,
+        factory(
+            lambda *_: FakeAgyProcess(
+                scripted_turns=[_success_events("ok"), _success_events("done")]
+            )
+        ),
+    )
+    opts = dict(provider_id="p", provider_config={}, session_id="s")
+    try:
+        await pool.run_turn(**opts, prompt="start")
+        history = [{"role": "user", "content": "start"}, {"role": "assistant", "content": "ok"}]
+        handle = pool._warm_pool[("p", "s")]
+        before = handle.committed_fps
+        with pytest.raises(AgyProviderError, match="超限"):
+            async for _ in pool.stream_turn(**opts, contexts=history, prompt="群" * 61000):
+                pytest.fail("oversized input produced a reply")
+        assert handle.committed_fps == before
+        assert not handle.closed and len(spawned[0][2].stdin_lines) == 1
+        result = await pool.run_turn(**opts, contexts=history, prompt="continue")
+        assert result.completion_text == "done" and len(spawned) == 1
+        assert len(spawned[0][2].stdin_lines) == 2
+    finally:
+        await pool.close_all(shutdown=True)
+
+
 async def test_cancel_during_debounce_preserves_warm_process(tmp_path, fake_process_factory):
     factory, spawned = fake_process_factory
     pool, _ = _make_pool(

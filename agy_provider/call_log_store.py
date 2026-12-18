@@ -483,6 +483,12 @@ def _row_to_summary_dict(row: sqlite3.Row, *, detail: bool = False) -> dict[str,
         "response_preview": row["response_preview"],
         "recorded_flags": flags if isinstance(flags, dict) else {},
     }
+    if isinstance(diagnostics, dict):
+        writes = diagnostics.get("prompt_writes")
+        if isinstance(writes, list) and any(
+            isinstance(w, dict) and w.get("action") == "warn" for w in writes
+        ):
+            result["prompt_warning"] = True
     if detail:
         result["capabilities"] = capabilities if isinstance(capabilities, dict) else None
         result["diagnostics"] = diagnostics if isinstance(diagnostics, dict) else None

@@ -94,6 +94,8 @@ from .security import (
 from .turn_stream import (
     EMPTY_REPLY_FOLLOWUP_PROMPT,
     PromptAttemptState,
+    PromptFrame,
+    PromptTooLarge,
     RequestAbortedError,
     await_io,
     evaluate_turn_result,
@@ -1846,6 +1848,17 @@ class AgyProcessPool:
                                     if abort_signal is not None and abort_signal.is_set():
                                         raise RequestAbortedError("agy 请求已中止")
 
+                                    try:
+                                        frame = PromptFrame(rendered_prompt)
+                                    except PromptTooLarge:
+                                        # No Bridge binding or write yet. A clean reused
+                                        # session still has exactly its previous history.
+                                        if reused and not (
+                                            payload.has_attachments or media_cache.ingested_count
+                                        ):
+                                            collector.release_handle()
+                                            active_handle = None
+                                        raise
                                     active_handle.last_used_at = self._clock()
                                     slot = active_handle.bridge_slot
                                     binding = None
@@ -1866,7 +1879,6 @@ class AgyProcessPool:
                                                 "Bridge turn authorization rejected"
                                             )
                                     collector.empty_retry_used = 0
-                                    current_prompt = rendered_prompt
                                     turn_has_attachments = payload.has_attachments
                                     if turn_has_attachments or media_cache.ingested_count > 0:
                                         active_handle.has_media_context = True
@@ -1886,9 +1898,10 @@ class AgyProcessPool:
                                         return False
 
                                     while True:
+                                        collector.note_prompt(frame)
                                         async for chunk in stream_single_prompt(
                                             active_handle=active_handle,
-                                            prompt_text=current_prompt,
+                                            frame=frame,
                                             deadline=deadline,
                                             abort_signal=abort_signal,
                                             runtime_cfg=runtime_cfg,
@@ -1909,11 +1922,7 @@ class AgyProcessPool:
                                             turn_started_at=collector.turn_started_at,
                                             capture_thinking=collector.capture_thinking,
                                             capture_tools=collector.capture_tools,
-                                            on_prompt_written=(
-                                                collector.mark_prompt_written
-                                                if collector.empty_retry_used == 0
-                                                else None
-                                            ),
+                                            on_prompt_written=collector.mark_prompt_written,
                                             known_media_roots=(setup.media_sessions_root,),
                                         ):
                                             yield chunk
@@ -1991,7 +2000,7 @@ class AgyProcessPool:
                                             break
 
                                         collector.empty_retry_used += 1
-                                        current_prompt = EMPTY_REPLY_FOLLOWUP_PROMPT
+                                        frame = PromptFrame(EMPTY_REPLY_FOLLOWUP_PROMPT)
 
                                     if attempt_state.retry_without_effort:
                                         if binding and binding.delivered:

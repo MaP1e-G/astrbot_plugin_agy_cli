@@ -39,6 +39,48 @@ _PROGRESS_SEND_MAX_RESERVE_SECONDS = 5.0
 _PROGRESS_SEND_MIN_REMAINING_SECONDS = 0.05
 _MAX_TOOL_EVENTS_PER_TURN = 200
 
+# agy 1.5.31 can silently lose the tail near 192,000 UTF-8 bytes. These
+# budgets are conservative, including a separate cap on escape expansion.
+PROMPT_WARN_BYTES = 150_000
+PROMPT_MAX_BYTES = 180_000
+NDJSON_MAX_BYTES = 184_000
+
+
+class PromptTooLarge(AgyProviderError):
+    """The rendered turn cannot be submitted intact."""
+
+    def __init__(self, body_bytes: int, wire_bytes: int | None = None):
+        self.body_bytes = body_bytes
+        self.wire_bytes = wire_bytes
+        if wire_bytes is None:
+            reason = f"正文 {body_bytes} B，限制 {PROMPT_MAX_BYTES} B"
+        else:
+            reason = f"编码后 {wire_bytes} B，限制 {NDJSON_MAX_BYTES} B"
+        super().__init__(
+            f"agy 单次输入超限（{reason}），本次未写入 CLI。"
+            "请缩短输入，或请管理员检查上下文窗口与压缩模型。"
+        )
+
+
+class PromptFrame:
+    """Check before binding tools and write exactly the bytes checked here."""
+
+    def __init__(self, text: str):
+        self.text = text
+        self.body_bytes = len(text.encode("utf-8"))
+        if self.body_bytes > PROMPT_MAX_BYTES:
+            raise PromptTooLarge(self.body_bytes)
+        self.wire = encode_user_message(text)
+        if len(self.wire) > NDJSON_MAX_BYTES:
+            raise PromptTooLarge(self.body_bytes, len(self.wire))
+        self.warn = self.body_bytes >= PROMPT_WARN_BYTES
+        if self.warn:
+            logger.warning(
+                "agy 单次输入接近上限，正文 %d B，NDJSON %d B。请检查上下文窗口。",
+                self.body_bytes,
+                len(self.wire),
+            )
+
 
 class RequestAbortedError(RuntimeError):
     """Internal signal raised when abort_signal fires during a turn."""
@@ -228,7 +270,7 @@ def handle_cli_failure(
 async def stream_single_prompt(
     *,
     active_handle: Any,
-    prompt_text: str,
+    frame: PromptFrame,
     deadline: float,
     abort_signal: asyncio.Event | None,
     runtime_cfg: PluginRuntimeConfig,
@@ -244,7 +286,7 @@ async def stream_single_prompt(
     turn_started_at: float | None = None,
     capture_thinking: bool = False,
     capture_tools: bool = False,
-    on_prompt_written: Callable[[str], None] | None = None,
+    on_prompt_written: Callable[[PromptFrame], None] | None = None,
     buffer_text: bool = False,
     should_buffer_text: Callable[[], bool] | None = None,
     known_media_roots: Sequence[str | Path] = (),
@@ -287,9 +329,9 @@ async def stream_single_prompt(
             abort_signal=abort_signal,
         )
     try:
-        active_handle.proc.stdin.write(encode_user_message(prompt_text))
+        active_handle.proc.stdin.write(frame.wire)
         if on_prompt_written is not None:
-            on_prompt_written(prompt_text)
+            on_prompt_written(frame)
         await await_io(
             active_handle.proc.stdin.drain(),
             deadline=deadline,

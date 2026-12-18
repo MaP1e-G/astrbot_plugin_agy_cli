@@ -35,6 +35,7 @@ from agy_provider.bridge_tools import build_mcp_tool_schemas, classify_bridge_to
 class TestHostExecutor(unittest.IsolatedAsyncioTestCase):
     async def test_debounce_steering_only_submits_combined_prompt(self):
         from astrbot.core.agent.hooks import BaseAgentRunHooks
+        from astrbot.core.agent.message import TextPart, dump_messages
         from astrbot.core.agent.run_context import ContextWrapper
         from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
         from astrbot.core.agent.runtime import AgentInput, AgentPermissions, AgentTurn
@@ -107,7 +108,12 @@ class TestHostExecutor(unittest.IsolatedAsyncioTestCase):
                 try:
                     await runner.reset(
                         provider=provider,
-                        request=ProviderRequest(prompt="first", session_id="42", contexts=[]),
+                        request=ProviderRequest(
+                            prompt="first",
+                            session_id="42",
+                            contexts=[],
+                            extra_user_content_parts=[TextPart(text="temp-rag").mark_as_temp()],
+                        ),
                         run_context=context,
                         streaming=streaming,
                         tool_executor=BaseFunctionToolExecutor(),
@@ -121,8 +127,19 @@ class TestHostExecutor(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("debounce_ms", records[1]["diagnostics"])
                     self.assertEqual(len(processes), 1)
                     self.assertEqual(len(processes[0].stdin_lines), 1)
-                    for text in ("first", "second"):
+                    for text in ("first", "second", "temp-rag", "This is a steer"):
                         self.assertIn(text, processes[0].stdin_lines[0])
+                    # AstrBot drops temporary retrieval text and steering instructions
+                    # from the next request. Both user messages must still match.
+                    history = dump_messages(context.messages)
+                    self.assertNotIn("temp-rag", str(history))
+                    self.assertNotIn("This is a steer", str(history))
+                    await provider.text_chat(session_id=origin, contexts=history, prompt="third")
+                    self.assertTrue(records[-1]["warm_hit"], records[-1]["diagnostics"])
+                    self.assertEqual(len(processes), 1)
+                    self.assertEqual(records[-1]["sent_message_count"], 1)
+                    self.assertIn("third", processes[0].stdin_lines[1])
+                    self.assertNotIn("second", processes[0].stdin_lines[1])
                 finally:
                     await provider.terminate()
 

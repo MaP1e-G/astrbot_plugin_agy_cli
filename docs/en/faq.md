@@ -96,6 +96,21 @@ First separate **native MCP servers** from **AstrBot Bridge tools**: for native 
 <a id="cold"></a>
 ## Cold starts and Windows console flashes
 
+### Can the next turn reuse a warm process after several quick messages?
+
+Yes. Try sending “Suggest a city” and adding “Somewhere by the sea” during the debounce window. Once the bot replies, ask “How cold is winter there?” If AstrBot combined the first two messages in one turn and the session, settings and history still match, the third message can reuse the process. Check the third call for a warm hit.
+
+AstrBot includes temporary instructions with follow-ups. The plugin verifies the original messages before excluding temporary text from history comparisons. A discarded reply, an edit or a summary that changes the history still requires reloading the context.
+
+<a id="input-limit"></a>
+### How do I recover from oversized input and preserve my chat?
+
+For `prompt_too_large`, check whether one long paste, forwarded thread or injected block caused the problem. Shorten that input first. If short replies also fail repeatedly, check for a history replay, including after a standby hit.
+
+- **The session still works while warm.** Before reducing the window, ask for a brief handover with speaker names, key agreements, corrections and open questions. Save and review it, switch with `/new`, then provide the handover in the new chat.
+- **The process is gone and the old conversation matters.** Switch with `/new` and bring over the essentials manually. Avoid `/reset` on the old chat. Check who shares a group session before switching.
+- **You can give up the oldest rounds.** Try a [smaller context window](usage.md#long-chat). When summarization fails and usage remains too high, AstrBot 4.30.3 may remove older rounds without a new summary. If the latest round alone is too large, shorten it or start a new chat.
+
 ### Does a high token total in the call log trigger compression on the next turn?
 
 Not necessarily. During a single reply, agy can read the same input across several tool calls. The log counts each read. When the plugin returns `context_token_usage = 0`, AstrBot 4.30.3 estimates context length from the messages it retains. This estimate excludes some internal CLI state. Compression still runs when the estimate reaches the threshold.

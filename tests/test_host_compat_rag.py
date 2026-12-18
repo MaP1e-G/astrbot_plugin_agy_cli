@@ -400,6 +400,38 @@ class TestHostCompatRagPartA(unittest.IsolatedAsyncioTestCase):
 
 
 class TestHostCompatCompressorAndFallback(unittest.IsolatedAsyncioTestCase):
+    async def test_oversized_summary_uses_host_truncation_without_fake_reply(self):
+        from astrbot.core.agent.context.config import ContextConfig
+        from astrbot.core.agent.context.manager import ContextManager
+
+        with tempfile.TemporaryDirectory() as td:
+            provider, procs, _ = _build_host_provider(
+                Path(td), lambda i: _HostFakeProc(8900 + i, lambda *_: self.fail("write"))
+            )
+            try:
+                history = [
+                    Message(role=role, content=text)
+                    for _ in range(100)
+                    for role, text in (("user", "甲" * 250), ("assistant", "乙" * 750))
+                ]
+                history.append(Message(role="user", content="latest"))
+                manager = ContextManager(
+                    ContextConfig(
+                        max_context_tokens=40000,
+                        llm_compress_provider=provider,
+                        llm_compress_keep_recent_ratio=0.30,
+                    )
+                )
+                result = await manager.process(history)
+                self.assertEqual(len(procs), 1)
+                self.assertEqual(procs[0].stdin_lines, [])
+                self.assertLess(len(result), len(history))
+                self.assertEqual(result, history[-len(result) :])
+                self.assertEqual(result[-1].content, "latest")
+                self.assertTrue(any(m.role == "assistant" for m in result))
+            finally:
+                await provider.terminate()
+
     @unittest.skipUnless(hasattr(LLMResponse, "context_token_usage"), "legacy AstrBot")
     async def test_context_estimate_is_independent_of_cli_usage(self) -> None:
         """A costly CLI turn must not force the next short turn through compression."""
@@ -549,10 +581,12 @@ class TestHostCompatCompressorAndFallback(unittest.IsolatedAsyncioTestCase):
     async def test_tool_loop_runner_func_tool_clearing_and_streaming_fallback_contracts(
         self,
     ) -> None:
-        async def _collect_runner(primary: Provider, fallback: Provider) -> list[LLMResponse]:
+        async def _collect_runner(
+            primary: Provider, fallback: Provider, prompt: str = "hi"
+        ) -> list[LLMResponse]:
             runner = ToolLoopAgentRunner()
             req = ProviderRequest(
-                prompt="hi",
+                prompt=prompt,
                 session_id="runner-s1",
                 func_tool=ToolSet([FunctionTool(name="dummy", description="d", parameters={})]),
             )
@@ -561,7 +595,7 @@ class TestHostCompatCompressorAndFallback(unittest.IsolatedAsyncioTestCase):
                 request=req,
                 run_context=ContextWrapper(
                     context=None,
-                    messages=[Message(role="user", content="hi")],
+                    messages=[Message(role="user", content=prompt)],
                 ),
                 tool_executor=BaseFunctionToolExecutor(),
                 agent_hooks=BaseAgentRunHooks(),
@@ -574,6 +608,18 @@ class TestHostCompatCompressorAndFallback(unittest.IsolatedAsyncioTestCase):
             if not hasattr(runner, "_message_indices"):
                 runner._message_indices = {}
             return [r async for r in runner._iter_llm_responses_with_fallback()]
+
+        with tempfile.TemporaryDirectory() as td:
+            provider, procs, _ = _build_host_provider(
+                Path(td), lambda i: _HostFakeProc(8950 + i, lambda *_: self.fail("write"))
+            )
+            try:
+                fallback = _RecordingFallbackProvider()
+                await _collect_runner(provider, fallback, "群" * 61000)
+                self.assertEqual(fallback.call_count, 1)
+                self.assertEqual(procs[0].stdin_lines, [])
+            finally:
+                await provider.terminate()
 
         # 1. Post-chunk failure -> role="err" terminal, fallback called 0 times
         with tempfile.TemporaryDirectory() as td1:

@@ -164,6 +164,45 @@ def end(run):
         _current.set(None)
 
 
+def steering_contexts(provider, sid, cid, signal, contexts):
+    """Recover temporary text markers lost in AstrBot's provider serialization.
+
+    After steering, the request extras belong to the first user message, while
+    each continuation can have its own temporary parts. Only copy flags from
+    the exact live user suffix. Never import text or media from the runner.
+    """
+    scope = _current.get()
+    if scope is None or not contexts:
+        return contexts
+    try:
+        if not scope.matches(provider, sid, cid, signal) or not scope.runner._follow_up_seq:
+            return contexts
+        live = scope.run.messages
+        if len(live) != len(contexts) or not live[-1]._turn_continuation:
+            return contexts
+        result = list(contexts)
+        for i in reversed(range(len(live))):
+            message, sent = live[i], contexts[i]
+            if (
+                message.role != "user"
+                or message._no_save
+                or not isinstance(sent, dict)
+                or message.model_dump() != sent
+            ):
+                return contexts
+            if isinstance(message.content, list):
+                parts = list(sent["content"])
+                for j, part in enumerate(message.content):
+                    if part.type == "text" and part._no_save:
+                        parts[j] = {**parts[j], "_no_save": True}
+                result[i] = {**sent, "content": parts}
+            if not message._turn_continuation:
+                return result
+    except Exception:
+        logger.debug("Native steering markers unavailable", exc_info=True)
+    return contexts
+
+
 def debounce_delay(provider, sid, cid, signal):
     scope = _current.get()
     if scope is None:

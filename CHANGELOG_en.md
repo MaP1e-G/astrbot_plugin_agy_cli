@@ -31,6 +31,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ### Fixed
 
+- Guard against silent loss of the end of long prompts. Warn at 150,000 UTF-8 bytes and reject bodies over 180,000 bytes or NDJSON over 184,000 bytes. Call details show each write. See [long chats](docs/en/usage.md#long-chat) and [recovery](docs/en/faq.md#input-limit).
+- Prevent temporary instructions on AstrBot follow-ups from causing an unnecessary history reload on the next turn.
 - Preserve AstrBot cancellation while replacing a warm process. If a follow-up cancels the request during shutdown, the cancelled request no longer claims a standby or sends its prompt to the CLI.
 - Prevent repeated summaries of short conversations after multi-step tool calls. AstrBot estimates context length from current messages. Token usage and call logs stay unchanged.
 - Preserve verified chat identity on AstrBot steering restarts and recheck the Bridge sender. Ask the model to request a resend when only an image marker arrives.

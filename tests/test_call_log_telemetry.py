@@ -24,7 +24,7 @@ from agy_provider.runner import (
     set_shared_call_log_recorder,
 )
 from agy_provider.security import McpDiscoveryRoots
-from agy_provider.turn_stream import PromptAttemptState, stream_single_prompt
+from agy_provider.turn_stream import PromptAttemptState, PromptFrame, stream_single_prompt
 from tests.conftest import FakeAgyProcess
 
 EXPECTED_CALL_LOG_KEYS: frozenset[str] = frozenset(
@@ -494,7 +494,7 @@ async def test_stream_single_prompt_ttft_thinking_dedup_and_tool_cap() -> None:
         c
         async for c in stream_single_prompt(
             active_handle=handle,
-            prompt_text="hi",
+            frame=PromptFrame("hi"),
             deadline=999.0,
             abort_signal=None,
             runtime_cfg=cfg,
@@ -541,7 +541,7 @@ async def test_stream_single_prompt_ttft_thinking_dedup_and_tool_cap() -> None:
     state_off = PromptAttemptState()
     async for _ in stream_single_prompt(
         active_handle=_DummyHandle(many_tools),
-        prompt_text="hi",
+        frame=PromptFrame("hi"),
         deadline=999.0,
         abort_signal=None,
         runtime_cfg=cfg,
@@ -566,7 +566,7 @@ async def test_stream_single_prompt_ttft_thinking_dedup_and_tool_cap() -> None:
     state_capped = PromptAttemptState()
     async for _ in stream_single_prompt(
         active_handle=_DummyHandle(many_tools),
-        prompt_text="hi",
+        frame=PromptFrame("hi"),
         deadline=999.0,
         abort_signal=None,
         runtime_cfg=cfg,
@@ -1347,7 +1347,7 @@ async def test_stream_single_prompt_thinking_delta_preserves_repeats_and_tool_st
     state = PromptAttemptState()
     async for _ in stream_single_prompt(
         active_handle=_DummyHandle(events),
-        prompt_text="hi",
+        frame=PromptFrame("hi"),
         deadline=999.0,
         abort_signal=None,
         runtime_cfg=PluginRuntimeConfig(),
@@ -1507,6 +1507,9 @@ async def test_pre_write_abort_workspace_failure_and_dead_handle_do_not_record_s
     assert len(records) == 1
     assert records[0]["empty_retry_used"] == 1
     assert records[0]["stdin_prompt"] == "actual user prompt"
+    writes = records[0]["diagnostics"]["prompt_writes"]
+    assert len(writes) == 2 and all(w["written"] for w in writes)
+    assert writes[0]["body_bytes"] == len("actual user prompt")
     assert records[0]["prompt_chars"] == len("actual user prompt")
     assert records[0]["prompt_preview"] == "actual user prompt"
     await pool_ok.close_all()
@@ -1906,7 +1909,7 @@ async def test_stream_single_prompt_mixed_thinking_delta_and_full_in_same_step()
     state = PromptAttemptState()
     async for _ in stream_single_prompt(
         active_handle=_DummyHandle(events),
-        prompt_text="hi",
+        frame=PromptFrame("hi"),
         deadline=999.0,
         abort_signal=None,
         runtime_cfg=PluginRuntimeConfig(),

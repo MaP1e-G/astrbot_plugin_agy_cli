@@ -453,7 +453,11 @@ class AgyCliProvider(Provider):
                 attachment_notice_conversation_id=(
                     source_binding.conversation_id if source_binding else conversation_id
                 ),
-                contexts=contexts,
+                contexts=native_turn.steering_contexts(
+                    self, session_id, conversation_id, abort_signal, contexts
+                )
+                if persist
+                else contexts,
                 system_prompt=system_prompt,
                 model=effective_model,
                 extra_user_content_parts=extra_user_content_parts,
@@ -544,7 +548,11 @@ class AgyCliProvider(Provider):
                     attachment_notice_conversation_id=(
                         source_binding.conversation_id if source_binding else conversation_id
                     ),
-                    contexts=contexts,
+                    contexts=native_turn.steering_contexts(
+                        self, session_id, conversation_id, abort_signal, contexts
+                    )
+                    if persist
+                    else contexts,
                     system_prompt=system_prompt,
                     model=effective_model,
                     extra_user_content_parts=extra_user_content_parts,

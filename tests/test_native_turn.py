@@ -70,6 +70,41 @@ def claim(turn, **kwargs):
     return native_turn.claim(**{**params, **kwargs})
 
 
+def test_steering_markers_require_exact_live_user_suffix(turn):
+    runner = turn.session._runner
+
+    def message(text, *, temporary=False, continuation=False):
+        return NS(
+            role="user",
+            _no_save=False,
+            _turn_continuation=continuation,
+            content=[NS(type="text", _no_save=temporary)],
+            model_dump=lambda: {"role": "user", "content": [{"type": "text", "text": text}]},
+        )
+
+    live = runner.run_context.messages = [
+        message("older", temporary=True),
+        message("original", temporary=True),
+        message("This is a steer", continuation=True),
+        message("temporary", temporary=True, continuation=True),
+    ]
+    sent = [m.model_dump() for m in live]
+
+    def restore(signal=runner._abort_signal):
+        return native_turn.steering_contexts(runner.provider, "42", "chat", signal, sent)
+
+    assert restore() is sent
+    turn.steer(NS(event=event(), permissions="member", content=None))
+    assert restore(asyncio.Event()) is sent
+    result = restore()
+    assert [m["content"][0].get("_no_save", False) for m in result] == [False, True, False, True]
+    assert sent == [m.model_dump() for m in live]
+    sent[1]["content"][0]["text"] = "changed"
+    assert restore() is sent
+    sent.pop(0)
+    assert restore() is sent
+
+
 def test_fixed_wait_only_for_verified_chat_and_new_steering(turn):
     from agy_provider.scheduling import Delay, Schedule, TurnWindow
 
