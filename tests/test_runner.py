@@ -18,6 +18,7 @@ from agy_provider.runner import (
     resolve_agy_command,
 )
 from agy_provider.security import McpDiscoveryRoots
+from agy_provider.turn_stream import RequestAbortedError
 from tests.conftest import FakeAgyProcess
 
 
@@ -216,7 +217,6 @@ async def test_cancel_during_debounce_preserves_warm_process(tmp_path, fake_proc
         with pytest.raises(asyncio.CancelledError):
             await pending
         assert records[-1]["error_kind"] == "cancelled"
-        from agy_provider.turn_stream import RequestAbortedError
 
         abort = asyncio.Event()
         asyncio.get_running_loop().call_soon(abort.set)
