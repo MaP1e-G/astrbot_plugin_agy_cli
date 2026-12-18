@@ -67,7 +67,10 @@
 }
 ```
 
-开启 AstrBot Bridge 时，托管 `workspace_bridges` 快照中仅含非空 `env` 字典的本地 stdio 配置通过 `native_stdio_launcher.py` 引用上述原始配置，不再复制这些条目的 `command` / `args` / `env` 中的密钥。每个服务器独立读取自己的配置并注入环境，Google Lens 的 `SERPAPI_API_KEYS` 不会因此注入 MemeWiki。密钥轮换后下一轮按配置摘要重建进程。无 `env`、空或 null `env` 的本地 stdio 及远程 MCP 保留 CLI 原生启动方式，配置仍写入快照，包括直接写在 `command` / `args` 或远程配置中的凭据。插件启动时立即退休含 `astrbot_bridge` 且仍复制非空 stdio 环境的旧托管快照，不依赖旧 Python/插件路径或目录内容摘要；活跃引用在释放后清理，链接目录除外。普通 TTL 清理按托管目录修改时间回收，包括其中的媒体及其他文件。
+> **开启 AstrBot Bridge 时的配置快照与密钥隔离**：
+> - **含非空 `env` 的本地 stdio MCP**：在托管 `workspace_bridges` 快照中会改用 `native_stdio_launcher.py` 引用上述原始配置，不再把 `command` / `args` / `env` 中的密钥复制到快照里。每个服务器启动时只读取并注入自己的配置（例如 Google Lens 的 `SERPAPI_API_KEYS` 不会注入 MemeWiki），密钥轮换后下一轮会按配置摘要自动重建进程。
+> - **其余类型**：无 `env`、空或 `null` `env` 的本地 stdio，以及远程 MCP，仍保留 CLI 原生启动方式，其配置（包括直接写在 `command`/`args` 或远程配置里的凭据）依然会写入快照。
+> - **旧快照清理与迁移**：插件启动时会立即退休含 `astrbot_bridge` 且仍直接复制非空 stdio `env` 的旧托管快照（不依赖旧 Python/插件路径或目录内容摘要；活跃引用会在释放后清理，符号链接/Junction 目录除外）。常规 TTL 清理则按托管目录的修改时间回收，包含其中的媒体及其他文件。
 
 > **环境变量说明**：
 > - `AGY_MEDIA_SESSION_DIR`（运行期自动注入，**勿在 `.agents/mcp_config.json` 中硬编码**）：`agy_provider` 为每个会话在 `<plugin_data_dir>/media_sessions/<scope>/` 下创建的独立图片缓存目录；`google_lens_server.py` 会优先以此作为唯一可读边界，避免不同群聊/私聊跨会话读取图片。

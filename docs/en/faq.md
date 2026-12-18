@@ -57,29 +57,32 @@ Switching **Web search** back to **Inherit** re-enables native search, so only d
 
 ### Why did captioning work while the bot said it received no image?
 
-When you send another image during generation, AstrBot 4.30.3 may append only a text marker such as `[图片]` to the main chat. The separate caption request can still receive the original. If the main call shows zero images received and zero blocked, resend the image after the bot finishes. The plugin asks the model to explain the missing image and avoid guessing file paths.
+In AstrBot 4.30.3, if you send another image while the bot is still generating a reply, the main chat may receive only a text placeholder like `[图片]`, while the separate group caption request still gets the original image. Check **Permissions & capabilities** on the main chat call — if it shows 0 received and 0 blocked, simply wait for the bot to finish and resend the image (the plugin also instructs the model to explain the missing image rather than guess file paths).
 
 <a id="proactive-attachments"></a>
 ### How can I ask about a file without mentioning the bot?
 
-When AstrBot chooses to reply proactively, the plugin can read a file, video or audio clip attached to that message or its direct quote, subject to the current policy.
+Whenever AstrBot triggers a built-in proactive group reply, the plugin handles files, videos, and audio **directly attached to** or **explicitly quoted by** that message according to your active policy:
 
-- **Send together** if your app supports it. Include the attachment and the question in one message.
-- **Send separately** by uploading the file first, then using Reply on that file to ask your question. This also works when the file alone did not start a conversation.
+- **When your client allows sending them together**: Attach the file and write your question in the same message (for example, “What is the short code in this file?”).
+- **When QQ sends files as standalone messages**: Upload the file first, then use **Reply** on that file message to ask your question. You can ask this way even if uploading the file did not start a conversation; as long as the platform provides a valid attachment and file source that satisfy your permission, format, and size limits, the plugin will restore it.
 
-A separate question without a quote cannot select an earlier upload. If your platform provides only a filename, try quoting the file and mentioning the bot. The plugin leaves AstrBot’s wake rules unchanged.
+Sending a separate question without quoting the file will not guess from recent uploads. If your platform exposes only a filename, try quoting the file and `@`-mentioning the bot. Whether proactive reply fires at all still follows AstrBot's own wake rules.
 
 ### Should I resend a file after adding a follow-up?
 
-If AstrBot accepts a text follow-up from the same sender, the plugin can keep the original attachments after verifying the conversation, sender and permissions. If the sender changes or the source cannot be verified, resend the file and question together after the reply.
+If the **same sender** adds a text follow-up and AstrBot merges it into the turn, the plugin keeps the original message's attachments after verifying the conversation, sender, and permissions — no need to resend. If a different person joins or provenance cannot be verified, wait for the turn to finish and resend the file and question together.
 
 ### Why was there no progress message before a tool call?
 
-Check that `send_pre_tool_progress` is enabled and both streaming and reply moderation are off. The model must write a lead-in before the tool call. For media and warm sessions with prior media, only complete short sentences that pass path checks can go out early. If a check fails or delivery times out, the text stays in the final reply.
+Check these three things:
+1. Confirm `send_pre_tool_progress` is on and both AstrBot streaming and reply moderation are off.
+2. Confirm the model actually wrote lead-in text before invoking the tool.
+3. On media turns — or warm sessions that previously touched media — only **complete short sentences that pass path sanitization checks** are pushed early; if a check fails or sending times out, the text stays intact in the final reply.
 
-### Why did Bridge tools disappear after someone joined the conversation?
+### Why did Bridge tools disappear after someone else joined the conversation?
 
-The plugin checks the active conversation, sender and tool authorization for follow-ups. If a different sender joins the same generation or the sender cannot be verified, Bridge stays unavailable for the rest of that run. Send a new request after the reply to authorize tools for the current sender.
+For follow-ups from the same sender, the plugin verifies the active conversation, sender, and turn authorization before keeping Bridge enabled. If a **different member** joins the same generation, or the follow-up sender cannot be verified, the plugin pauses Bridge for the rest of that run for safety. Once the reply finishes, send a fresh message to authorize tools for the current speaker.
 
 ### Why did the bot reply even though the log shows a blocked call?
 
@@ -116,38 +119,38 @@ First separate **native MCP servers** from **AstrBot Bridge tools**: for native 
 
 ### Can the next turn reuse a warm process after several quick messages?
 
-Yes. Try sending “Suggest a city” and adding “Somewhere by the sea” during the debounce window. Once the bot replies, ask “How cold is winter there?” If AstrBot combined the first two messages in one turn and the session, settings and history still match, the third message can reuse the process. Check the third call for a warm hit.
+Yes. For example, send “Suggest a city”, add “Somewhere by the sea” during the debounce window, and once the bot replies, ask “How cold is winter there?” As long as AstrBot merged the first two messages into one turn and the session, settings, and history didn't change, the third message can reuse the same process (shown as a warm hit in the call log).
 
-AstrBot includes temporary instructions with follow-ups. The plugin verifies the original messages before excluding temporary text from history comparisons. A discarded reply, an edit or a summary that changes the history still requires reloading the context.
+AstrBot attaches temporary instructions to follow-up messages for that turn only; after verifying the original messages, the plugin strips those temporary hints when comparing history. However, if a generated reply was discarded or history was edited or summarized, the plugin still reloads context.
 
 <a id="input-limit"></a>
 ### How do I recover from oversized input and preserve my chat?
 
-For `prompt_too_large`, check whether one long paste, forwarded thread or injected block caused the problem. Shorten that input first. If short replies also fail repeatedly, check for a history replay, including after a standby hit.
+When you see `prompt_too_large`, compare the current message size against the conversation history: if one huge paste, forwarded thread, or injected block triggered it, shorten that part first; if short messages also fail repeatedly, check whether a long history is being replayed (including after a standby claim) and whether your persona, group context, or knowledge-base injections are oversized. Pick the recovery path that fits:
 
-- **The session still works while warm.** Before reducing the window, ask for a brief handover with speaker names, key agreements, corrections and open questions. Save and review it, switch with `/new`, then provide the handover in the new chat.
-- **The process is gone and the old conversation matters.** Switch with `/new` and bring over the essentials manually. Avoid `/reset` on the old chat. Check who shares a group session before switching.
-- **You can give up the oldest rounds.** Try a [smaller context window](usage.md#long-chat). When summarization fails and usage remains too high, AstrBot 4.30.3 may remove older rounds without a new summary. If the latest round alone is too large, shorten it or start a new chat.
+- **The session still works while warm**: Before shrinking the context window, ask the bot for a short handover memo (keeping speaker names, key agreements, corrections, and open questions). Save and review it, switch with `/new`, and paste the handover into the new chat.
+- **The warm process is gone, and you want to keep the old chat**: Switch with `/new` and bring over the essentials manually — avoid running `/reset` on the old chat. In a group chat, confirm who shares that session before switching.
+- **You can drop the oldest rounds**: Follow [smaller context window settings](usage.md#long-chat) and retry. Note that if summarization fails and usage is still too high, AstrBot 4.30.3 may discard full older rounds without creating a new summary. If the latest round alone is too large, shorten it or start a new chat.
 
-### Does a high token total in the call log trigger compression on the next turn?
+### Does a high token total in the call log mean compression runs next turn?
 
-Not necessarily. During a single reply, agy can read the same input across several tool calls. The log counts each read. When the plugin returns `context_token_usage = 0`, AstrBot 4.30.3 estimates context length from the messages it retains. This estimate excludes some internal CLI state. Compression still runs when the estimate reaches the threshold.
+Not necessarily. Within one reply, `agy` can re-read the same input across multiple tool calls, and the call log totals every read.
 
-An existing chat may still trigger compression on the first turn after upgrading because AstrBot saved the previous total. Once AGY replies successfully and AstrBot saves the conversation, compare the call log with `Compress completed` entries in AstrBot to check for repeated summaries of short chats. You can keep your history and settings.
+Actual compression depends on AstrBot's estimate: when the plugin returns `context_token_usage = 0`, AstrBot 4.30.3 estimates context length from the messages it retains (excluding internal CLI state) and still compresses normally once the threshold is reached.
+
+Conversations created before upgrading may still hold an older saved total and trigger compression on their first turn. Once AGY replies and AstrBot saves the session, compare the call log with `Compress completed` entries in AstrBot logs to verify short chats stop re-summarizing — no need to wipe history or change settings.
 
 ### Why reload context after compression?
 
-AstrBot replaces part of the history with a summary. The old process still remembers the original text, which could influence later answers. The plugin checks the history prefix and can load the compressed context into a compatible blank process. Summary generation can also claim a compatible standby and releases it after use.
+Because AstrBot replaces part of the history with a summary while the old warm process still remembers the raw text, which could continue influencing later replies. When the plugin detects a history prefix mismatch, it loads the compressed context into a compatible blank process instead (summary generation itself can also claim a compatible standby process and release it afterward).
 
 ### How do I read Processes & timing?
 
-An **agy checkpoint** badge means the CLI reported a terminal checkpoint state. Open the call to check the result. For example, “First checkpoint result 8.29s” means the plugin received the result about 8.29 seconds after the request started. `DONE / 8.13s` means the CLI reported a successful step lasting about 8.13 seconds. Do not add these times. A dash means no duration was reported. Check the step state for failures or cancellations.
+**Processes & timing** breaks down into three parts:
 
-This records only state and timing, even with tool traces disabled. Checkpoints do not increase tool counts. Token usage comes from the final CLI result. An AstrBot summary prompt or a change in history alone does not trigger the badge. Older calls and events without a terminal state have no checkpoint record.
-
-Each bar shows elapsed time since the provider received this request, including session and concurrency waits. Do not add the bars together. TTFT marks the first response text. Thinking and tool events do not count as text. Tool duration covers only matched start and end events, counting overlap once. It is unavailable when tool traces are disabled.
-
-Warm session explains whether history can be reused. Standby pool explains whether a compatible blank process was claimed. A prefix mismatch can therefore appear alongside a successful standby claim. Refill status describes scheduling. Check Processes for readiness. Older logs do not contain these fields.
+- **agy checkpoint badge**: Shown in the call list when the CLI reports a terminal checkpoint state. Inside the details, “First checkpoint result 8.29s” means the plugin received that result ~8.29s after the request started, while `DONE / 8.13s` means the CLI reported the step succeeded in ~8.13s — **do not add these numbers** (`—` means no duration was reported; check the step state on failure or cancellation). This records only state and timing (available even with tool traces off), does not add to tool counts, and uses the final CLI token usage. An AstrBot summary prompt or history change alone does not add this badge, and older logs or events without a terminal state are not backfilled.
+- **Timeline bars, TTFT, and tool duration**: Measured from when the plugin received the provider request, including session-lock and concurrency waits. Each bar shows **cumulative elapsed time from the start — do not add them together**. TTFT marks the first response text (thinking and tool events do not count). Tool duration covers only paired start/end events, counting overlaps once, and is omitted when tool traces are off.
+- **Warm session, standby pool, and refill**: **Warm session** explains whether the previous process could continue, while **Standby pool** shows whether a compatible blank process was claimed — so a prefix mismatch and a standby claim can appear together. Refill status reflects scheduling only; check **Processes** for live readiness. Older logs do not backfill these fields.
 
 ### Why do cold starts still happen with an idle timeout of `0`?
 
@@ -165,9 +168,11 @@ Also keep in mind that `/agy reset` resets every managed instance and forces col
 
 ### Why are zero processes ready when my standby limit is 3?
 
-This limit is a ceiling. Enable standby, save settings and check the startup list. With an empty list, the first successful real request triggers a refill. Connectivity tests and blocked requests do not count. Reopen Processes to refresh the snapshot.
+That limit is only a ceiling — it doesn't automatically fill up on save:
+- Make sure standby is enabled and saved, then check your startup list. When the startup list is empty, the pool waits until the **first successful real request** arrives before refilling on demand (connectivity tests and blocked requests do not trigger prewarming).
+- The ready count is a snapshot captured when you opened the page — reopen **Processes** after a moment to refresh.
 
-If a request still starts cold, check the provider, profile, chat type, Bridge tools and effective permissions. A mismatch requires a fresh start. Another group may also have claimed the only matching process while its replacement is starting.
+If a standby is ready yet a chat still starts cold, check the provider, profile, group/private chat type, Bridge tools, and effective permissions: any mismatch causes a normal cold start, or another group may have just claimed the only matching process while its replacement is still starting up.
 
 ### Why does Task Manager show more than 6 processes when my limit is 6?
 

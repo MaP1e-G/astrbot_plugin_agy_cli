@@ -4,7 +4,7 @@
 
 # Configuration Reference
 
-These tables show **v1.4.0** defaults. Upgrades preserve saved settings. See [setup examples](usage.md) and the [FAQ](faq.md) for recommendations and troubleshooting.
+The tables below show **v1.4.0** defaults (upgrades preserve your saved settings). If you are looking for recommended setups or troubleshooting steps first, start with [setup examples](usage.md) and the [FAQ](faq.md).
 
 Plugin-level settings combined with per-model overrides set the **upper bound** of available capabilities (saving plugin settings triggers a hot reload). On top of that, independent [session permissions](#session-permissions) let you tighten capabilities per AstrBot configuration profile, taking effect from the next request after saving.
 
@@ -56,7 +56,7 @@ If the plugin is enabled but that sidebar entry is missing, check how the plugin
 
 ## 1. Plugin-Level Global Settings
 
-The WebUI has **7 settings groups and a read-only guide**. Open **Extensions → AGY CLI** for Permissions, Processes and Scheduling. The plugin migrates supported legacy settings on load.
+Plugin settings in the AstrBot WebUI are organized into **7 collapsible groups plus 1 read-only guide** (use **Extensions → AGY CLI** in the sidebar for Permissions, Processes, and Scheduling). Supported legacy settings are migrated automatically on load.
 
 > **Upgrading from v1.2.0 or earlier**: Custom `agy` Agent selection has been removed, so any prompt instructions or tool restrictions previously provided by that Agent no longer apply. If you relied on them, review your model and AstrBot tool permissions before upgrading (AstrBot personas and your custom Agent files on disk remain untouched).
 >
@@ -112,12 +112,12 @@ Host tools with the `admin` policy are blocked for every member in group chats. 
 | `max_warm_processes` | `int` | `6` | Maximum warm sessions retained per provider instance (minimum `1`). The least recently used idle session is evicted when capacity is needed. |
 | `max_turns_per_session` | `int` | `80` | Max completed turns per warm process (minimum `1`) before smoothly recycling into a fresh process on the next turn. |
 | `idle_ttl_seconds` | `int` | `7200` | Seconds of inactivity after the last completed reply before a warm session is reaped (default 2 hours; upgrades preserve saved values, including the old `1800` default). Set to `0` to disable idle eviction — capacity and turn limits still apply. |
-| `prewarm_enabled` | `bool` | `false` | Enable standby. Start with a [process preset](usage.md#standby). |
-| `prewarm_capacity` | `int` | `6` | Global limit across providers, including starting and ready processes. Minimum 1. |
-| `prewarm_idle_ttl_seconds` | `int` | `0` | Seconds since ready. Zero disables idle expiry. **Idle eviction does not trigger a refill.** |
-| `prewarm_startup` | `list` | `[]` | Each entry contains the chat type (group or private), configuration ID and provider ID separated by vertical bars. Leave the configuration ID blank for fallback. |
-| `prewarm_excluded` | `list` | `[]` | Provider IDs excluded from prewarming even if listed for startup. Warm sessions remain eligible for reuse. |
-| `max_concurrent_requests` | `int` | `3` | Concurrent requests per provider instance (minimum `1`). Chat, captions and compression share the instance's slots. Background prewarming has a separate global standby limit. |
+| `prewarm_enabled` | `bool` | `false` | Enable the global standby pool. Starting from a [process preset](usage.md#standby) is recommended. |
+| `prewarm_capacity` | `int` | `6` | Global standby cap shared across all providers, counting both starting and ready processes (minimum `1`). |
+| `prewarm_idle_ttl_seconds` | `int` | `0` | Idle eviction timeout in seconds counted from when a standby process becomes ready (`0` disables idle expiry). **Standby processes evicted for inactivity are not automatically replaced.** |
+| `prewarm_startup` | `list` | `[]` | Startup prewarm combinations formatted as `chat_type\|profile_id\|provider_id` separated by vertical bars (`chat_type` is `group` or `private`; leave `profile_id` blank to use the fallback). |
+| `prewarm_excluded` | `list` | `[]` | Provider IDs excluded from prewarming (takes precedence over `prewarm_startup`, while normal warm session reuse stays unaffected). |
+| `max_concurrent_requests` | `int` | `3` | Maximum concurrent requests per provider instance (minimum `1`). Chat, image captions, and compression share the instance's slots, while background prewarming is bounded separately by `prewarm_capacity`. |
 | `empty_reply_retry` | `bool` | `true` | Performs at most 1 follow-up prompt when a stateful warm session returns an empty success body (never retries stateless calls, after streamed chunks, or on permission denials). |
 | `rate_limit_cooldown_seconds` | `int` | `60` | Cooldown seconds after `429` / `quota` / `rate_limit` errors (minimum `0`). Requests fail fast without invoking CLI during cooldown. |
 | `fatal_error_pause_seconds` | `int` | `600` | Pause seconds after fatal `403` / auth / account-suspended errors (minimum `0`). |

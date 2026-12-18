@@ -19,13 +19,7 @@ The plugin exposes the `/agy` admin command group for inspecting pool status, di
 
 ---
 
-### `/agy tools` (administrators)
-
-`/agy tools` shows the global private and group allowlists. The group heading shows `bridge_allow_group_chat=true/false`. `[ALLOW]` marks a listed tool that passes the catalog checks, `[DENY]` means unlisted, and `[MISSING]` marks a configured name absent from the catalog. Blocked entries begin with `[BLOCKED: reason]`. A blocked tool on the group list also carries `[LISTED]`. For example, `[BLOCKED: admin] restricted (...) [LISTED]` means the host restricts that listed tool to administrators. The reason `policy_unavailable` indicates a failed policy check. `[HIGH-RISK]` prompts administrators to verify what the tool does. Each call also checks the model list, current turn’s visible tools, and sender permissions. After changing installed tools, `/agy reset` refreshes warm processes.
-
 ## 1. `/agy status`
-
-A listening service reports `bridge: http://127.0.0.1:<port> (enabled, whitelist=N)`, where N counts the global private list. A disabled service reports `bridge: disabled`. A listener that failed to start reports `bridge: enabled (bind failed: <reason>)`. The separate `group_bridge:` line shows the group switch and global group list count. Models with overrides show `bridge_tools=` or `group_bridge_tools=`. An explicitly empty list shows `(none)`.
 
 Returns a concise runtime snapshot. Example output:
 
@@ -43,15 +37,33 @@ group_bridge: bridge_allow_group_chat=false whitelist=0
 Field breakdown:
 
 - **Managed instances**: Number of enabled `agy_cli_chat_completion` providers managed by this plugin.
-- **`enabled_mcp_servers`**: Active MCP allowlist (`(none)` when empty).
+- **`enabled_mcp_servers`**: Global default native MCP allowlist (`(none)` when empty); providers with a per-model override also show `mcp=` on their instance line (`mcp=(none)` when explicitly cleared).
 - **`call_log`**: Local Call Logs Viewer status and URL. Shows `call_log: disabled` when off (default), `call_log: http://127.0.0.1:<port>/ (enabled)` when active, or `call_log: enabled (web failed: <reason>)` / `call_log: enabled (store failed: <reason>)` if the Web server or SQLite store could not initialize (chat turns continue unaffected).
+- **`bridge` / `group_bridge`**: AstrBot Tool MCP Bridge status:
+  - Reports `bridge: http://127.0.0.1:<port> (enabled, whitelist=N)` when listening (`N` is the global private allowlist count), `bridge: disabled` when off, or `bridge: enabled (bind failed: <reason>)` if binding failed.
+  - The separate `group_bridge:` line shows the group switch and global group allowlist count.
+  - Providers with per-model overrides show `bridge_tools=` or `group_bridge_tools=` (an explicitly cleared list prints `(none)`).
 - **`modalities`**: Clamped runtime modalities (`['text', 'image']` or `['text']`).
 - **`warm`**: Count of active warm processes for that provider, followed by one line per warm session showing `session_tail`, subprocess `pid`, `agy` conversation ID prefix (`cid`), completed `turns`, and `idle` seconds.
 - **`cb`**: Circuit breaker state — `CLOSED` when healthy, or `OPEN (<remaining>s, <reason>)` during cooldown.
 
 ---
 
-## 2. `/agy reset [all|cb]`
+## 2. `/agy tools`
+
+Displays the global private and group Bridge allowlists and catalog status (the group section heading shows `bridge_allow_group_chat=true/false`). Tag meanings:
+
+- **`[ALLOW]`**: Listed in the allowlist and passed catalog checks.
+- **`[DENY]`**: Not listed in the allowlist.
+- **`[MISSING]`**: Configured in the allowlist, but absent from the current host tool catalog.
+- **`[BLOCKED: reason]`**: Hard-excluded (for example, `[BLOCKED: admin]` means restricted by host admin policy, and `policy_unavailable` means the host policy check failed). If a tool on the group allowlist is also blocked, `[LISTED]` is appended — e.g. `[BLOCKED: admin] restricted (...) [LISTED]`.
+- **`[HIGH-RISK]`**: Reminder for administrators to verify the tool's actual behavior before exposing it.
+
+> **Note**: Even when a tool shows `[ALLOW]` here, each call still passes per-model allowlists, current-turn visible host tools, and active-speaker permissions. Run `/agy reset` to refresh warm processes after hot-updating host tools.
+
+---
+
+## 3. `/agy reset [all|cb]`
 
 ### `/agy reset` or `/agy reset all`
 

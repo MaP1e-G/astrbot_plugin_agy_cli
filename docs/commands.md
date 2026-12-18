@@ -19,15 +19,9 @@
 
 ---
 
-### `/agy tools`（管理员）
-
-`/agy tools` 分别显示私聊和群聊全局名单，群聊标题显示 `bridge_allow_group_chat=true/false`。`[ALLOW]` 表示已列入名单并通过目录检查，`[DENY]` 表示未列入，`[MISSING]` 表示已列入但未发现。被屏蔽的工具以 `[BLOCKED: 原因]` 开头；群聊中已列入名单的屏蔽项另带 `[LISTED]`。例如 `[BLOCKED: admin] restricted (...) [LISTED]` 表示该工具虽在群名单内，仍受宿主管理员策略限制。`policy_unavailable` 表示无法核验策略。`[HIGH-RISK]` 提醒管理员核实工具实际行为。每次调用还须通过模型名单、本轮宿主可见工具集及发言人权限检查。宿主工具热更新后可用 `/agy reset` 刷新暖进程。
-
 ## 1. `/agy status`
 
-监听成功时显示 `bridge: http://127.0.0.1:<port> (enabled, whitelist=N)`，N 是全局私聊名单条目数。关闭时显示 `bridge: disabled`，绑定失败时显示 `bridge: enabled (bind failed: <reason>)`。独立的 `group_bridge:` 行显示群开关与全局群名单计数。模型覆盖显示 `bridge_tools=` 或 `group_bridge_tools=`，显式空名单显示 `(none)`。
-
-展示当前插件运行态摘要，典型输出如下：
+展示当前插件的运行态摘要，典型输出如下：
 
 ```text
 Agy CLI Provider 状态 (受管实例: 1)
@@ -43,15 +37,33 @@ group_bridge: bridge_allow_group_chat=false whitelist=0
 字段含义：
 
 - **受管实例**：当前已在 AstrBot 中启用并由本插件托管的 `agy_cli_chat_completion` Provider 数量。
-- **`enabled_mcp_servers`**：当前放行的 MCP 服务器白名单（空时显示 `(none)`）。
+- **`enabled_mcp_servers`**：全局默认放行的原生 MCP 服务器白名单（留空时显示 `(none)`）；若单模型配置了覆盖名单，会在对应实例行以 `mcp=` 显示（显式清空时显示 `mcp=(none)`）。
 - **`call_log`**：本地调用日志与只读 Web 观测页状态。默认关闭时显示 `call_log: disabled`；开启且监听成功时显示 `call_log: http://127.0.0.1:<port>/ (enabled)`；若端口冲突或存储初始化失败则显示 `call_log: enabled (web failed: <原因>)` 或 `call_log: enabled (store failed: <原因>)`（不影响正常对话）。
+- **`bridge` / `group_bridge`**：AstrBot 工具 Bridge 状态：
+  - 监听成功时显示 `bridge: http://127.0.0.1:<port> (enabled, whitelist=N)`（`N` 为全局私聊白名单条目数），关闭时显示 `bridge: disabled`，端口绑定失败时显示 `bridge: enabled (bind failed: <原因>)`。
+  - 单独的 `group_bridge:` 行展示群聊开关与全局群聊白名单数量。
+  - 若单模型配置了覆盖名单，对应实例行会附带 `bridge_tools=` 或 `group_bridge_tools=`（显式清空的名单显示为 `(none)`）。
 - **`modalities`**：裁剪后的运行期有效模态列表（仅 `text` 或 `text` + `image`）。
 - **`warm`**：该实例下当前活跃的暖进程数量；下方逐行列出各会话尾号（`session_tail`）、子进程 `pid`、`agy` 会话 ID 前缀（`cid`）、已累计轮次（`turns`）及空闲秒数（`idle`）。
 - **`cb`**：熔断器状态，正常为 `CLOSED`；冷却中显示 `OPEN (<剩余秒数>s, <触发原因>)`。
 
 ---
 
-## 2. `/agy reset [all|cb]`
+## 2. `/agy tools`
+
+分别列出私聊和群聊的 Bridge 全局白名单及工具状态（群聊分区标题会注明 `bridge_allow_group_chat=true/false`）。输出中各标记含义如下：
+
+- **`[ALLOW]`**：已列入白名单且通过目录检查。
+- **`[DENY]`**：未列入白名单。
+- **`[MISSING]`**：已写在白名单里，但当前宿主工具目录中未找到。
+- **`[BLOCKED: 原因]`**：被硬规则屏蔽（如 `[BLOCKED: admin]` 表示受宿主管理员策略限制、`policy_unavailable` 表示无法核验宿主策略）。如果某个群聊白名单里的工具同时被屏蔽，行尾会额外标出 `[LISTED]`，例如 `[BLOCKED: admin] restricted (...) [LISTED]`。
+- **`[HIGH-RISK]`**：高风险提示，提醒管理员在放行前先核实该工具的实际行为。
+
+> **注意**：即使工具在 `/agy tools` 中显示为 `[ALLOW]`，实际调用时仍会再检查单模型名单、本轮宿主可见工具集以及当前发言人权限。热更新宿主插件工具后，可执行 `/agy reset` 刷新暖进程。
+
+---
+
+## 3. `/agy reset [all|cb]`
 
 ### `/agy reset` 或 `/agy reset all`
 
