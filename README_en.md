@@ -31,9 +31,9 @@
 
 `astrbot_plugin_agy_cli` bridges the official Antigravity CLI (`agy`) headless `stream-json` protocol into a native AstrBot Chat Provider (`agy_cli_chat_completion`). It reuses your locally authenticated `agy` session directly with zero reverse proxies and zero extra third-party runtime dependencies, supporting AstrBot `4.24.0` through `4.30+` (verified on AstrBot `4.30.3`).
 
-> **Current release v1.3.0**<br>
-> Open **Extensions → AGY CLI** to bind [permission policies](docs/en/configuration.md#session-permissions) to specific group and private chats, and inspect active policies, block reasons, and image counts directly in the call logs.<br>
-> **Upgrade note**: Custom `agy` Agent selection has been removed. If you previously relied on a custom Agent to restrict tools, review your model permissions and AstrBot tool allowlists before upgrading.<br>
+> **v1.4.0**<br>
+> Manage [permissions](docs/en/configuration.md#session-permissions), [standby processes](docs/en/usage.md#standby) and chat debounce under **Extensions → AGY CLI**. Call logs show startup reasons, wait times and agy checkpoints.<br>
+> **Upgrade notes**　Standby and debounce default to off. New installs keep idle warm sessions for two hours. Upgrades preserve saved timeouts. The plugin disables CLI background updates by default. Run `agy update` periodically.<br>
 > **Support scope**: Currently **Windows-only** and **QQBot-only** (official QQ Bot adapter); not tested on Linux or other messaging platforms.<br>
 > [Quick Start](docs/en/getting-started.md) · [Changelog](CHANGELOG_en.md) · [MCP Servers Guide](mcp_servers/README.md)
 
@@ -52,8 +52,8 @@
 - **Warm-process incremental chat** — Pools long-lived `agy` subprocesses keyed by `(provider_id, session_id)` with LRU eviction, idle TTL reaping, and turn-cap recycling. A dual-view context sync ("Render View" vs. "Fingerprint View") keeps warm hits reliable even alongside LivingMemory, RAG injections, and dynamic timestamps.
 - **Multimodal vision & lossless long screenshots** — Validates magic bytes, strips PNG/JPEG metadata, auto-rotates phone portrait JPEGs via EXIF orientation, and isolates cached images per session. Automatically extracts images/GIFs from QQ forwarded message bundles (up to 8 per turn with `fileid` dedup) and safely restores uncompressed static originals from AstrBot 4.30+'s `temp` directory so tall screenshots stay sharp.
 - **Native multimodal attachments (Video / Audio / File)** — Safely stages direct and quoted video, audio/voice, and PDF/plain-text attachments with settings for attachment types, size and duration limits, and allowed file extensions. Authorizes only real current-turn components and explicit `audio_urls`, streams copies in 64 KiB chunks into disposable per-turn folders deleted immediately on exit, degrades historical replays and unsupported files into clear placeholders, and preserves warm-session hits with structured path sanitization.
-- **Immediate pre-tool progress messages** — In non-streaming mode, when the model outputs a short lead-in before invoking search, image-reading, or MCP tools (e.g. "Let me check that first"), the plugin pushes it immediately with message quoting via a task-local `ContextVar`, deduplicates it from the final reply, guards the send with a short timeout, and automatically yields when AstrBot reply content safety is enabled.
-- **Defense-in-depth security** — Enforces an isolated clean workspace (dirty-root rejection & symlink/junction guard), per-session media directories, explicit `--settings` deny rules for shell commands and file writes, 3-source MCP discovery with default-deny allowlisting, and SSRF protection with private-network blocking on media downloads.
+- **Pre-tool messages** — With streaming and reply moderation off, the plugin can send the model’s lead-in before tool results arrive. Media turns allow only complete short sentences that pass path checks. The final reply omits delivered lead-ins.
+- **Defense-in-depth security** — Enforces an isolated clean workspace (dirty-root rejection & symlink/junction guard), per-session media directories, explicit `--settings` deny rules for shell commands and file writes, 3-source MCP discovery with default-deny allowlisting, and filtering of detected link-local and multicast destinations for media downloads. Loopback and private addresses remain accessible for local image services.
 - **Hot-attachable local MCP servers** — Includes two zero-extra-dependency local `stdio` MCP servers ([Google Lens](mcp_servers/README.md) and [MemeWiki](mcp_servers/README.md)), toggleable at runtime through `enabled_mcp_servers`.
 
 ## AstrBot tools in private and group chats
@@ -84,7 +84,7 @@ See [Quick Start](docs/en/getting-started.md) for full setup, effort-tier overri
 
 - **Supported environment**: Currently **Windows-only** and **QQBot-only** (official QQ Bot adapter); not tested on Linux or other messaging platforms.
 - **Disable streaming recommended**: Keep AstrBot streaming (`streaming_response`) turned off so immediate pre-tool progress messages stay active (turns involving images or attachments automatically buffer and sanitize full replies even when streaming is enabled).
-- **Windows console flashes**: Allowing `agy` CLI background auto-updates can briefly pop up a console window and steal focus during cold starts. The development build adds a setting (enabled by default) to disable background auto-updates for plugin-managed `agy` processes. See [update settings and troubleshooting](docs/en/getting-started.md#6-known-limitations-and-troubleshooting).
+- **Windows console flashes**: Allowing `agy` CLI background auto-updates can briefly pop up a console window and steal focus during cold starts. By default, the plugin disables background auto-updates for plugin-managed `agy` processes. See [update settings and troubleshooting](docs/en/getting-started.md#6-known-limitations-and-troubleshooting).
 
 ## Documentation
 

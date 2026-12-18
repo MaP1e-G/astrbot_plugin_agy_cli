@@ -80,7 +80,7 @@ mklink /J "%USERPROFILE%\.astrbot\data\plugins\astrbot_plugin_agy_cli" "%CD%"
 
 ## 4. 可选插件设置建议
 
-进入 **「插件 → Antigravity CLI Provider → 配置」**。插件在 WebUI 中把设置项按功能分成了 7 组（完整列表见[配置参考](configuration.md)），初次上手重点关注以下几项即可：
+进入 **「插件 → Antigravity CLI Provider → 配置」**。插件在 WebUI 中把设置项按功能分成了 7 组，底部另有 1 个只读指引（完整列表见[配置参考](configuration.md)），初次上手重点关注以下几项即可：
 
 - **`executable`**：默认 `"auto"`，自动探测 `PATH` 与 `%LOCALAPPDATA%\agy\bin\agy.exe`；若安装在非默认路径可填绝对路径。
 - **`workspace_dir`**：留空时默认使用 `<plugin_data_dir>/workspace` 作为隔离工作区。**切勿指向 AstrBot `data/` 或业务代码目录**（插件会校验工作区根目录仅允许 `.media_cache` 和 `.agents`，脏目录会拒绝启动）。
@@ -107,7 +107,7 @@ mklink /J "%USERPROFILE%\.astrbot\data\plugins\astrbot_plugin_agy_cli" "%CD%"
 
 - **支持范围**：当前版本仅针对 **Windows + QQBot** 环境开发并实测验证，未在 Linux 或其他消息平台上测试。
 - **Windows 冷启动弹出黑框或抢占焦点**：
-  - 允许 `agy` CLI 后台自动更新时，冷启动可能会触发更新器，导致短暂弹出黑框并抢占焦点。开发版已在「运行环境与模型默认」中新增「禁止 agy CLI 后台自动更新」开关并默认开启（`v1.3.0` 尚无此开关）。
+  - 允许 `agy` CLI 后台自动更新时，冷启动可能会触发更新器，导致短暂弹出黑框并抢占焦点。「运行环境与模型默认」中的「禁止 agy CLI 后台自动更新」默认开启。
   - 该开关只影响插件启动的 `agy` 进程，不影响你在终端里手动运行 `agy`；如果你平时只通过插件使用，请记得定期在终端执行一次 `agy update`。
   - 如果关闭自动更新后仍然偶发黑框，请排查本地 MCP 服务的启动命令（Python 编写的服务可尝试改用 `pythonw.exe`），详见[配置参考](configuration.md)。
 - **流式输出与工具前过渡句**：建议在 AstrBot 中关闭「流式输出（`streaming_response`）」，以保留非流式模式下的工具前过渡句即时推送；若开启流式，涉及图片或附件的轮次仍会自动缓冲并在终态完成完整路径脱敏后交付。

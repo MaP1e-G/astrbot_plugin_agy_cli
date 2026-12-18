@@ -80,7 +80,7 @@ To unmount, disable the plugin in AstrBot WebUI first, then use Command Prompt t
 
 ## 4. Recommended Optional Settings
 
-Open **Plugins → Antigravity CLI Provider → Configuration**. Settings are organized into 7 collapsible groups in the WebUI (see the [Configuration Reference](configuration.md) for every option). For initial setup, focus on these commonly adjusted fields:
+Open **Plugins → Antigravity CLI Provider → Configuration**. Settings are organized into 7 groups with a separate read-only guide in the WebUI (see the [Configuration Reference](configuration.md) for every option). For initial setup, focus on these commonly adjusted fields:
 
 - **`executable`**: Defaults to `"auto"` (probes `PATH` and Windows `%LOCALAPPDATA%\agy\bin\agy.exe`); set an absolute path if installed elsewhere.
 - **`workspace_dir`**: Leave blank to use `<plugin_data_dir>/workspace`. **Never point this at AstrBot `data/` or a project directory** — startup refuses any workspace root containing entries other than `.media_cache` and `.agents`.
@@ -107,7 +107,7 @@ Open **Plugins → Antigravity CLI Provider → Configuration**. Settings are or
 
 - **Support scope**: This release is developed and verified exclusively for **Windows + QQBot**; it has not been tested on Linux or other messaging adapters.
 - **Windows console flashes or steals focus on cold starts**:
-  - Allowing `agy` CLI background auto-updates can trigger its updater on cold starts, briefly flashing a console window and stealing focus. The development build adds `disable_auto_update` under **Runtime & Model Defaults** and turns it on by default (version `1.3.0` does not have this option).
+  - Allowing `agy` CLI background auto-updates can trigger its updater on cold starts, briefly flashing a console window and stealing focus. The plugin enables `disable_auto_update` under **Runtime & Model Defaults** by default.
   - This toggle only applies to `agy` subprocesses launched by the plugin and does not affect running `agy` in your own terminal. If you only use `agy` through this plugin, run `agy update` manually in a terminal from time to time.
   - If a console window still flashes, inspect the launch commands of your local MCP servers (for Python servers, try switching to `pythonw.exe`). See the [Configuration Reference](configuration.md).
 - **Streaming & pre-tool progress**: Keep AstrBot streaming (`streaming_response`) turned off to retain immediate pre-tool progress messages; when streaming is enabled, turns involving images or attachments still buffer automatically and deliver complete sanitized replies.

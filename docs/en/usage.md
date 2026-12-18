@@ -133,6 +133,8 @@ The delay ranges from 0.1 to 30 seconds. The limit must be at least the delay an
 
 Send two wake messages during the delay. If AstrBot accepts the follow-up, look for “Cancelled during debounce” in the call log. This does not count as a cold start. Check the next call's timing for the wait. The plugin stores these settings in `scheduling.json` in its data directory.
 
+If the page reports a damaged `scheduling.json`, debounce is disabled. Repair the file and reload, or enter new settings and confirm backup and replacement. Saving first copies the original to `scheduling.<id>.bak` in the same directory.
+
 ## Reduce repeated cold starts
 
 Adjust these settings under **Plugins → Antigravity CLI Provider → Configuration** (Process Pool, Concurrency & Circuit Breaker).
@@ -146,7 +148,7 @@ A warm session is an `agy` process kept alive in memory after a chat so follow-u
 | Shared machine where memory matters | 2 | 900 | Frees idle processes quickly, at the cost of more cold starts when jumping between chats |
 
 A few things to keep in mind:
-- These are suggested starting values. **v1.3.0** defaults `idle_ttl_seconds` to `1800`, while the development build raises it to `7200` (existing saved values are preserved on upgrade).
+- These are starting points. New installs default to `7200` seconds for `idle_ttl_seconds`. Upgrading preserves saved values such as `1800` seconds.
 - Capacity is counted **per provider instance**. Two AGY provider instances each set to `6` can keep up to `12` warm processes alive.
 - Start by keeping the default turn limit (`80`) and concurrency (`3`) — raising concurrency does not keep warm sessions alive any longer.
 
@@ -155,7 +157,7 @@ A few things to keep in mind:
 <a id="standby"></a>
 ## How do standby processes differ from warm sessions?
 
-> **Development build only.** Standby is off by default. Upgrading preserves saved warm session settings. Version 1.3.0 has no standby pool.
+> Standby is off by default. Each standby process uses additional memory.
 
 ### Choose a preset
 
@@ -171,6 +173,8 @@ Open **Extensions → AGY CLI → Processes**. Start with Balanced if you host s
 2. Select your usual provider, your friends' profile and Group, then click Add. Leave the list empty if a cold first turn is fine. Exclude a rarely used caption provider to save memory.
 3. Click **Save settings**. The plugin updates its regular settings and rebuilds standby processes using saved permissions. Save permission drafts separately. Reopen any other plugin settings window before editing to avoid overwriting these values.
 4. Reopen Processes to check the ready count. Start a matching new conversation and follow up. With call logging enabled, expect **Prewarmed** then **WARM**. Requests that arrive before startup completes can still start cold.
+
+If the startup list has malformed entries, you can disable standby and save. Remove those entries before enabling it again and check that the startup combinations fit the global standby limit.
 
 **How much memory does a session use?** We measured private committed memory (PrivateUsage) for one Windows `agy.exe` running agy `1.5.31` and `gemini-4-hydrogen-low` about three seconds after each milestone in a short text chat.
 

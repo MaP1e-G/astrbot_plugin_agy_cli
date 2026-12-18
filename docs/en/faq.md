@@ -57,11 +57,19 @@ Switching **Web search** back to **Inherit** re-enables native search, so only d
 
 ### Why did captioning work while the bot said it received no image?
 
-When you send another image during generation, AstrBot 4.30.3 may append only a text marker such as `[图片]` to the main chat. The separate caption request can still receive the original. If the main call shows zero images received and zero blocked, resend the image after the bot finishes. The development build asks the model to explain the missing image and avoid guessing file paths.
+When you send another image during generation, AstrBot 4.30.3 may append only a text marker such as `[图片]` to the main chat. The separate caption request can still receive the original. If the main call shows zero images received and zero blocked, resend the image after the bot finishes. The plugin asks the model to explain the missing image and avoid guessing file paths.
+
+### Should I resend a file after adding a follow-up?
+
+If AstrBot accepts a text follow-up from the same sender, the plugin can keep the original attachments after verifying the conversation, sender and permissions. If the sender changes or the source cannot be verified, resend the file and question together after the reply.
+
+### Why was there no progress message before a tool call?
+
+Check that `send_pre_tool_progress` is enabled and both streaming and reply moderation are off. The model must write a lead-in before the tool call. For media and warm sessions with prior media, only complete short sentences that pass path checks can go out early. If a check fails or delivery times out, the text stays in the final reply.
 
 ### Why did Bridge tools disappear after someone joined the conversation?
 
-The development build checks the active conversation, sender and tool authorization for follow-ups. If a different sender joins the same generation or the sender cannot be verified, Bridge stays unavailable for the rest of that run. Send a new request after the reply to authorize tools for the current sender.
+The plugin checks the active conversation, sender and tool authorization for follow-ups. If a different sender joins the same generation or the sender cannot be verified, Bridge stays unavailable for the rest of that run. Send a new request after the reply to authorize tools for the current sender.
 
 ### Why did the bot reply even though the log shows a blocked call?
 
@@ -153,13 +161,13 @@ If a request still starts cold, check the provider, profile, chat type, Bridge t
 
 ### Why does Task Manager show more than 6 processes when my limit is 6?
 
-`max_warm_processes` caps cached warm sessions **per provider instance**. Multiple AGY provider instances, in-flight stateless requests, and MCP child processes all add to the OS process count. The development build also counts the [global standby pool](usage.md#standby) separately.
+`max_warm_processes` caps cached warm sessions **per provider instance**. Multiple AGY provider instances, in-flight stateless requests, and MCP child processes all add to the OS process count. The plugin also counts the [global standby pool](usage.md#standby) separately.
 
 ### How can I reduce Windows console flashes?
 
-The development build enables `disable_auto_update` by default. Check that setting as well as the launch commands of any local MCP servers (for Python servers, try `pythonw.exe`). If you only use `agy` through this plugin, remember to run `agy update` in a terminal periodically.
+The plugin enables `disable_auto_update` by default. Check that setting as well as the launch commands of any local MCP servers (for Python servers, try `pythonw.exe`). If you only use `agy` through this plugin, remember to run `agy update` in a terminal periodically.
 
-Version `1.3.0` does not include `disable_auto_update` yet, though keeping warm sessions alive longer can cut down on some cold starts. See [troubleshooting details](getting-started.md#6-known-limitations-and-troubleshooting).
+See [troubleshooting details](getting-started.md#6-known-limitations-and-troubleshooting).
 
 <a id="logs"></a>
 ## Logs and recovery

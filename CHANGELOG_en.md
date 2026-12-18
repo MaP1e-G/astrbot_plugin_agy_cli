@@ -10,11 +10,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ---
 
-## [Unreleased]
+## [1.4.0] - 2026-12-18
 
 ### Documentation
 
-- 2026-12-15 • Added [setup examples](docs/en/usage.md) and an [FAQ](docs/en/faq.md) covering policy bindings, verification and session tuning on a shared bot. The guides distinguish release settings from planned prewarming.
+- 2026-12-15 • Added [setup examples](docs/en/usage.md) and an [FAQ](docs/en/faq.md) covering policy bindings, verification and session tuning on a shared bot. The guides include standby presets and chat debounce examples.
 
 ### Added
 
@@ -27,11 +27,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ### Changed
 
+- Allow short, complete pre-tool messages that pass path checks in media turns and warm sessions with previous media. Keep full-response sanitization and respect AstrBot streaming and reply moderation settings.
 - Schedule a replacement immediately after validating a standby claim. Call details now show warm session decisions, standby sources and misses, queue waits, first tool event and first text.
 - Increased the default warm session idle timeout from 30 minutes to 2 hours. Upgrades preserve existing values. Set either timeout to `0` to disable its idle timer independently.
 
 ### Fixed
 
+- Retain verified original attachments and progress delivery when the same sender adds a follow-up. Log explicit aborts during debounce correctly and use the global delay if profile lookup fails.
+- Apply the same Bridge filters during prewarming and live requests. Release old standby slots across providers before starting new combinations.
+- Allow disabling standby with malformed legacy entries. Detect scheduling file conflicts and require confirmation to back up and replace damaged settings.
 - Guard against silent loss of the end of long prompts. Warn at 150,000 UTF-8 bytes and reject bodies over 180,000 bytes or NDJSON over 184,000 bytes. Call details show each write. See [long chats](docs/en/usage.md#long-chat) and [recovery](docs/en/faq.md#input-limit).
 - Prevent temporary instructions on AstrBot follow-ups from causing an unnecessary history reload on the next turn.
 - Preserve AstrBot cancellation while replacing a warm process. If a follow-up cancels the request during shutdown, the cancelled request no longer claims a standby or sends its prompt to the CLI.

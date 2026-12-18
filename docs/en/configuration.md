@@ -4,7 +4,7 @@
 
 # Configuration Reference
 
-If you are looking for recommended setups or troubleshooting steps first, start with [setup examples](usage.md) and the [FAQ](faq.md). The tables below reflect **development build** defaults — in **v1.3.0**, `idle_ttl_seconds` defaults to `1800`, and neither `disable_auto_update` nor `prewarm_idle_ttl_seconds` exists yet.
+These tables show **v1.4.0** defaults. Upgrades preserve saved settings. See [setup examples](usage.md) and the [FAQ](faq.md) for recommendations and troubleshooting.
 
 Plugin-level settings combined with per-model overrides set the **upper bound** of available capabilities (saving plugin settings triggers a hot reload). On top of that, independent [session permissions](#session-permissions) let you tighten capabilities per AstrBot configuration profile, taking effect from the next request after saving.
 
@@ -56,7 +56,7 @@ If the plugin is enabled but that sidebar entry is missing, check how the plugin
 
 ## 1. Plugin-Level Global Settings
 
-Plugin settings are organized into **7 collapsible groups** in the AstrBot WebUI. The first group expands by default. The plugin automatically migrates supported legacy settings into these groups on load.
+The WebUI has **7 settings groups and a read-only guide**. Open **Extensions → AGY CLI** for Permissions, Processes and Scheduling. The plugin migrates supported legacy settings on load.
 
 > **Upgrading from v1.2.0 or earlier**: Custom `agy` Agent selection has been removed, so any prompt instructions or tool restrictions previously provided by that Agent no longer apply. If you relied on them, review your model and AstrBot tool permissions before upgrading (AstrBot personas and your custom Agent files on disk remain untouched).
 >
@@ -101,7 +101,7 @@ Host tools with the `admin` policy are blocked for every member in group chats. 
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `send_pre_tool_progress` | `bool` | `true` | **Immediate pre-tool progress push**. Active only when AstrBot streaming is **off** and AstrBot reply content safety (`content_safety.also_use_in_response`) is **off**. Pushes up to 2 pre-tool lead-ins per turn, honors host `reply_with_quote`, and deduplicates them from the final answer. |
+| `send_pre_tool_progress` | `bool` | `true` | **Immediate pre-tool progress push**. Active only when AstrBot streaming is **off** and AstrBot reply content safety (`content_safety.also_use_in_response`) is **off**. Pushes up to 2 pre-tool lead-ins per turn, honors host `reply_with_quote`, and deduplicates them from the final answer. Media turns allow only complete short sentences that pass path checks. |
 | `media_cache_max_files` | `int` | `400` | Max cached image files retained per cache scope (minimum `1`), evicted oldest-`mtime`-first. |
 | `media_cache_max_bytes_mb` | `int` | `300` | Max disk budget in MiB for cached media (minimum `1`), evicted oldest-`mtime`-first. |
 
