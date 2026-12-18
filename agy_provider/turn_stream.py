@@ -287,6 +287,7 @@ async def stream_single_prompt(
     capture_thinking: bool = False,
     capture_tools: bool = False,
     on_prompt_written: Callable[[PromptFrame], None] | None = None,
+    on_checkpoint: Callable[[ParsedStreamEvent], None] | None = None,
     buffer_text: bool = False,
     should_buffer_text: Callable[[], bool] | None = None,
     known_media_roots: Sequence[str | Path] = (),
@@ -469,6 +470,9 @@ async def stream_single_prompt(
         if ev.kind == StreamEventKind.INIT:
             if ev.conversation_id:
                 active_handle.agy_conversation_id = ev.conversation_id
+        elif ev.kind == StreamEventKind.CHECKPOINT:
+            if on_checkpoint is not None:
+                on_checkpoint(ev)
         elif ev.kind in (StreamEventKind.TOOL_CALL, StreamEventKind.TOOL_ERROR):
             if ev.kind == StreamEventKind.TOOL_CALL:
                 if not ev.step_id or ev.step_id not in state.seen_tool_call_step_ids:

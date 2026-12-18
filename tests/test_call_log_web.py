@@ -1446,6 +1446,7 @@ const flushMicrotasks = async () => {
         status: "error",
         warm_hit: false,
         cold_reason: "prefix_mismatch",
+        checkpoint_count: 1,
         is_stream: true,
         is_stateless: true,
         input_tokens: 100,
@@ -1505,6 +1506,7 @@ const flushMicrotasks = async () => {
       image_count: 0,
       latency_ms: 420,
       diagnostics: {
+        checkpoints: [{state: "DONE", elapsed_ms: 83, duration_ms: 65}],
         prompt_writes: [
           {body_bytes: 150000, wire_bytes: 150050, action: "warn", written: true},
           {body_bytes: 180001, wire_bytes: null, action: "body_limit", written: false}
@@ -1557,6 +1559,9 @@ const flushMicrotasks = async () => {
   assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("Metadata"));
   assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("Starting for 245ms"));
   assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("Body near limit"));
+  assert.ok(collectAllText(enBoot.byId.get("calls-tbody")).includes("agy checkpoint"));
+  assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("First checkpoint result"));
+  assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("DONE / 65ms"));
   assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("0 B / 0 B"));
   assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("31ms · 2 matched"));
   assert.ok(
@@ -1590,6 +1595,8 @@ const flushMicrotasks = async () => {
   const drawerZhText = collectAllText(enBoot.byId.get("drawer-body"));
   assert.ok(drawerZhText.includes("元数据"));
   assert.ok(drawerZhText.includes("进程与耗时"));
+  assert.ok(drawerZhText.includes("首次压缩结果"));
+  assert.ok(drawerZhText.includes("agy 压缩 #1"));
   assert.ok(drawerZhText.includes("正文超限，已拦截"));
   assert.ok(drawerZhText.includes("未编码"));
   assert.ok(drawerZhText.includes("已预热 245ms，尚未就绪"));

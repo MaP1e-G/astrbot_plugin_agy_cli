@@ -163,6 +163,72 @@ def _success_events(
     return events
 
 
+async def test_cli_checkpoint_dedup_and_next_warm_turn(tmp_path, fake_process_factory):
+    from agy_provider.call_log_store import CallLogStore
+
+    def checkpoint(state, index, duration=None):
+        return {
+            "event": "step_update",
+            "step_update": {
+                "step_type": "checkpoint",
+                "state": state,
+                "step_index": index,
+                "duration_seconds": duration,
+                "text_delta": "internal only",
+                "usage": {"input_tokens": 52948, "cache_read_tokens": 477460},
+            },
+        }
+
+    first = _success_events("ack", chunks=["ack"], in_tok=120, cached_tok=30)
+    first[1:1] = [
+        checkpoint("ACTIVE", 53),
+        checkpoint("DONE", 53),
+        checkpoint("DONE", 53, 8.1250822),
+        checkpoint("DONE", 53, 8.1250822),
+        checkpoint("ERROR", 54),
+        checkpoint("ACTIVE", 55),
+    ]
+    factory, spawned = fake_process_factory
+    second = _success_events("again", in_tok=150, cached_tok=40, num_turns=2)
+    records = []
+    pool, _, _ = _make_telemetry_pool(
+        tmp_path,
+        factory(lambda *_: FakeAgyProcess(scripted_turns=[first, second])),
+        call_log_flags={"call_log_record_tools": False, "call_log_record_thinking": False},
+        recorder=records.append,
+    )
+    opts = dict(provider_id="p", provider_config={}, session_id="s")
+    try:
+        chunks = [r async for r in pool.stream_turn(**opts, prompt="first", is_stream=True)]
+        assert chunks[-1].completion_text == "ack"
+        assert all("internal only" not in (r.completion_text or "") for r in chunks)
+        history = [{"role": "user", "content": "first"}, {"role": "assistant", "content": "ack"}]
+        await pool.run_turn(**opts, contexts=history, prompt="follow")
+        a, b = records
+        checks = a["diagnostics"]["checkpoints"]
+        assert len(checks) == 2
+        assert checks[0]["state"] == "DONE" and checks[0]["duration_ms"] == 8125
+        assert checks[1]["state"] == "ERROR" and checks[1]["duration_ms"] is None
+        assert 0 <= checks[0]["elapsed_ms"] <= a["ttft_ms"]
+        assert a["status"] == "success" and a["tool_call_count"] == a["tool_error_count"] == 0
+        assert "internal only" not in str(a)
+        assert (a["input_tokens"], a["cached_tokens"]) == (120, 30)
+        assert (b["input_tokens"], b["cached_tokens"]) == (30, 10)
+        assert b["warm_hit"] and len(spawned) == 1 and "checkpoints" not in b["diagnostics"]
+        store = CallLogStore(tmp_path / "check.db")
+        try:
+            store.append(a)
+            store.append(b)
+            rows = {r["id"]: r for r in store.list_calls()["items"]}
+            assert rows[a["id"]]["checkpoint_count"] == 2
+            assert "checkpoint_count" not in rows[b["id"]]
+            assert store.get_call(a["id"])["diagnostics"]["checkpoints"] == checks
+        finally:
+            store.close()
+    finally:
+        await pool.close_all(shutdown=True)
+
+
 def test_plan_context_sync_all_cold_reasons_and_priority() -> None:
     p1 = build_sync_payload(prompt="hello", system_prompt="sys-1")
     p2 = build_sync_payload(

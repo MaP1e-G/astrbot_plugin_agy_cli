@@ -484,6 +484,9 @@ def _row_to_summary_dict(row: sqlite3.Row, *, detail: bool = False) -> dict[str,
         "recorded_flags": flags if isinstance(flags, dict) else {},
     }
     if isinstance(diagnostics, dict):
+        checkpoints = diagnostics.get("checkpoints")
+        if isinstance(checkpoints, list) and checkpoints:
+            result["checkpoint_count"] = len(checkpoints)
         writes = diagnostics.get("prompt_writes")
         if isinstance(writes, list) and any(
             isinstance(w, dict) and w.get("action") == "warn" for w in writes

@@ -20,7 +20,7 @@ from .config import PluginRuntimeConfig, ResolvedCliModelEffort
 from .context_sync import ContextSyncPayload, ContextSyncPlan
 from .media import ImageStats
 from .permissions import PermissionDecision, Profile
-from .protocol import CliErrorKind, classify_cli_error
+from .protocol import CliErrorKind, ParsedStreamEvent, classify_cli_error
 from .turn_stream import PromptAttemptState, PromptFrame, PromptTooLarge, RequestAbortedError
 
 __all__ = [
@@ -246,6 +246,7 @@ class TurnTelemetryCollector:
         self.capabilities: dict[str, Any] | None = None
         self.image_stats: ImageStats | None = None
         self.diagnostics: dict[str, Any] = {}
+        self._checkpoint_steps: dict[str, dict[str, Any]] = {}
         self._waiting: tuple[str, float] | None = None
 
     def begin_wait(self, key: str) -> None:
@@ -373,6 +374,8 @@ class TurnTelemetryCollector:
 
     def note_prompt(self, frame: PromptFrame) -> None:
         """Record sizes independently of whether retaining prompt text is enabled."""
+        # A retry can start a new process with the same step numbers.
+        self._checkpoint_steps.clear()
         if self.should_record:
             self.diagnostics.setdefault("prompt_writes", []).append(
                 {
@@ -382,6 +385,37 @@ class TurnTelemetryCollector:
                     "written": False,
                 }
             )
+
+    def note_checkpoint(self, event: ParsedStreamEvent) -> None:
+        """Capture terminal CLI checkpoint timing only, independent of tool logging."""
+        if not self.should_record or event.status not in {
+            "DONE",
+            "SUCCESS",
+            "COMPLETED",
+            "FINISHED",
+            "ERROR",
+            "FAILED",
+            "CANCELLED",
+            "CANCELED",
+        }:
+            return
+        prior = self._checkpoint_steps.get(event.step_id)
+        if prior is not None:
+            if prior["duration_ms"] is None and prior["state"] == event.status:
+                prior["duration_ms"] = event.duration_ms
+            return
+        entries = self.diagnostics.setdefault("checkpoints", [])
+        if len(entries) >= 32:
+            self.diagnostics["checkpoints_truncated"] = True
+            return
+        entry = {
+            "state": event.status,
+            "duration_ms": event.duration_ms,
+            "elapsed_ms": max(0, round((self._clock() - self.turn_started_at) * 1000)),
+        }
+        entries.append(entry)
+        if event.step_id:
+            self._checkpoint_steps[event.step_id] = entry
 
     def mark_prompt_written(self, frame: PromptFrame) -> None:
         """Record the rendered user prompt once it has been written to CLI stdin."""

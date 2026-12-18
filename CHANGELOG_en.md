@@ -18,6 +18,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ### Added
 
+- Call logs flag agy checkpoints and show when the first result arrived, each step's state and its CLI-reported duration.
 - Added separate Permissions, Processes and Scheduling pages with independent saves and a guide in the regular plugin settings.
 - Added optional fixed chat debounce with per-configuration overrides. It defaults to off. Call logs show wait time and exclude cancellations during the wait from cold starts.
 - The new `disable_auto_update` setting defaults to `true` for agy processes started by the plugin. This helps prevent the updater from briefly taking focus on Windows cold starts. Turn it off to inherit the host environment. Update the CLI manually if you only use it through the plugin.

@@ -1923,6 +1923,7 @@ class AgyProcessPool:
                                             capture_thinking=collector.capture_thinking,
                                             capture_tools=collector.capture_tools,
                                             on_prompt_written=collector.mark_prompt_written,
+                                            on_checkpoint=collector.note_checkpoint,
                                             known_media_roots=(setup.media_sessions_root,),
                                         ):
                                             yield chunk

@@ -1260,6 +1260,11 @@
       diag_title: "进程与耗时",
       diag_order: "从请求开始计时",
       diag_first: "首次工具事件",
+      badge_checkpoint: "agy 压缩",
+      diag_checkpoint: "首次压缩结果",
+      diag_checkpoint_step: "agy 压缩 #{n} · 状态 / 耗时",
+      diag_checkpoint_note: "时间线显示首次收到 agy 压缩结果的时刻。耗时由 CLI 报告，已包含在请求中。AstrBot 摘要另行处理。",
+      diag_checkpoint_more: "仅显示前 {n} 条压缩记录。",
       diag_stdin: "首次写入 CLI",
       diag_text: "首段正文 · TTFT",
       diag_end: "请求结束",
@@ -1543,6 +1548,11 @@
       diag_title: "Processes & timing",
       diag_order: "Elapsed since request start",
       diag_first: "First tool event",
+      badge_checkpoint: "agy checkpoint",
+      diag_checkpoint: "First checkpoint result",
+      diag_checkpoint_step: "agy checkpoint #{n} · State / duration",
+      diag_checkpoint_note: "The timeline marks arrival of the first agy checkpoint result. CLI-reported durations are part of this request. AstrBot summaries are separate.",
+      diag_checkpoint_more: "Showing the first {n} checkpoint records.",
       diag_stdin: "First CLI write",
       diag_text: "First text · TTFT",
       diag_end: "Request end",
@@ -2476,6 +2486,9 @@
         if (item.is_stateless) {
           modeExtras.push(h("span", { className: "badge badge-neutral", text: t("badge_stateless") }));
         }
+        if (item.checkpoint_count > 0) {
+          modeExtras.push(h("span", {className: "badge badge-accent", text: t("badge_checkpoint")}));
+        }
         tr.appendChild(
           h(
             "td",
@@ -2613,12 +2626,14 @@
 
   function diagnosticsBlock(detail) {
     const d = detail.diagnostics;
+    const checkpoints = Array.isArray(d.checkpoints) ? d.checkpoints.filter(Boolean) : [];
     const label = (group, value) => {
       const k = "diag_" + group + "_" + value;
       return Object.hasOwn(I18N.en, k) ? t(k) : "—";
     };
     const milestones = [
       ["stdin", d.stdin_ms], ["first", d.first_tool_ms], ["text", detail.ttft_ms],
+      ["checkpoint", checkpoints[0]?.elapsed_ms],
       ["end", detail.latency_ms]
     ].filter(([, ms]) => Number.isFinite(ms)).sort((a,b) => a[1]-b[1]);
     const timeline = h("div", { className: "time-list" }, milestones.map(([name, ms]) => {
@@ -2647,10 +2662,16 @@
     if (d.refill) item("refill", label("refill", d.refill));
     if (d.first_tool_ms != null) item("span", d.paired_tools
       ? t("diag_paired", {ms:formatMs(d.tool_ms), n:d.paired_tools}) : t("diag_partial"));
+    checkpoints.forEach((step, i) => grid.appendChild(makeMetaItem(
+      t("diag_checkpoint_step", {n:i+1}), (step.state || "—") + " / " + formatMs(step.duration_ms)
+    )));
     return h("div", { className: "detail-block" },
       h("div", { className: "detail-block-head" },
         h("span", {text:t("diag_title")}), h("span", {className:"sub-text",text:t("diag_order")})),
       h("div", {className:"detail-block-body"}, timeline, grid,
+        checkpoints.length ? h("div", {className:"sub-text", style:"margin-top:8px",
+          text:t("diag_checkpoint_note") + (d.checkpoints_truncated
+            ? " " + t("diag_checkpoint_more", {n:checkpoints.length}) : "")}) : null,
         d.paired_tools ? h("div", {className:"sub-text", style:"margin-top:8px",text:t("diag_note")}) : null));
   }
 

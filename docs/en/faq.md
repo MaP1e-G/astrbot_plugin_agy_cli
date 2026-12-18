@@ -123,6 +123,10 @@ AstrBot replaces part of the history with a summary. The old process still remem
 
 ### How do I read Processes & timing?
 
+An **agy checkpoint** badge means the CLI reported a terminal checkpoint state. Open the call to check the result. For example, “First checkpoint result 8.29s” means the plugin received the result about 8.29 seconds after the request started. `DONE / 8.13s` means the CLI reported a successful step lasting about 8.13 seconds. Do not add these times. A dash means no duration was reported. Check the step state for failures or cancellations.
+
+This records only state and timing, even with tool traces disabled. Checkpoints do not increase tool counts. Token usage comes from the final CLI result. An AstrBot summary prompt or a change in history alone does not trigger the badge. Older calls and events without a terminal state have no checkpoint record.
+
 Each bar shows elapsed time since the provider received this request, including session and concurrency waits. Do not add the bars together. TTFT marks the first response text. Thinking and tool events do not count as text. Tool duration covers only matched start and end events, counting overlap once. It is unavailable when tool traces are disabled.
 
 Warm session explains whether history can be reused. Standby pool explains whether a compatible blank process was claimed. A prefix mismatch can therefore appear alongside a successful standby claim. Refill status describes scheduling. Check Processes for readiness. Older logs do not contain these fields.
