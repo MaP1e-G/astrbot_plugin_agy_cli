@@ -91,6 +91,8 @@ class BridgeService:
         self._executor = executor
         self._schemas = schema_builder
         self._slots: dict[str, ProcessBridgeSession] = {}
+        # Pending nonces confer no rights. An early handshake invalidates the blank.
+        self._pending: set[str] = set()
         self._runner: web.AppRunner | None = None
         self._lifecycle = asyncio.Lock()
         self._port = 0
@@ -135,10 +137,21 @@ class BridgeService:
     async def stop(self) -> None:
         async with self._lifecycle:
             self._port = 0
+            self._pending.clear()
             await asyncio.gather(*(self.revoke_process_slot(key) for key in tuple(self._slots)))
             if self._runner:
                 await self._runner.cleanup()
                 self._runner = None
+
+    def reserve_bootstrap(self) -> str:
+        if not self._port:
+            raise ValueError("Bridge unavailable")
+        token = secrets.token_urlsafe(32)
+        self._pending.add(token)
+        return token
+
+    def discard_bootstrap(self, token: str) -> None:
+        self._pending.discard(token)
 
     def allocate_process_slot(
         self,
@@ -148,16 +161,21 @@ class BridgeService:
         media_cache_dir: Path | None,
         *,
         chat_scope: tuple[str, str, str] | None = None,
+        pending_token: str | None = None,
     ) -> ProcessBridgeSession:
         if not self._port or not session_id:
             raise ValueError("Bridge is unavailable for this session")
+        if pending_token is not None:
+            if pending_token not in self._pending:
+                raise ValueError("Standby Bridge reservation expired")
+            self._pending.remove(pending_token)
         slot = ProcessBridgeSession(
             secrets.token_hex(16),
             provider_id,
             session_id,
             frozenset(allowed_tool_names),
             media_cache_dir,
-            secrets.token_urlsafe(32),
+            pending_token or secrets.token_urlsafe(32),
             time.monotonic() + 30,
             chat_scope=chat_scope,
         )
@@ -241,6 +259,7 @@ class BridgeService:
         data = json.loads(await request.read())
         token = data.get("bootstrap_token") if isinstance(data, dict) else None
         if isinstance(token, str) and token and token.isascii():
+            self._pending.discard(token)
             for slot in self._slots.values():
                 if (
                     not slot.revoked

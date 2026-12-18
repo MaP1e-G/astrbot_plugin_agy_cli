@@ -24,7 +24,7 @@ from agy_provider.runner import (
     set_shared_call_log_recorder,
 )
 from agy_provider.security import McpDiscoveryRoots
-from agy_provider.turn_stream import PromptAttemptState, stream_single_prompt
+from agy_provider.turn_stream import PromptAttemptState, PromptFrame, stream_single_prompt
 from tests.conftest import FakeAgyProcess
 
 EXPECTED_CALL_LOG_KEYS: frozenset[str] = frozenset(
@@ -74,6 +74,7 @@ EXPECTED_CALL_LOG_KEYS: frozenset[str] = frozenset(
         "raw_contexts",
         "recorded_flags",
         "capabilities",
+        "diagnostics",
     }
 )
 
@@ -160,6 +161,72 @@ def _success_events(
         }
     )
     return events
+
+
+async def test_cli_checkpoint_dedup_and_next_warm_turn(tmp_path, fake_process_factory):
+    from agy_provider.call_log_store import CallLogStore
+
+    def checkpoint(state, index, duration=None):
+        return {
+            "event": "step_update",
+            "step_update": {
+                "step_type": "checkpoint",
+                "state": state,
+                "step_index": index,
+                "duration_seconds": duration,
+                "text_delta": "internal only",
+                "usage": {"input_tokens": 52948, "cache_read_tokens": 477460},
+            },
+        }
+
+    first = _success_events("ack", chunks=["ack"], in_tok=120, cached_tok=30)
+    first[1:1] = [
+        checkpoint("ACTIVE", 53),
+        checkpoint("DONE", 53),
+        checkpoint("DONE", 53, 8.1250822),
+        checkpoint("DONE", 53, 8.1250822),
+        checkpoint("ERROR", 54),
+        checkpoint("ACTIVE", 55),
+    ]
+    factory, spawned = fake_process_factory
+    second = _success_events("again", in_tok=150, cached_tok=40, num_turns=2)
+    records = []
+    pool, _, _ = _make_telemetry_pool(
+        tmp_path,
+        factory(lambda *_: FakeAgyProcess(scripted_turns=[first, second])),
+        call_log_flags={"call_log_record_tools": False, "call_log_record_thinking": False},
+        recorder=records.append,
+    )
+    opts = dict(provider_id="p", provider_config={}, session_id="s")
+    try:
+        chunks = [r async for r in pool.stream_turn(**opts, prompt="first", is_stream=True)]
+        assert chunks[-1].completion_text == "ack"
+        assert all("internal only" not in (r.completion_text or "") for r in chunks)
+        history = [{"role": "user", "content": "first"}, {"role": "assistant", "content": "ack"}]
+        await pool.run_turn(**opts, contexts=history, prompt="follow")
+        a, b = records
+        checks = a["diagnostics"]["checkpoints"]
+        assert len(checks) == 2
+        assert checks[0]["state"] == "DONE" and checks[0]["duration_ms"] == 8125
+        assert checks[1]["state"] == "ERROR" and checks[1]["duration_ms"] is None
+        assert 0 <= checks[0]["elapsed_ms"] <= a["ttft_ms"]
+        assert a["status"] == "success" and a["tool_call_count"] == a["tool_error_count"] == 0
+        assert "internal only" not in str(a)
+        assert (a["input_tokens"], a["cached_tokens"]) == (120, 30)
+        assert (b["input_tokens"], b["cached_tokens"]) == (30, 10)
+        assert b["warm_hit"] and len(spawned) == 1 and "checkpoints" not in b["diagnostics"]
+        store = CallLogStore(tmp_path / "check.db")
+        try:
+            store.append(a)
+            store.append(b)
+            rows = {r["id"]: r for r in store.list_calls()["items"]}
+            assert rows[a["id"]]["checkpoint_count"] == 2
+            assert "checkpoint_count" not in rows[b["id"]]
+            assert store.get_call(a["id"])["diagnostics"]["checkpoints"] == checks
+        finally:
+            store.close()
+    finally:
+        await pool.close_all(shutdown=True)
 
 
 def test_plan_context_sync_all_cold_reasons_and_priority() -> None:
@@ -317,6 +384,32 @@ def test_plan_context_sync_all_cold_reasons_and_priority() -> None:
     )
 
 
+def test_tool_timing_counts_overlaps_once_and_ignores_incomplete_pairs():
+    from agy_provider.call_log_telemetry import _tool_timing
+
+    def ev(step, state, at):
+        return dict(
+            step_id=step,
+            state=state,
+            elapsed_ms=at,
+            kind="tool_error" if state == "ERROR" else "tool_call",
+        )
+
+    events = [
+        ev("a", "ACTIVE", 10),
+        ev("b", "RUNNING", 20),
+        ev("a", "DONE", 40),
+        ev("b", "ERROR", 50),
+        ev("c", "ACTIVE", 70),
+        ev("d", "ACTIVE", 80),
+        ev("d", "DONE", 85),
+        ev("e", "DONE", 90),
+    ]
+    assert _tool_timing(events) == dict(first_tool_ms=10, tool_ms=45, paired_tools=3)
+    assert _tool_timing([ev("a", "DONE", 10)]) == dict(first_tool_ms=10)
+    assert _tool_timing([]) == {}
+
+
 def test_protocol_extracts_thinking_and_tool_fields_with_truncation() -> None:
     # Step-update thinking variants
     ev_think_step = parse_stream_event(
@@ -467,7 +560,7 @@ async def test_stream_single_prompt_ttft_thinking_dedup_and_tool_cap() -> None:
         c
         async for c in stream_single_prompt(
             active_handle=handle,
-            prompt_text="hi",
+            frame=PromptFrame("hi"),
             deadline=999.0,
             abort_signal=None,
             runtime_cfg=cfg,
@@ -514,7 +607,7 @@ async def test_stream_single_prompt_ttft_thinking_dedup_and_tool_cap() -> None:
     state_off = PromptAttemptState()
     async for _ in stream_single_prompt(
         active_handle=_DummyHandle(many_tools),
-        prompt_text="hi",
+        frame=PromptFrame("hi"),
         deadline=999.0,
         abort_signal=None,
         runtime_cfg=cfg,
@@ -539,7 +632,7 @@ async def test_stream_single_prompt_ttft_thinking_dedup_and_tool_cap() -> None:
     state_capped = PromptAttemptState()
     async for _ in stream_single_prompt(
         active_handle=_DummyHandle(many_tools),
-        prompt_text="hi",
+        frame=PromptFrame("hi"),
         deadline=999.0,
         abort_signal=None,
         runtime_cfg=cfg,
@@ -692,6 +785,9 @@ async def test_telemetry_disabled_vs_shared_recorder_and_provider_stream_sync(
         assert rec1["tool_call_count"] == 1
         assert rec1["tool_error_count"] == 0
         assert rec1["tool_events"] is not None and len(rec1["tool_events"]) == 1
+        diag = rec1["diagnostics"]
+        assert diag["stdin_ms"] <= diag["first_tool_ms"] <= rec1["latency_ms"]
+        assert diag["queue_ms"] >= 0 and diag["session_ms"] >= 0
         assert rec1["stderr_lines"] == ("turn1 stderr notice",)
         assert rec1["stdin_prompt"] == "first question"
         assert rec1["final_response"] == "Hello stream"
@@ -789,6 +885,7 @@ async def test_sub_toggles_and_raw_contexts_image_sanitization(
     assert r_min["progress_segments"] is None
     assert r_min["response_preview"] == ""
     assert r_min["tool_events"] is None
+    assert "first_tool_ms" not in r_min["diagnostics"]
     assert r_min["stderr_lines"] is None
     assert r_min["thinking_text"] is None
     assert r_min["raw_contexts"] is None
@@ -856,6 +953,15 @@ async def test_sub_toggles_and_raw_contexts_image_sanitization(
     assert huge_b64 not in parts[2]["image_url"]
     assert r_raw["image_count"] == 2
     await pool_raw.close_all()
+
+
+@pytest.mark.parametrize("directory", ["pytest-502", "503", "quota", "403", "429"])
+def test_workspace_paths_do_not_trigger_http_classification(directory):
+    from agy_provider.call_log_telemetry import _classify_turn_error_kind
+
+    message = f"Dirty workspace rejected at /tmp/{directory}/ws: unexpected top-level entries"
+    assert _classify_turn_error_kind(message, []) == "workspace_error"
+    assert _classify_turn_error_kind("HTTP 503 Service Unavailable", []) == "transient"
 
 
 async def test_all_terminal_outcomes_and_effort_retry_and_recorder_isolation(
@@ -1307,7 +1413,7 @@ async def test_stream_single_prompt_thinking_delta_preserves_repeats_and_tool_st
     state = PromptAttemptState()
     async for _ in stream_single_prompt(
         active_handle=_DummyHandle(events),
-        prompt_text="hi",
+        frame=PromptFrame("hi"),
         deadline=999.0,
         abort_signal=None,
         runtime_cfg=PluginRuntimeConfig(),
@@ -1467,6 +1573,9 @@ async def test_pre_write_abort_workspace_failure_and_dead_handle_do_not_record_s
     assert len(records) == 1
     assert records[0]["empty_retry_used"] == 1
     assert records[0]["stdin_prompt"] == "actual user prompt"
+    writes = records[0]["diagnostics"]["prompt_writes"]
+    assert len(writes) == 2 and all(w["written"] for w in writes)
+    assert writes[0]["body_bytes"] == len("actual user prompt")
     assert records[0]["prompt_chars"] == len("actual user prompt")
     assert records[0]["prompt_preview"] == "actual user prompt"
     await pool_ok.close_all()
@@ -1866,7 +1975,7 @@ async def test_stream_single_prompt_mixed_thinking_delta_and_full_in_same_step()
     state = PromptAttemptState()
     async for _ in stream_single_prompt(
         active_handle=_DummyHandle(events),
-        prompt_text="hi",
+        frame=PromptFrame("hi"),
         deadline=999.0,
         abort_signal=None,
         runtime_cfg=PluginRuntimeConfig(),

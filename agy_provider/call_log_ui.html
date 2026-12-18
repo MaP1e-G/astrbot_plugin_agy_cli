@@ -883,6 +883,14 @@
     gap: 5px 8px;
   }
   .cap-line .badge { white-space: normal; }
+  .input-write {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+    align-items: center;
+    gap: 8px 14px;
+  }
+  .input-write .badge { white-space: normal; justify-self: start; }
+  .input-write + .input-write { border-top: 1px solid var(--border); padding-top: 10px; }
   .cap-counts {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -904,6 +912,17 @@
   }
   .cap-tools .meta-label { min-width: 120px; }
   .cap-tools .mono { flex: 1 1 185px; }
+  .time-row {
+    display: grid;
+    grid-template-columns: minmax(0, 9em) minmax(28px, 1fr) minmax(5em, auto);
+    gap: 8px;
+    align-items: center;
+    font-size: 12px;
+  }
+  .time-row .num { text-align: right; }
+  .time-track { height: 6px; border-radius: 3px; background: var(--accent-soft); }
+  .time-track > div { height: 100%; background: var(--accent); border-radius: inherit; }
+  .time-list { display: grid; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--border); margin-bottom: 12px; }
 
   .code-block {
     margin: 0;
@@ -1024,6 +1043,7 @@
     .app-shell { padding: 10px 12px 24px; }
     .metrics-grid { grid-template-columns: 1fr; }
     .meta-grid { grid-template-columns: 1fr; }
+    .input-write { grid-template-columns: 1fr; }
     .cap-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 </style>
@@ -1164,6 +1184,7 @@
     <select id="filter-warm" class="ctrl-select" aria-label="Filter by warm or cold" data-i18n-aria="filter_warm_aria">
       <option value="" data-i18n="filter_warm_all">Warm &amp; Cold</option>
       <option value="warm" data-i18n="filter_warm_warm">Warm Hit</option>
+      <option value="prewarmed" data-i18n="badge_prewarmed">Prewarmed</option>
       <option value="cold" data-i18n="filter_warm_cold">Cold Start</option>
     </select>
 
@@ -1227,6 +1248,64 @@
   const I18N = {
     zh: {
       page_title: "AGY 调用日志 — 本机活动观测台",
+      input_title: "输入大小",
+      input_note: "按每次写入检查。正文按 UTF-8 计，NDJSON 包含转义和换行。写入量仅表示已交给本机 CLI 输入流。",
+      input_planned: "拟发送 · 正文 / NDJSON",
+      input_written: "已写入 · 正文 / NDJSON",
+      input_warn: "正文接近上限",
+      input_body_limit: "正文超限，已拦截",
+      input_wire_limit: "NDJSON 超限，已拦截",
+      input_allow: "通过检查",
+      input_skipped: "未编码",
+      diag_title: "进程与耗时",
+      diag_order: "从请求开始计时",
+      diag_first: "首次工具事件",
+      badge_checkpoint: "agy 压缩",
+      diag_checkpoint: "首次压缩结果",
+      diag_checkpoint_step: "agy 压缩 #{n} · 状态 / 耗时",
+      diag_checkpoint_note: "时间线显示首次收到 agy 压缩结果的时刻。耗时由 CLI 报告，已包含在请求中。AstrBot 摘要另行处理。",
+      diag_checkpoint_more: "仅显示前 {n} 条压缩记录。",
+      diag_stdin: "首次写入 CLI",
+      diag_text: "首段正文 · TTFT",
+      diag_end: "请求结束",
+      diag_session: "等待同会话",
+      diag_debounce: "消息防抖",
+      badge_debounced: "防抖中取消",
+      diag_queue: "等待并发名额",
+      diag_span: "工具执行区间合计",
+      diag_paired: "{ms} · 已配对 {n} 次",
+      diag_note: "仅合计起止事件完整的工具区间，重叠部分计一次。此时长已包含在请求耗时中。",
+      diag_partial: "工具事件缺少完整的起止时间。",
+      diag_warm: "暖会话",
+      diag_pool: "预备池",
+      diag_warm_ok: "复用已有进程",
+      diag_prefix: "前缀一致 {m} 条 · 已有 {a} 条 · 传入 {b} 条",
+      diag_source: "预备进程来源",
+      diag_source_startup: "启动清单",
+      diag_source_claim: "领取后补位",
+      diag_source_success: "成功调用后补位",
+      diag_pinned: "指定组合",
+      diag_age: "已预热 {time}，尚未就绪",
+      diag_ready: "预热耗时 / 就绪后等待",
+      diag_refill: "补位安排",
+      diag_refill_scheduled: "已安排",
+      diag_refill_rotated: "替换自动预备进程",
+      diag_refill_exists: "已有就绪进程",
+      diag_refill_pending: "已有匹配进程在启动",
+      diag_refill_inactive: "当前配置不允许补位",
+      diag_refill_full: "无可分配名额",
+      diag_pool_disabled: "未开启",
+      diag_pool_excluded: "Provider 已排除",
+      diag_pool_bypass: "本次跳过",
+      diag_pool_warm: "暖命中，无需领取",
+      diag_pool_hit: "已领取，立即安排补位",
+      diag_pool_other: "同一 Provider 下只有其他启动组合",
+      diag_pool_empty: "此 Provider 无预备进程",
+      diag_pool_expired: "匹配进程空闲超时",
+      diag_pool_dead: "匹配进程已退出",
+      diag_pool_stale: "配置已变化",
+      diag_pool_invalid: "领取校验失败，已丢弃",
+      diag_pool_starting: "匹配进程正在启动",
       brand_title: "AGY 调用日志",
       readonly_pill: "127.0.0.1 · 只读",
       server_connecting: "连接中...",
@@ -1257,7 +1336,8 @@
       metric_success_rate: "成功率",
       metric_success_sub: "{errors} 错误 · {timeouts} 超时 · {aborted} 中止",
       metric_warm_rate: "暖命中率",
-      metric_warm_sub: "{warm} 暖命中 · {cold} 冷启动",
+      metric_warm_sub: "{warm} 暖命中 · {spare} 预热命中 · {cold} 冷启动",
+      badge_prewarmed: "预热命中",
       metric_tokens: "总 Token 消耗",
       metric_tokens_sub: "输入 {in} · 缓存 {cache} · 输出 {out}",
       metric_latency: "平均耗时 / TTFT",
@@ -1328,6 +1408,7 @@
       cap_messages: "上下文={ctx} · 发送={sent}",
       cap_message_title: "消息数",
       metric_blocked: "权限拦截 {count} 次",
+      metric_debounced: "防抖中取消 {count} 次",
       blocked_hint: "未发送聊天内容。仅保留诊断信息，此记录不计入成功率、冷暖统计和平均耗时。",
       block_policy_closed: "权限服务已关闭",
       block_policy_damaged: "权限记录损坏，请在管理页检查",
@@ -1347,7 +1428,7 @@
       filter_provider_aria: "按服务商筛选",
       filter_provider_all: "全部服务商",
       filter_warm_aria: "按冷暖启动筛选",
-      filter_warm_all: "冷暖全部",
+      filter_warm_all: "全部启动方式",
       filter_warm_warm: "暖命中",
       filter_warm_cold: "冷启动",
       filter_reset: "重置",
@@ -1455,6 +1536,64 @@
     },
     en: {
       page_title: "AGY Call Logs — Local Activity Viewer",
+      input_title: "Input size",
+      input_note: "Each write is checked separately. UTF-8 body size excludes NDJSON framing and escapes. Written bytes measure submission to local CLI stdin only.",
+      input_planned: "Planned · Body / NDJSON",
+      input_written: "Written · Body / NDJSON",
+      input_warn: "Body near limit",
+      input_body_limit: "Blocked · Body too large",
+      input_wire_limit: "Blocked · NDJSON too large",
+      input_allow: "Size check passed",
+      input_skipped: "Not encoded",
+      diag_title: "Processes & timing",
+      diag_order: "Elapsed since request start",
+      diag_first: "First tool event",
+      badge_checkpoint: "agy checkpoint",
+      diag_checkpoint: "First checkpoint result",
+      diag_checkpoint_step: "agy checkpoint #{n} · State / duration",
+      diag_checkpoint_note: "The timeline marks arrival of the first agy checkpoint result. CLI-reported durations are part of this request. AstrBot summaries are separate.",
+      diag_checkpoint_more: "Showing the first {n} checkpoint records.",
+      diag_stdin: "First CLI write",
+      diag_text: "First text · TTFT",
+      diag_end: "Request end",
+      diag_session: "Session wait",
+      diag_debounce: "Message debounce",
+      badge_debounced: "Cancelled during debounce",
+      diag_queue: "Concurrency wait",
+      diag_span: "Tool intervals",
+      diag_paired: "{ms} · {n} matched",
+      diag_note: "Only complete tool intervals are measured. Overlap counts once. Included in total latency.",
+      diag_partial: "No complete tool interval was observed.",
+      diag_warm: "Warm session",
+      diag_pool: "Standby pool",
+      diag_warm_ok: "Reused",
+      diag_prefix: "{m} matching · {a} committed · {b} incoming",
+      diag_source: "Standby source",
+      diag_source_startup: "Startup list",
+      diag_source_claim: "Refilled on claim",
+      diag_source_success: "Refilled after success",
+      diag_pinned: "Pinned",
+      diag_age: "Starting for {time}",
+      diag_ready: "Time to ready / idle",
+      diag_refill: "Refill",
+      diag_refill_scheduled: "Scheduled",
+      diag_refill_rotated: "Rotated automatic slot",
+      diag_refill_exists: "Already ready",
+      diag_refill_pending: "Already starting",
+      diag_refill_inactive: "Inactive configuration",
+      diag_refill_full: "No slot available",
+      diag_pool_disabled: "Disabled",
+      diag_pool_excluded: "Provider excluded",
+      diag_pool_bypass: "Bypassed",
+      diag_pool_warm: "Warm hit, no claim needed",
+      diag_pool_hit: "Claimed, refill requested",
+      diag_pool_other: "Only other launch configurations available",
+      diag_pool_empty: "No standby for this provider",
+      diag_pool_expired: "Matching standby expired",
+      diag_pool_dead: "Matching standby exited",
+      diag_pool_stale: "Configuration changed",
+      diag_pool_invalid: "Claim validation failed, discarded",
+      diag_pool_starting: "Matching standby starting",
       brand_title: "AGY Call Logs",
       readonly_pill: "127.0.0.1 · Read-Only",
       server_connecting: "Connecting...",
@@ -1485,7 +1624,8 @@
       metric_success_rate: "Success Rate",
       metric_success_sub: "{errors} err · {timeouts} timeout · {aborted} aborted",
       metric_warm_rate: "Warm Hit Rate",
-      metric_warm_sub: "{warm} warm · {cold} cold",
+      metric_warm_sub: "{warm} warm · {spare} prewarmed · {cold} cold",
+      badge_prewarmed: "Prewarmed",
       metric_tokens: "Total Tokens",
       metric_tokens_sub: "In {in} · Cache {cache} · Out {out}",
       metric_latency: "Avg Latency / TTFT",
@@ -1556,6 +1696,7 @@
       cap_messages: "ctx={ctx} · sent={sent}",
       cap_message_title: "Messages",
       metric_blocked: "{count} blocked",
+      metric_debounced: "{count} cancelled during debounce",
       blocked_hint: "No chat content was sent. Only diagnostic metadata is retained. This request is excluded from success, warm/cold and average latency metrics.",
       block_policy_closed: "Permission service closed",
       block_policy_damaged: "Damaged policy records. Check the dashboard.",
@@ -1575,7 +1716,7 @@
       filter_provider_aria: "Filter by provider",
       filter_provider_all: "All Providers",
       filter_warm_aria: "Filter by warm or cold",
-      filter_warm_all: "Warm & Cold",
+      filter_warm_all: "All start modes",
       filter_warm_warm: "Warm Hit",
       filter_warm_cold: "Cold Start",
       filter_reset: "Reset",
@@ -2042,7 +2183,8 @@
     const timeouts = Number(s.timeout_count || 0);
     const aborted = Number(s.aborted_count || 0);
     const blocked = Number(s.blocked_count || 0);
-    const admitted = total - blocked;
+    const debounced = Number(s.debounced_count || 0);
+    const admitted = total - blocked - debounced;
     const warmHits = Number(s.warm_hit_count || 0);
     const coldStarts = Number(s.cold_start_count || 0);
 
@@ -2055,6 +2197,9 @@
     if (blocked) {
       dom.mTotalSub.textContent = t("metric_blocked", { count: formatInt(blocked) }) + " · " + dom.mTotalSub.textContent;
     }
+    if (debounced) {
+      dom.mTotalSub.textContent = t("metric_debounced", {count:formatInt(debounced)}) + " · " + dom.mTotalSub.textContent;
+    }
     dom.mTotalSub.title = dom.mTotalSub.textContent;
     if (admitted > 0) {
       const succPct = ((success / admitted) * 100).toFixed(1);
@@ -2065,7 +2210,7 @@
     dom.mSuccessSub.textContent = t("metric_success_sub", {
       errors: formatInt(errors),
       timeouts: formatInt(timeouts),
-      aborted: formatInt(aborted),
+      aborted: formatInt(aborted - debounced),
     });
 
     if (admitted > 0) {
@@ -2076,6 +2221,7 @@
     }
     dom.mWarmSub.textContent = t("metric_warm_sub", {
       warm: formatInt(warmHits),
+      spare: formatInt(s.prewarm_count || 0),
       cold: formatInt(coldStarts),
     });
 
@@ -2314,7 +2460,13 @@
         // 4. Warm/Cold + cold_reason + Stream/Sync
         const isWarm = Boolean(item.warm_hit);
         const blocked = item.status === "blocked";
-        const warmBadge = blocked ? null : isWarm
+        const prewarmed = item.cold_reason === "prewarmed";
+        const debounced = item.cold_reason === "debounced";
+        const warmBadge = blocked ? null : debounced
+          ? h("span", { className: "badge badge-neutral", text: t("badge_debounced") })
+          : prewarmed
+          ? h("span", { className: "badge badge-purple", text: t("badge_prewarmed") })
+          : isWarm
           ? h("span", { className: "badge badge-green", text: t("badge_warm") })
           : h("span", { className: "badge badge-amber", text: t("badge_cold") });
         const streamBadge = h("span", {
@@ -2322,7 +2474,7 @@
           text: item.is_stream ? t("badge_stream") : t("badge_sync"),
         });
         const modeExtras = [];
-        if (!blocked && !isWarm && item.cold_reason) {
+        if (!blocked && !debounced && !isWarm && !prewarmed && item.cold_reason) {
           modeExtras.push(
             h("span", {
               className: "sub-text mono",
@@ -2333,6 +2485,9 @@
         }
         if (item.is_stateless) {
           modeExtras.push(h("span", { className: "badge badge-neutral", text: t("badge_stateless") }));
+        }
+        if (item.checkpoint_count > 0) {
+          modeExtras.push(h("span", {className: "badge badge-accent", text: t("badge_checkpoint")}));
         }
         tr.appendChild(
           h(
@@ -2401,6 +2556,9 @@
           h(
             "td",
             null,
+            item.prompt_warning ? h("span", {
+              className: "badge badge-amber", text: t("input_warn")
+            }) : null,
             h("div", {
               className: isErr ? "preview-text is-error" : "preview-text",
               title: preview,
@@ -2447,6 +2605,74 @@
       h("span", { className: "meta-label", text: label }),
       h("div", { className: "meta-value mono" }, valNode)
     );
+  }
+
+  function inputSizeBlock(writes) {
+    const bytes = n => Number.isFinite(n) ? formatInt(n) + " B" : t("input_skipped");
+    const rows = writes.map((w, index) => {
+      const planned = bytes(w.body_bytes) + " / " + bytes(w.wire_bytes);
+      const color = w.action === "warn" ? "amber" : w.action === "allow" ? "neutral" : "red";
+      return h("div", { className: "input-write" },
+        makeMetaItem(t("input_planned"), planned),
+        makeMetaItem(t("input_written"), w.written ? planned : "0 B / 0 B"),
+        h("span", { className: "badge badge-" + color,
+          text: (writes.length > 1 ? "#" + (index + 1) + " · " : "") + t("input_" + w.action) }));
+    });
+    return h("div", {className:"detail-block"},
+      h("div", {className:"detail-block-head",text:t("input_title")}),
+      h("div", {className:"detail-block-body cap-body"}, rows,
+        h("div", {className:"sub-text",text:t("input_note")})));
+  }
+
+  function diagnosticsBlock(detail) {
+    const d = detail.diagnostics;
+    const checkpoints = Array.isArray(d.checkpoints) ? d.checkpoints.filter(Boolean) : [];
+    const label = (group, value) => {
+      const k = "diag_" + group + "_" + value;
+      return Object.hasOwn(I18N.en, k) ? t(k) : "—";
+    };
+    const milestones = [
+      ["stdin", d.stdin_ms], ["first", d.first_tool_ms], ["text", detail.ttft_ms],
+      ["checkpoint", checkpoints[0]?.elapsed_ms],
+      ["end", detail.latency_ms]
+    ].filter(([, ms]) => Number.isFinite(ms)).sort((a,b) => a[1]-b[1]);
+    const timeline = h("div", { className: "time-list" }, milestones.map(([name, ms]) => {
+      const width = Math.max(0, Math.min(100, 100 * ms / (detail.latency_ms || 1)));
+      return h("div", { className: "time-row" },
+        h("span", { text: t("diag_" + name) }),
+        h("div", { className: "time-track", "aria-hidden": "true" },
+          h("div", { style: "width:" + width + "%" })),
+        h("span", { className: "num mono", text: formatMs(ms) }));
+    }));
+    const grid = h("div", { className: "meta-grid" });
+    const item = (key, text) => grid.appendChild(makeMetaItem(t("diag_" + key), text));
+    if (d.debounce_ms != null) item("debounce", formatMs(d.debounce_ms));
+    if (d.session_ms != null) item("session", formatMs(d.session_ms));
+    if (d.queue_ms != null) item("queue", formatMs(d.queue_ms));
+    if (d.warm_reason || d.standby === "warm") {
+      const prefix = d.matched == null ? "" : " · " + t("diag_prefix", {
+        m: d.matched, a: d.committed, b: d.incoming
+      });
+      item("warm", (d.warm_reason ? formatColdReason(d.warm_reason) : t("diag_warm_ok")) + prefix);
+    }
+    if (d.standby) item("pool", d.starting_ms != null
+      ? t("diag_age", {time: formatMs(d.starting_ms)}) : label("pool", d.standby));
+    if (d.source) item("source", label("source", d.source) + (d.pinned ? " · " + t("diag_pinned") : ""));
+    if (d.startup_ms != null) item("ready", formatMs(d.startup_ms) + " / " + formatMs(d.idle_ms));
+    if (d.refill) item("refill", label("refill", d.refill));
+    if (d.first_tool_ms != null) item("span", d.paired_tools
+      ? t("diag_paired", {ms:formatMs(d.tool_ms), n:d.paired_tools}) : t("diag_partial"));
+    checkpoints.forEach((step, i) => grid.appendChild(makeMetaItem(
+      t("diag_checkpoint_step", {n:i+1}), (step.state || "—") + " / " + formatMs(step.duration_ms)
+    )));
+    return h("div", { className: "detail-block" },
+      h("div", { className: "detail-block-head" },
+        h("span", {text:t("diag_title")}), h("span", {className:"sub-text",text:t("diag_order")})),
+      h("div", {className:"detail-block-body"}, timeline, grid,
+        checkpoints.length ? h("div", {className:"sub-text", style:"margin-top:8px",
+          text:t("diag_checkpoint_note") + (d.checkpoints_truncated
+            ? " " + t("diag_checkpoint_more", {n:checkpoints.length}) : "")}) : null,
+        d.paired_tools ? h("div", {className:"sub-text", style:"margin-top:8px",text:t("diag_note")}) : null));
   }
 
   function capabilityBlock(cap) {
@@ -2620,6 +2846,9 @@
       );
     }
 
+    const writes = detail.diagnostics?.prompt_writes;
+    if (Array.isArray(writes) && writes.length) dom.drawerBody.appendChild(inputSizeBlock(writes));
+    if (detail.diagnostics) dom.drawerBody.appendChild(diagnosticsBlock(detail));
     dom.drawerBody.appendChild(capabilityBlock(detail.capabilities));
     // 2. Metadata Grid
     const retriesText = t("meta_retries_val", {
@@ -2631,7 +2860,9 @@
       sent: formatInt(detail.sent_message_count || 0),
       img: formatInt(detail.image_count || 0),
     });
-    const warmText = blocked ? "—" : detail.warm_hit
+    const warmText = blocked ? "—" : detail.cold_reason === "debounced" ? t("badge_debounced") : detail.cold_reason === "prewarmed"
+      ? t("badge_prewarmed")
+      : detail.warm_hit
       ? t("meta_warm_hit")
       : (detail.cold_reason
           ? t("meta_cold_start_reason", { reason: formatColdReason(detail.cold_reason) })

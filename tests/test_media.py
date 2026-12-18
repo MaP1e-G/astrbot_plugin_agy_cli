@@ -541,6 +541,25 @@ async def test_safe_resolver_blocks_ssrf_fails_closed_on_dns_and_enforces_proxy_
     assert all(p is None for _, p in seen_proxy_gets)
 
 
+def test_orphan_grace_is_independent_of_warm_session_retention(tmp_path: Path) -> None:
+    import os
+    import time
+
+    orphan = tmp_path / "s_old" / "turn_old"
+    recent = tmp_path / "s_recent" / "turn_recent"
+    empty = tmp_path / "s_empty"
+    now = time.time()
+    for path, age in [(orphan, 4000), (recent, 3000), (empty, 4000)]:
+        path.mkdir(parents=True)
+        os.utime(path, (now - age, now - age))
+    MediaCacheManager(
+        tmp_path / "s_current", prune_root=tmp_path, empty_dir_grace_seconds=7200
+    ).prune()
+    assert not orphan.exists()
+    assert recent.exists()
+    assert empty.exists()
+
+
 def test_media_cache_prune_preserves_recent_and_protected_empty_session_dirs(
     tmp_path: Path,
 ) -> None:

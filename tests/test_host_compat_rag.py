@@ -400,6 +400,125 @@ class TestHostCompatRagPartA(unittest.IsolatedAsyncioTestCase):
 
 
 class TestHostCompatCompressorAndFallback(unittest.IsolatedAsyncioTestCase):
+    async def test_oversized_summary_uses_host_truncation_without_fake_reply(self):
+        from astrbot.core.agent.context.config import ContextConfig
+        from astrbot.core.agent.context.manager import ContextManager
+
+        with tempfile.TemporaryDirectory() as td:
+            provider, procs, _ = _build_host_provider(
+                Path(td), lambda i: _HostFakeProc(8900 + i, lambda *_: self.fail("write"))
+            )
+            try:
+                history = [
+                    Message(role=role, content=text)
+                    for _ in range(100)
+                    for role, text in (("user", "甲" * 250), ("assistant", "乙" * 750))
+                ]
+                history.append(Message(role="user", content="latest"))
+                manager = ContextManager(
+                    ContextConfig(
+                        max_context_tokens=40000,
+                        llm_compress_provider=provider,
+                        llm_compress_keep_recent_ratio=0.30,
+                    )
+                )
+                result = await manager.process(history)
+                self.assertEqual(len(procs), 1)
+                self.assertEqual(procs[0].stdin_lines, [])
+                self.assertLess(len(result), len(history))
+                self.assertEqual(result, history[-len(result) :])
+                self.assertEqual(result[-1].content, "latest")
+                self.assertTrue(any(m.role == "assistant" for m in result))
+            finally:
+                await provider.terminate()
+
+    @unittest.skipUnless(hasattr(LLMResponse, "context_token_usage"), "legacy AstrBot")
+    async def test_context_estimate_is_independent_of_cli_usage(self) -> None:
+        """A costly CLI turn must not force the next short turn through compression."""
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from astrbot.core.astr_agent_runtime.history import save_agent_history
+
+        def on_stdin(proc, _line):
+            # Cumulative CLI counters from a tool-heavy turn and its follow-up.
+            n = len(proc.stdin_lines)
+            proc.stdout.feed_json({"event": "assistant", "delta": "ok"})
+            proc.stdout.feed_json(
+                {
+                    "event": "result",
+                    "result": {
+                        "status": "SUCCESS",
+                        "response": "ok",
+                        "num_turns": n,
+                        "usage": {
+                            "input_tokens": 16581 * n,
+                            "cache_read_tokens": 152716 * n,
+                            "output_tokens": 4539 * n,
+                        },
+                    },
+                }
+            )
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        provider, _, _ = _build_host_provider(
+            Path(tmp.name), lambda i: _HostFakeProc(8500 + i, on_stdin)
+        )
+        self.addAsyncCleanup(provider.terminate)
+        conversation = SimpleNamespace(cid="test", token_usage=0)
+        summary = _RecordingFallbackProvider("summary")
+        runner = ToolLoopAgentRunner()
+
+        async def step(history, streaming):
+            req = ProviderRequest(
+                prompt="hello", session_id="chat", contexts=history, conversation=conversation
+            )
+            await runner.reset(
+                provider=provider,
+                request=req,
+                streaming=streaming,
+                run_context=ContextWrapper(context=None),
+                tool_executor=BaseFunctionToolExecutor(),
+                agent_hooks=BaseAgentRunHooks(),
+                max_context_tokens=128000,
+                llm_compress_provider=summary,
+                llm_compress_keep_recent_ratio=0,
+            )
+            async for _ in runner.step():
+                pass
+            response = runner.final_llm_resp
+            self.assertEqual(response.usage.total, 173836)
+            self.assertEqual(runner.stats.token_usage.total, 173836)
+            self.assertEqual(response.context_token_usage, 0)
+            self.assertEqual(conversation.token_usage, 0)
+            commit = AsyncMock()
+            await save_agent_history(
+                req=req,
+                llm_response=response,
+                all_messages=runner.run_context.messages,
+                runner_stats=runner.stats,
+                commit=commit,
+            )
+            self.assertEqual(commit.await_args.args[1], 0)
+
+        await step([], False)
+        history = [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "ok"}]
+        await step(history, True)
+        self.assertEqual(summary.call_count, 0)
+        # A genuine 120k-token history still exceeds the 82% threshold.
+        history[0]["content"] = "a" * 400000
+        original = summary.text_chat
+
+        async def steer_during_summary(**kwargs):
+            if summary.call_count == 0:
+                self.assertIsNotNone(runner.follow_up(message_text="one more thing"))
+            return await original(**kwargs)
+
+        summary.text_chat = steer_during_summary
+        await step(history, False)
+        self.assertEqual(summary.call_count, 1)
+
     async def test_compressor_layered_preflight_vs_sent_failure_preserves_history(self) -> None:
         history = [
             Message(role="user", content="Old turn 1"),
@@ -462,10 +581,12 @@ class TestHostCompatCompressorAndFallback(unittest.IsolatedAsyncioTestCase):
     async def test_tool_loop_runner_func_tool_clearing_and_streaming_fallback_contracts(
         self,
     ) -> None:
-        async def _collect_runner(primary: Provider, fallback: Provider) -> list[LLMResponse]:
+        async def _collect_runner(
+            primary: Provider, fallback: Provider, prompt: str = "hi"
+        ) -> list[LLMResponse]:
             runner = ToolLoopAgentRunner()
             req = ProviderRequest(
-                prompt="hi",
+                prompt=prompt,
                 session_id="runner-s1",
                 func_tool=ToolSet([FunctionTool(name="dummy", description="d", parameters={})]),
             )
@@ -474,7 +595,7 @@ class TestHostCompatCompressorAndFallback(unittest.IsolatedAsyncioTestCase):
                 request=req,
                 run_context=ContextWrapper(
                     context=None,
-                    messages=[Message(role="user", content="hi")],
+                    messages=[Message(role="user", content=prompt)],
                 ),
                 tool_executor=BaseFunctionToolExecutor(),
                 agent_hooks=BaseAgentRunHooks(),
@@ -487,6 +608,18 @@ class TestHostCompatCompressorAndFallback(unittest.IsolatedAsyncioTestCase):
             if not hasattr(runner, "_message_indices"):
                 runner._message_indices = {}
             return [r async for r in runner._iter_llm_responses_with_fallback()]
+
+        with tempfile.TemporaryDirectory() as td:
+            provider, procs, _ = _build_host_provider(
+                Path(td), lambda i: _HostFakeProc(8950 + i, lambda *_: self.fail("write"))
+            )
+            try:
+                fallback = _RecordingFallbackProvider()
+                await _collect_runner(provider, fallback, "群" * 61000)
+                self.assertEqual(fallback.call_count, 1)
+                self.assertEqual(procs[0].stdin_lines, [])
+            finally:
+                await provider.terminate()
 
         # 1. Post-chunk failure -> role="err" terminal, fallback called 0 times
         with tempfile.TemporaryDirectory() as td1:

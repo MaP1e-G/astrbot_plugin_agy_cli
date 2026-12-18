@@ -16,6 +16,7 @@ from astrbot.api import logger
 from astrbot.api.provider import LLMResponse, Provider
 from astrbot.core.message.message_event_result import MessageChain
 
+from . import native_turn
 from .attachment_sources import acquire_attachment_sources, release_attachment_sources
 from .bridge_context import BridgeContext, consume_context
 from .cli_exec import (
@@ -225,8 +226,8 @@ class AgyCliProvider(Provider):
         self._key = key
 
     async def initialize(self) -> None:
-        """No-op initialize; never pre-spawns agy subprocesses."""
-        return None
+        if self._config_store.get().prewarm_enabled:
+            self._pool.schedule_startup(self.provider_config)
 
     async def terminate(self) -> None:
         """Close all warm and in-flight agy subprocesses owned by this provider instance."""
@@ -277,7 +278,7 @@ class AgyCliProvider(Provider):
             return self._fallback_models()
 
         proxy = str(self.provider_config.get("proxy") or "").strip()
-        env = build_subprocess_env(proxy)
+        env = build_subprocess_env(proxy, disable_auto_update=runtime_cfg.disable_auto_update)
 
         try:
             returncode, stdout_text, stderr_text = await self._models_runner(
@@ -358,22 +359,27 @@ class AgyCliProvider(Provider):
 
         return _send_progress
 
-    @staticmethod
-    def _canonicalize_session_id(session_id: str | None, persist: bool) -> str | None:
+    def _turn_identity(
+        self, session_id, persist, conversation_id, abort_signal
+    ) -> tuple[str | None, BridgeContext | None]:
         if not persist or not session_id:
-            return session_id
-        return resolve_canonical_session_id(session_id)
-
-    def _turn_bridge(self, session_id: str | None, persist: bool) -> BridgeContext | None:
+            return session_id, None
         runtime = self._config_store.get()
-        if not persist or not session_id or not runtime.bridge_enabled:
-            return None
-        ctx = consume_context(session_id)
-        if ctx is None or ctx.service is None or not ctx.service.url:
-            return None
-        if ctx.chat_identity(allow_group=runtime.bridge_allow_group_chat) is None:
-            return None
-        return ctx
+        native = native_turn.claim(self, session_id, conversation_id, abort_signal)
+        if native is None:
+            session_id = resolve_canonical_session_id(session_id)
+            ctx = consume_context(session_id) if runtime.bridge_enabled else None
+        else:
+            session_id, ctx = native
+        if (
+            not runtime.bridge_enabled
+            or ctx is None
+            or ctx.service is None
+            or not ctx.service.url
+            or ctx.chat_identity(allow_group=runtime.bridge_allow_group_chat) is None
+        ):
+            return session_id, None
+        return session_id, ctx
 
     async def text_chat(
         self,
@@ -415,17 +421,27 @@ class AgyCliProvider(Provider):
                         count=len(image_urls),
                     )
                     return LLMResponse(role="assistant", completion_text="")
-        effective_session_id = self._canonicalize_session_id(session_id, persist)
+        effective_session_id, bridge = self._turn_identity(
+            session_id, persist, conversation_id, abort_signal
+        )
 
+        offset, resumed, progress = 0, None, None
+        if persist and prompt is None:
+            contexts, offset, resumed, progress = native_turn.steering_input(
+                self, session_id, conversation_id, abort_signal, contexts
+            )
         source_binding = acquire_attachment_sources(
             effective_session_id,
             conversation_id=conversation_id,
             prompt=prompt,
-            contexts=contexts,
+            contexts=contexts[:-offset] if offset and resumed else contexts,
+            resumed=resumed,
             extra_user_content_parts=extra_user_content_parts,
             conversation_id_supplied="conversation_id" in kwargs or "conversation" in kwargs,
         )
         try:
+            if progress is None:
+                progress = self._build_progress_sender(effective_session_id, persist)
             response = await self._pool.run_turn(
                 provider_id=provider_id,
                 provider_config=self.provider_config,
@@ -435,6 +451,11 @@ class AgyCliProvider(Provider):
                 image_urls=image_urls,
                 audio_urls=audio_urls,
                 attachment_sources=source_binding.sources if source_binding else (),
+                proactive_attachments=native_turn.proactive_attachments(
+                    self, session_id, conversation_id, abort_signal, source_binding
+                )
+                if persist and prompt is None
+                else (),
                 attachment_notices=source_binding.notices if source_binding else (),
                 attachment_notice_origins=source_binding.resolved_notice_origins()
                 if source_binding
@@ -446,14 +467,20 @@ class AgyCliProvider(Provider):
                     source_binding.conversation_id if source_binding else conversation_id
                 ),
                 contexts=contexts,
+                attachment_offset=offset if source_binding and resumed else 0,
                 system_prompt=system_prompt,
                 model=effective_model,
                 extra_user_content_parts=extra_user_content_parts,
                 request_max_retries=request_max_retries,
                 abort_signal=abort_signal,
                 persist=persist,
-                on_progress_text=self._build_progress_sender(effective_session_id, persist),
-                bridge_context=self._turn_bridge(effective_session_id, persist),
+                on_progress_text=progress,
+                bridge_context=bridge,
+                debounce_seconds=native_turn.debounce_delay(
+                    self, session_id, conversation_id, abort_signal
+                )
+                if persist and session_id
+                else 0,
                 is_stream=False,
             )
             if response.role == "err":
@@ -464,6 +491,10 @@ class AgyCliProvider(Provider):
             release_attachment_sources(source_binding)
             return response
         except asyncio.CancelledError:
+            if persist:
+                native_turn.preserve_for_steering(
+                    self, session_id, conversation_id, abort_signal, source_binding, progress
+                )
             release_attachment_sources(source_binding)
             raise
         except Exception as exc:
@@ -496,15 +527,23 @@ class AgyCliProvider(Provider):
         """Execute a streaming turn via AgyProcessPool."""
         del func_tool, tool_calls_result, tool_choice
         conversation_id, abort_signal, persist = self._extract_turn_kwargs(kwargs)
-        effective_session_id = self._canonicalize_session_id(session_id, persist)
+        effective_session_id, bridge = self._turn_identity(
+            session_id, persist, conversation_id, abort_signal
+        )
         provider_id = str(self.provider_config.get("id") or "agy_cli")
         effective_model = (model or "").strip() or self.get_model()
 
+        offset, resumed, progress = 0, None, None
+        if persist and prompt is None:
+            contexts, offset, resumed, progress = native_turn.steering_input(
+                self, session_id, conversation_id, abort_signal, contexts
+            )
         source_binding = acquire_attachment_sources(
             effective_session_id,
             conversation_id=conversation_id,
             prompt=prompt,
-            contexts=contexts,
+            contexts=contexts[:-offset] if offset and resumed else contexts,
+            resumed=resumed,
             extra_user_content_parts=extra_user_content_parts,
             conversation_id_supplied="conversation_id" in kwargs or "conversation" in kwargs,
         )
@@ -519,6 +558,11 @@ class AgyCliProvider(Provider):
                     image_urls=image_urls,
                     audio_urls=audio_urls,
                     attachment_sources=source_binding.sources if source_binding else (),
+                    proactive_attachments=native_turn.proactive_attachments(
+                        self, session_id, conversation_id, abort_signal, source_binding
+                    )
+                    if persist and prompt is None
+                    else (),
                     attachment_notices=source_binding.notices if source_binding else (),
                     attachment_notice_origins=source_binding.resolved_notice_origins()
                     if source_binding
@@ -530,6 +574,7 @@ class AgyCliProvider(Provider):
                         source_binding.conversation_id if source_binding else conversation_id
                     ),
                     contexts=contexts,
+                    attachment_offset=offset if source_binding and resumed else 0,
                     system_prompt=system_prompt,
                     model=effective_model,
                     extra_user_content_parts=extra_user_content_parts,
@@ -537,7 +582,12 @@ class AgyCliProvider(Provider):
                     abort_signal=abort_signal,
                     persist=persist,
                     on_progress_text=None,
-                    bridge_context=self._turn_bridge(effective_session_id, persist),
+                    bridge_context=bridge,
+                    debounce_seconds=native_turn.debounce_delay(
+                        self, session_id, conversation_id, abort_signal
+                    )
+                    if persist and session_id
+                    else 0,
                     is_stream=True,
                 )
             ) as stream:
@@ -552,6 +602,10 @@ class AgyCliProvider(Provider):
                     yield chunk
             release_attachment_sources(source_binding)
         except (asyncio.CancelledError, GeneratorExit):
+            if persist:
+                native_turn.preserve_for_steering(
+                    self, session_id, conversation_id, abort_signal, source_binding, progress
+                )
             release_attachment_sources(source_binding)
             raise
         except Exception as exc:

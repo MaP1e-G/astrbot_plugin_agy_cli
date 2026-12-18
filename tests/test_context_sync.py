@@ -349,6 +349,56 @@ def test_warm_miss_triggers_on_new_reset_persona_truncation_model_and_stateless(
     )
 
 
+async def test_image_outline_only_in_current_turn(tmp_path):
+    from agy_provider.media import ImageBudget, ImageStats
+
+    media = MediaCacheManager(tmp_path / "media")
+    placeholder = {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "[图片]"},
+            {"type": "text", "text": "\n<system_reminder>steer</system_reminder>"},
+        ],
+    }
+
+    def plan(*messages):
+        return plan_context_sync(
+            build_sync_payload(contexts=list(messages)),
+            session_id="s",
+            conversation_id=None,
+            current_config_sig="sig",
+            max_turns_per_session=80,
+            warm_session=None,
+        )
+
+    stats = ImageStats()
+    current = plan(placeholder)
+    output = await render_prompt_for_agy(
+        current, media, image_budget=ImageBudget(None, stats=stats)
+    )
+    assert "请勿猜测文件名" in output and "重新发送" in output
+    assert "未开放" not in output and not media.ingested_count and not stats.received
+    denied = await render_prompt_for_agy(current, media, image_budget=ImageBudget(0))
+    assert "未开放图片理解" in denied
+    history = plan(
+        placeholder,
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "请解释 [图片] 这个词"},
+    )
+    assert "请勿猜测文件名" not in await render_prompt_for_agy(history, media)
+    real = plan(
+        {
+            "role": "user",
+            "content": [
+                *placeholder["content"],
+                {"type": "image_url", "image_url": {"url": _make_png_data_uri()}},
+            ],
+        }
+    )
+    assert "请勿猜测文件名" not in await render_prompt_for_agy(real, media)
+    assert media.ingested_count == 1
+
+
 async def test_render_prompt_for_agy_ingests_only_sent_turns_and_filters_checkpoints(
     tmp_path: Path,
 ) -> None:

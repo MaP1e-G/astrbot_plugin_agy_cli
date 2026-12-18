@@ -1,3 +1,5 @@
+import { processForm, setupProcesses } from "./processes.js";
+import { scheduleForm, setupSchedule } from "./scheduling.js";
 import { $, btn, deny, esc, fields, icon, inherit, inventory, nameOf, options, row, t } from "./fields.js";
 
 const sdk = window.AstrBotPluginView;
@@ -12,6 +14,7 @@ const choices = () => draft.profiles.map(p => [p.id, p.name]);
 const profileName = id => draft.profiles.find(p => p.id === id)?.name ?? inherit();
 let saved, draft, catalog, templates, health, selected, searchSupport, saving = false, tab = 0, requestId = 0;
 let generation, repairToken;
+let page = "app";
 
 async function request(promise) {
   let timer;
@@ -24,13 +27,18 @@ async function request(promise) {
   }
 }
 
-function errorText(e) {
+function errorText(e, key="app") {
   const msg = String(e.message);
   if (/404|not found/i.test(msg)) return t("未找到权限管理接口，请检查插件状态及 AstrBot 版本。", "Permission API unavailable. Check the plugin and AstrBot version.");
   if (/timeout/i.test(msg)) return t("控制台响应超时。若刚才尝试保存，请先核对修订号。", "Dashboard timeout. Check the revision before retrying a save.");
   if (/409|conflict/.test(msg)) return t("版本冲突。草稿已保留，请核对后重新载入。", "Version conflict. Review your draft before reloading.");
   if (/403|401|forbidden/.test(msg)) return t("请使用 Dashboard 管理员账号登录。", "Sign in as a Dashboard administrator.");
-  if (/400|413|invalid_policy|too_large/.test(msg)) return t("请检查规则、配置绑定、名单来源和草稿大小。", "Check rules, bindings, tool origins and draft size.");
+  if (/400|413|invalid_|too_large/.test(msg)) {
+    if (key==="processes") return t("请检查进程上限、启动清单和排除名单。","Check process limits, startup entries and exclusions.");
+    if (key==="schedule") return t("请检查防抖时间和配置文件覆盖设置。","Check delay limits and configuration overrides.");
+    return t("请检查规则、配置绑定、名单来源和草稿大小。", "Check rules, bindings, tool origins and draft size.");
+  }
+  if (key==="schedule") return t("无法读写会话调度文件，请检查 scheduling.json 和插件数据目录权限。","Cannot access scheduling.json. Check the plugin data directory permissions.");
   return t("无法完成请求，请检查插件状态后重试。", "Request failed. Check the plugin and retry.");
 }
 
@@ -116,9 +124,6 @@ function render() {
       `data-i="${i}" aria-pressed="${item === p}"`);
   }).join("");
   app.innerHTML = `
-    <header><div class="flex"><h1>AGY CLI</h1><span>${t("权限策略", "Permissions")}</span></div>
-      <div class="actions">${btn("reload", t("重新载入", "Reload"))}
-      ${btn("bind", t("配置绑定", "Bindings"), "")}${btn("preview", t("生效预览", "Preview"), "")}</div></header>
     ${note(state[health])}
     <div class="layout"><aside><div class="row">
       <h2>${t("策略", "Policies")} · ${draft.profiles.length}</h2>
@@ -141,7 +146,96 @@ function render() {
         ${btn("save", t("保存全部", "Save all"), "primary", 'id="save"')}</div></footer>
     </main></div>`;
   if (p) for (const k of tools) inventory(k, p, catalog[k]);
+  header();
   refresh();
+}
+
+function header() {
+  const pages = [["app",t("权限策略","Permissions")],["processes",t("进程管理","Processes")],["schedule",t("会话调度","Scheduling")]];
+  const top = $("top");
+  top.hidden = false;
+  top.innerHTML = `<div class="flex"><h1>AGY CLI</h1>
+    <div class="pages" role="group" aria-label="${t("管理页面","Dashboard pages")}">
+      ${pages.map(([key,name])=>btn(key,name,"",`aria-pressed="${key===page}"`)).join("")}
+    </div></div>
+    <div class="actions">${btn("reload",t("重新载入","Reload"))}
+      ${page === "app" ? btn("bind", t("配置绑定","Bindings"), "") + btn("preview", t("生效预览","Preview"), "") : ""}
+    </div>`;
+}
+
+function changePage(next) {
+  if (page === next) return;
+  const keyboard = $("top").querySelector("button:focus-visible");
+  $(page).hidden = true;
+  page = next;
+  $(page).hidden = false;
+  $("status").textContent = "";
+  header();
+  if (keyboard) $("top").querySelector("[aria-pressed=true]").focus({preventScroll:true});
+  window.scrollTo(0,0);
+  if (page !== "app" && !$(page).dataset.edited) loadSettings(page);
+}
+
+async function loadSettings(key) {
+  const panel = $(key);
+  saving = true;
+  panel.inert = true;
+  panel.setAttribute("aria-busy","true");
+  $("status").textContent = t("正在载入…","Loading…");
+  try {
+    const [state, data] = await request(Promise.all([
+      sdk.apiGet("permissions/"+key),sdk.apiGet("permissions/catalog")
+    ]));
+    showSettings(key,state,data);
+    $("status").textContent = "";
+  } catch(e) {
+    $("status").textContent = errorText(e, key);
+  } finally {
+    panel.inert = saving = false;
+    panel.setAttribute("aria-busy","false");
+  }
+}
+
+function showSettings(key, state, data) {
+  const panel = $(key);
+  const process = key === "processes";
+  const label = process ? t("保存进程设置","Save process settings") : t("保存调度设置","Save schedule");
+  delete panel.dataset.edited;
+  panel.innerHTML = `<form>
+    ${process ? processForm(state,data) : scheduleForm(state,data)}
+    <footer><div><small>${t("仅保存本页设置","Saves this page only")}</small>
+    <p id="${key}-error" class="warn" role="alert"></p></div>
+    <div class="actions"><button type="button" class="undo" disabled>${t("撤销修改","Undo changes")}</button>
+    <button class="primary">${label}</button></div></footer></form>`;
+  const form = panel.querySelector("form");
+  const undo = form.querySelector(".undo");
+  const read = process ? setupProcesses(state, data) : setupSchedule(state);
+  const mark = () => {
+    panel.dataset.edited = "true";
+    undo.disabled = false;
+    form.querySelector("footer small").textContent = t("未保存 · 仅保存本页设置","Unsaved · This page only");
+  };
+  form.oninput = form.onchange = mark;
+  form.onclick = e => {
+    if (e.target.closest("[data-preset],#startupAdd,[data-remove]")) mark();
+  };
+  undo.onclick = () => showSettings(key,state,data);
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (saving || form.querySelector(".primary").disabled) return;
+    saving = panel.inert = true;
+    try {
+      const endpoint = process ? "process-save" : "schedule-save";
+      const body = process ? {revision:state.revision,settings:read()} : read();
+      const updated = await request(sdk.apiPost("permissions/"+endpoint,body));
+      showSettings(key, updated, data);
+      panel.querySelector("footer small").textContent = t("已保存","Saved");
+    } catch(e) {
+      $(key+"-error").textContent = errorText(e, key);
+    } finally {
+      saving = panel.inert = false;
+    }
+  };
 }
 
 function dialog(title, content, handler, label = t("确定", "Confirm")) {
@@ -464,6 +558,12 @@ document.addEventListener("click", e => {
   if (!button || saving) return;
   const {action, i, key, value, name} = button.dataset;
   if (action === "close") return modal.close();
+  if (["app","processes","schedule"].includes(action)) return changePage(action);
+  if (action === "reload" && page !== "app") {
+    const reload = () => { modal.close(); loadSettings(page); };
+    if (!$(page).dataset.edited) return reload();
+    return dialog(t("放弃本页未保存的修改？","Discard unsaved changes on this page?"), "", reload);
+  }
   if (action === "reload" || action === "reset") {
     const apply = () => {
       modal.close();

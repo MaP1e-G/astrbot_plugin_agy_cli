@@ -17,7 +17,7 @@ from pathlib import Path
 
 from astrbot.api import logger
 
-from .cli_exec import resolve_agy_command, windows_no_window_kwargs
+from .cli_exec import build_subprocess_env, resolve_agy_command, windows_no_window_kwargs
 from .config import AgyProviderError
 from .permissions import PermissionDecision
 from .security import _is_symlink_or_junction
@@ -73,12 +73,15 @@ def support(decision: PermissionDecision, model: str, *, sandbox: bool = False) 
 
 
 @lru_cache(maxsize=8)
-def _report_version(executable: str, inode: int, size: int, mtime: int) -> None:
+def _report_version(
+    executable: str, inode: int, size: int, mtime: int, disable_auto_update: bool
+) -> None:
     """Advisory only. Cache by file identity so upgrades are noticed at the same path."""
     version = None
     try:
         result = subprocess.run(
             [executable, "--version"],
+            env=build_subprocess_env(disable_auto_update=disable_auto_update),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -99,7 +102,7 @@ def _report_version(executable: str, inode: int, size: int, mtime: int) -> None:
         )
 
 
-def verified_executable(config: str) -> str | None:
+def verified_executable(config: str, *, disable_auto_update: bool = True) -> str | None:
     try:
         cmd = resolve_agy_command(config)
         if len(cmd) != 1:
@@ -113,7 +116,9 @@ def verified_executable(config: str) -> str | None:
         # Concurrent first turns must not launch duplicate probes or duplicate warnings.
         with _PROBE_LOCK:
             info = path.stat()
-            _report_version(str(path), info.st_ino, info.st_size, info.st_mtime_ns)
+            _report_version(
+                str(path), info.st_ino, info.st_size, info.st_mtime_ns, disable_auto_update
+            )
         return str(path)
     except (OSError, ValueError, subprocess.SubprocessError, AgyProviderError):
         pass

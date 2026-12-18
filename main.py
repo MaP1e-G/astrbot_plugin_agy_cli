@@ -18,7 +18,7 @@ from astrbot.api.star import Context, Star
 from astrbot.core.provider.register import provider_cls_map, provider_registry
 
 if __package__:
-    from .agy_provider import bridge_context, permission_source
+    from .agy_provider import bridge_context, native_turn, permission_source
     from .agy_provider.attachment_sources import (
         bind_attachment_sources,
         clear_attachment_sources,
@@ -42,9 +42,10 @@ if __package__:
         clear_active_llm_event,
         clear_canonical_session,
     )
+    from .agy_provider.scheduling import ScheduleStore
     from .agy_provider.security import prune_bridge_workspaces
 else:
-    from agy_provider import bridge_context, permission_source
+    from agy_provider import bridge_context, native_turn, permission_source
     from agy_provider.attachment_sources import (
         bind_attachment_sources,
         clear_attachment_sources,
@@ -68,6 +69,7 @@ else:
         clear_active_llm_event,
         clear_canonical_session,
     )
+    from agy_provider.scheduling import ScheduleStore
     from agy_provider.security import prune_bridge_workspaces
 
 
@@ -165,6 +167,8 @@ class Main(Star):
             await self._initialize()
 
     async def _stop_bridge(self) -> None:
+        if RUNTIME_CONFIG_STORE.bridge_service is self._bridge:
+            RUNTIME_CONFIG_STORE.bridge_service = None
         if self._bridge is not None:
             await self._bridge.stop()
             self._bridge = None
@@ -175,6 +179,7 @@ class Main(Star):
         if self._policies:
             await asyncio.to_thread(self._policies.close)
         self._policies = await asyncio.to_thread(PermissionStore, plugin_data_dir)
+        RUNTIME_CONFIG_STORE.schedule = await asyncio.to_thread(ScheduleStore, plugin_data_dir)
         RUNTIME_CONFIG_STORE.permissions = permission_source.PermissionRuntime(
             self._policies, self.context
         )
@@ -187,6 +192,7 @@ class Main(Star):
                 RUNTIME_CONFIG_STORE,
                 self._iter_managed_providers,
                 plugin_data_dir,
+                plugin_config=self.config,
             ).register()
         except Exception as exc:
             logger.warning("AGY CLI 管理页不可用 (%s)", type(exc).__name__)
@@ -218,6 +224,7 @@ class Main(Star):
             await self._bridge.start(
                 len(runtime_cfg.enabled_bridge_tools), len(runtime_cfg.enabled_group_bridge_tools)
             )
+            RUNTIME_CONFIG_STORE.bridge_service = self._bridge
         await self._call_log_service.start(
             runtime_cfg,
             data_dir=plugin_data_dir,
@@ -388,12 +395,16 @@ class Main(Star):
 
         @filter.on_agent_begin()
         async def on_agy_agent_begin(self, event: AstrMessageEvent, run_context: Any) -> None:
+            bridge = None
             if RUNTIME_CONFIG_STORE.get().bridge_enabled:
                 if not bridge_context.matches_event(event):
                     bridge_context.capture_request(
                         event, None, self.context, self._review_enabled(event), self._bridge
                     )
-                bridge_context.capture_run(event, run_context)
+                bridge = bridge_context.capture_run(event, run_context)
+            if native_turn.begin(event, run_context, bridge, _is_managed_inst):
+                clear_canonical_session()
+                bridge_context.clear_context()
 
     if hasattr(filter, "on_agent_done"):
 
@@ -401,6 +412,7 @@ class Main(Star):
         async def on_agy_agent_done(
             self, event: AstrMessageEvent, run_context: Any, resp: Any
         ) -> None:
+            native_turn.end(run_context)
             permission_source.clear_event()
             clear_canonical_session()
             bridge_context.clear_context()
@@ -500,6 +512,9 @@ class Main(Star):
             if st.get("group_bridge_tools_overridden"):
                 group_tools = ", ".join(st.get("enabled_group_bridge_tools") or ()) or "(none)"
                 mcp_override_suffix += f" group_bridge_tools={group_tools}"
+            standby = pool_st.get("standby", {})
+            if runtime_cfg.prewarm_enabled and standby:
+                mcp_override_suffix += f" standby={standby['ready']} starting={standby['starting']}"
             lines.append(
                 f"- [{st['id']}] model={st['model'] or '(default)'} "
                 f"modalities={st['modalities']} warm={pool_st['warm_count']} "

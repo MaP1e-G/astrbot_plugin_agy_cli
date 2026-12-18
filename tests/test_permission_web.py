@@ -35,6 +35,77 @@ def api(tmp_path):
     )
 
 
+class DashboardConfig(dict):
+    async def save_config_async(self, patch):
+        self.update(patch)
+
+
+async def test_session_schedule_is_independent_and_revision_checked(api):
+    from agy_provider.scheduling import ScheduleStore
+
+    api.runtime.schedule = ScheduleStore(api.data_dir)
+    assert (await api.handle("schedule", "guest"))[0] == 403
+    code, state = await api.handle("schedule", "owner")
+    assert code == 200 and not state["default"]["enabled"]
+    state["overrides"]["club"] = dict(state["default"], enabled=True, wait_ms=1500)
+
+    async def save(body):
+        return await api.handle("schedule-save", "owner", json.dumps(body).encode())
+
+    for value in (True, 40, -100, 11000, 1500.5):
+        assert (await save(dict(state, default=dict(state["default"], wait_ms=value))))[0] == 400
+    assert (await save(dict(state, overrides={"missing": state["default"]})))[0] == 400
+    code, updated = await save(state)
+    assert code == 200 and updated["revision"] == 1
+    assert (await save(state))[0] == 409
+    assert api.store.state.policies.revision == 0
+    assert api.runtime.generation == 0
+    assert ScheduleStore(api.data_dir).state.overrides["club"].wait_ms == 1500
+    updated["overrides"] = {}
+    assert (await save(updated))[0] == 200
+    assert not ScheduleStore(api.data_dir).state.overrides
+
+
+async def test_process_settings(api):
+    config = DashboardConfig(pool_and_reliability={"max_turns_per_session": 55}, secret="SECRET")
+    api.plugin_config = config
+    assert (await api.handle("processes", "guest"))[0] == 403
+    code, data = await api.handle("processes", "owner")
+    assert code == 200 and "SECRET" not in json.dumps(data)
+    data.pop("counts")
+    values = data["settings"]
+    values.update(prewarm_enabled=True, prewarm_startup=["group|club|p"], prewarm_capacity=1)
+
+    async def post(**changes):
+        payload = {**data, "settings": {**values, **changes}}
+        return (await api.handle("process-save", "owner", json.dumps(payload).encode()))[0]
+
+    assert await post(executable="other") == 400
+    assert await post(prewarm_excluded=["p"]) == 400
+    assert await post(prewarm_capacity=True) == 400
+    assert await post(prewarm_startup=["group|unknown|p"]) == 400
+    assert await post(prewarm_startup=["group||p", "private||p"]) == 400
+    assert await post() == 200
+    assert config["pool_and_reliability"]["max_turns_per_session"] == 55
+    assert api.runtime.get().prewarm_startup == ("group|club|p",)
+    assert await post() == 409
+
+
+async def test_process_save_failure_keeps_runtime(api):
+    class Fail(DashboardConfig):
+        async def save_config_async(self, patch):
+            self.update(patch)
+            raise OSError
+
+    api.plugin_config = Fail(pool_and_reliability={"idle_ttl_seconds": 7200})
+    _, data = await api.handle("processes", "owner")
+    data.pop("counts")
+    data["settings"]["idle_ttl_seconds"] = 0
+    assert (await api.handle("process-save", "owner", json.dumps(data).encode()))[0] == 503
+    assert api.runtime.get().idle_ttl_seconds == 7200
+    assert api.plugin_config["pool_and_reliability"]["idle_ttl_seconds"] == 7200
+
+
 async def test_dashboard(api):
     for who in [None, "guest", "api_key:1"]:
         assert (await api.handle("state", who))[0] == 403
@@ -181,7 +252,9 @@ async def test_search_preview_never_launches_cli(api, monkeypatch, model):
     from agy_provider.permissions import template_rules
 
     monkeypatch.setattr(search_guard, "WINDOWS", True)
-    monkeypatch.setattr(search_guard, "verified_executable", lambda _: pytest.fail("CLI started"))
+    monkeypatch.setattr(
+        search_guard, "verified_executable", lambda *a, **kw: pytest.fail("CLI started")
+    )
     api.providers()[0].provider_config["model"] = model
     _, state = await api.handle("state", "owner")
     assert "models" not in state["search_support"]
@@ -203,3 +276,57 @@ async def test_search_preview_never_launches_cli(api, monkeypatch, model):
     monkeypatch.setattr(type(hooks), "is_symlink", lambda p: p == hooks or original(p))
     status, preview = await api.handle("preview", "owner", request)
     assert status == 200 and preview["search_status"] == "local_hooks"
+
+
+async def test_schedule_refresh_and_confirmed_repair(api):
+    from agy_provider.scheduling import ScheduleStore
+
+    store = api.runtime.schedule = ScheduleStore(api.data_dir)
+
+    async def get():
+        code, data = await api.handle("schedule", "owner")
+        assert code == 200
+        return data
+
+    async def save(data):
+        return await api.handle("schedule-save", "owner", json.dumps(data).encode())
+
+    old = await get()
+    external = {k: old[k] for k in ("default", "overrides", "revision")}
+    external = dict(external, default=dict(old["default"], enabled=True))
+    store.path.write_text(json.dumps(external))
+    fresh = await get()
+    assert fresh["default"]["enabled"] and store.state.default.enabled
+    assert (await save(old))[0] == 409
+    store.path.write_bytes(b"broken")
+    damaged = await get()
+    assert damaged["damaged"] and not store.state.default.enabled
+    assert (await save(damaged))[0] == 409
+    assert store.path.read_bytes() == b"broken"
+    store.path.write_bytes(b"changed")
+    assert (await save(dict(damaged, confirm_repair=True)))[0] == 409
+    assert not list(api.data_dir.glob("scheduling.*.bak"))
+    code, result = await save(dict(await get(), confirm_repair=True))
+    assert code == 200 and not result["damaged"] and result["revision"] == 1
+    (backup,) = api.data_dir.glob("scheduling.*.bak")
+    assert backup.read_bytes() == b"changed"
+    assert result == await get()
+
+
+@pytest.mark.parametrize("row", ["broken", "bad||p", "group||", "group||p"])
+async def test_disabled_standby_allows_removing_legacy_errors(api, row):
+    from dataclasses import replace
+
+    api.plugin_config = DashboardConfig()
+    api.runtime.update(replace(api.runtime.get(), prewarm_startup=(row,), prewarm_excluded=("p",)))
+
+    async def save(**changes):
+        _, state = await api.handle("processes", "owner")
+        state.pop("counts")
+        state["settings"].update(**changes)
+        return await api.handle("process-save", "owner", json.dumps(state).encode())
+
+    assert await save(prewarm_enabled=True) == (400, {"error": "invalid_processes"})
+    assert (await save(idle_ttl_seconds=5))[0] == 200
+    assert (await save(prewarm_startup=[]))[0] == 200
+    assert (await save(prewarm_startup=[row]))[0] == 400

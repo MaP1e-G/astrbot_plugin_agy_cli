@@ -31,6 +31,8 @@ If `agy models` prints available models, your CLI installation and authenticatio
 
 ## 2. Install the Plugin
 
+**Recommended**: Install from AstrBot's plugin marketplace, or choose **Install from file** and upload the plugin ZIP. After enabling the plugin, refresh the WebUI and confirm **Extensions → AGY CLI** appears in the menu — then jump straight to [model setup](#provider). The two manual options below are for custom deployments or local development.
+
 ### Option A: Copy or Clone into AstrBot Plugins Directory
 
 Place this repository under AstrBot's plugin directory:
@@ -41,11 +43,11 @@ Place this repository under AstrBot's plugin directory:
 
 - On **AstrBot Desktop (Windows)**, the default path is `%USERPROFILE%\.astrbot\data\plugins\astrbot_plugin_agy_cli`.
 
-### Option B — Windows directory junction for local development
+### Option B: Windows Directory Junction for Local Development
 
-> AstrBot 4.30.3 skips dashboard pages that resolve outside the plugins directory. For **Extensions → AGY CLI**, use Option A or install the ZIP archive. If you already use a junction, disable the plugin and remove the junction before installing the ZIP.
+> **Note**: AstrBot 4.30.3 skips dashboard pages whose resolved path lies outside the plugins directory. If you need the **Extensions → AGY CLI** page, use Option A or install from the ZIP archive instead. If you already have a junction in place, disable the plugin and remove the junction before installing the ZIP.
 
-Open Command Prompt (cmd.exe) in the root of your checkout and run the following command. The junction path in the plugins directory must not already exist.
+Open Command Prompt (`cmd.exe`) in the root of your repository checkout and run the command below (make sure no directory with that name already exists in the plugins folder):
 
 ```bat
 mklink /J "%USERPROFILE%\.astrbot\data\plugins\astrbot_plugin_agy_cli" "%CD%"
@@ -57,6 +59,7 @@ To unmount, disable the plugin in AstrBot WebUI first, then use Command Prompt t
 
 ---
 
+<a id="provider"></a>
 ## 3. Configure the Chat Provider
 
 1. In AstrBot WebUI, go to **Model Providers → Chat Completion → Add Provider**.
@@ -69,13 +72,15 @@ To unmount, disable the plugin in AstrBot WebUI first, then use Command Prompt t
    - Click fetch models (calls `agy models`) or enter a model slug manually (e.g. `gemini-4-hydrogen-high`, `gemini-3.8-flash`).
    - Effort suffixes (`-low` / `-medium` / `-high` / `-xhigh` / `-max`) are detected automatically to prevent conflicts with global `--effort`.
    - Keep `["text", "image"]` in `modalities` if you want vision support (unsupported V1 flags like `audio` / `tool_use` are clamped automatically at runtime without mutating saved config).
-5. Save and select the new `agy_cli` model in AstrBot's **Agent / Default Chat Model** settings.
+5. Save the provider, then open your target configuration profile, select the AGY model under **AI → Model → Chat model**, and save (older AstrBot versions place the default chat model under Agent settings).
+
+> **Planning to share the bot in groups or with other users?** Installing the plugin does not create or bind permission policies automatically. Before opening access, follow the [group and private chat example](usage.md#bind).
 
 ---
 
 ## 4. Recommended Optional Settings
 
-Open **Plugins → Antigravity CLI Provider → Configuration**. The WebUI organizes 41 options into 7 collapsible groups. The [Configuration Reference](configuration.md) covers all options. The following settings are commonly adjusted.
+Open **Plugins → Antigravity CLI Provider → Configuration**. Settings are organized into 7 groups with a separate read-only guide in the WebUI (see the [Configuration Reference](configuration.md) for every option). For initial setup, focus on these commonly adjusted fields:
 
 - **`executable`**: Defaults to `"auto"` (probes `PATH` and Windows `%LOCALAPPDATA%\agy\bin\agy.exe`); set an absolute path if installed elsewhere.
 - **`workspace_dir`**: Leave blank to use `<plugin_data_dir>/workspace`. **Never point this at AstrBot `data/` or a project directory** — startup refuses any workspace root containing entries other than `.media_cache` and `.agents`.
@@ -93,20 +98,20 @@ Open **Plugins → Antigravity CLI Provider → Configuration**. The WebUI organ
    /agy status
    ```
 
-   Verify managed providers, clamped `modalities`, warm process count (`warm=1` with incrementing `turns` after consecutive messages), circuit breaker state (`CLOSED`), and `enabled_mcp_servers`.
-3. **Vision & long-screenshot test**: Send an image, tall screenshot, or QQ forwarded message bundle. If you ever want to reset warm processes, run `/agy reset` as an admin.
+   Confirm your target provider is loaded, effective `modalities` look right, and the circuit breaker state is healthy (`CLOSED`). The `warm` number shows the total warm sessions across this instance; to verify whether consecutive turns in the same chat reuse the same `pid`, check the [local call logs](faq.md#logs).
+3. **Optional vision test**: Once both your model and active policy allow images, send a non-sensitive test image and follow the [verification steps](usage.md#verify) to check the active policy and image counts.
 
 ---
 
 ## 6. Known Limitations and Troubleshooting
 
 - **Support scope**: This release is developed and verified exclusively for **Windows + QQBot**; it has not been tested on Linux or other messaging adapters.
-- **Brief console window flash on Windows cold starts (after ≥15 minutes)**:
-  - The plugin already applies `CREATE_NO_WINDOW` and `SW_HIDE` to `agy` and `taskkill`, and recommends `pythonw.exe` in `.agents/mcp_config.json` for local MCP servers, so regular warm turns and cold starts within 15 minutes do not open console windows.
-  - However, `agy.exe` includes a built-in background auto-updater (`auto_updater`) with a 15-minute cooldown. On the first cold start after ≥15 minutes (such as `/new`, warm-pool eviction, or stateless image captioning), `agy.exe` spawns a detached background update subprocess outside the hidden console, which briefly flashes a console window and may momentarily steal focus on Windows.
-  - Official `agy` CLI currently exposes no documented CLI flag, `settings.json` option, or environment variable to disable this background check. Raising `idle_ttl_seconds` reduces how often warm sessions expire and cold-start.
+- **Windows console flashes or steals focus on cold starts**:
+  - Allowing `agy` CLI background auto-updates can trigger its updater on cold starts, briefly flashing a console window and stealing focus. The plugin enables `disable_auto_update` under **Runtime & Model Defaults** by default.
+  - This toggle only applies to `agy` subprocesses launched by the plugin and does not affect running `agy` in your own terminal. If you only use `agy` through this plugin, run `agy update` manually in a terminal from time to time.
+  - If a console window still flashes, inspect the launch commands of your local MCP servers (for Python servers, try switching to `pythonw.exe`). See the [Configuration Reference](configuration.md).
 - **Streaming & pre-tool progress**: Keep AstrBot streaming (`streaming_response`) turned off to retain immediate pre-tool progress messages; when streaming is enabled, turns involving images or attachments still buffer automatically and deliver complete sanitized replies.
 
 ---
 
-Next: [Configuration Reference →](configuration.md) · [Commands Reference →](commands.md)
+Next steps: [Setup examples](usage.md) · [FAQ](faq.md) · [Configuration](configuration.md) · [Commands](commands.md)

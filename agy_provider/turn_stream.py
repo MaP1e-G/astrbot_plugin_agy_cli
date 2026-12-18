@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -38,6 +39,48 @@ _PROGRESS_SEND_MAX_TIMEOUT_SECONDS = 5.0
 _PROGRESS_SEND_MAX_RESERVE_SECONDS = 5.0
 _PROGRESS_SEND_MIN_REMAINING_SECONDS = 0.05
 _MAX_TOOL_EVENTS_PER_TURN = 200
+
+# agy 1.5.31 can silently lose the tail near 192,000 UTF-8 bytes. These
+# budgets are conservative, including a separate cap on escape expansion.
+PROMPT_WARN_BYTES = 150_000
+PROMPT_MAX_BYTES = 180_000
+NDJSON_MAX_BYTES = 184_000
+
+
+class PromptTooLarge(AgyProviderError):
+    """The rendered turn cannot be submitted intact."""
+
+    def __init__(self, body_bytes: int, wire_bytes: int | None = None):
+        self.body_bytes = body_bytes
+        self.wire_bytes = wire_bytes
+        if wire_bytes is None:
+            reason = f"正文 {body_bytes} B，限制 {PROMPT_MAX_BYTES} B"
+        else:
+            reason = f"编码后 {wire_bytes} B，限制 {NDJSON_MAX_BYTES} B"
+        super().__init__(
+            f"agy 单次输入超限（{reason}），本次未写入 CLI。"
+            "请缩短输入，或请管理员检查上下文窗口与压缩模型。"
+        )
+
+
+class PromptFrame:
+    """Check before binding tools and write exactly the bytes checked here."""
+
+    def __init__(self, text: str):
+        self.text = text
+        self.body_bytes = len(text.encode("utf-8"))
+        if self.body_bytes > PROMPT_MAX_BYTES:
+            raise PromptTooLarge(self.body_bytes)
+        self.wire = encode_user_message(text)
+        if len(self.wire) > NDJSON_MAX_BYTES:
+            raise PromptTooLarge(self.body_bytes, len(self.wire))
+        self.warn = self.body_bytes >= PROMPT_WARN_BYTES
+        if self.warn:
+            logger.warning(
+                "agy 单次输入接近上限，正文 %d B，NDJSON %d B。请检查上下文窗口。",
+                self.body_bytes,
+                len(self.wire),
+            )
 
 
 class RequestAbortedError(RuntimeError):
@@ -92,6 +135,26 @@ class PromptAttemptState:
         )
 
 
+def _safe_media_progress(segments: Sequence[str], roots: Sequence[str | Path]) -> bool:
+    """Only complete short prose may leave the media buffer at a tool boundary.
+
+    Reject even partially redacted text. A path can span multiple planner
+    steps, or resume after the tool, so sanitizing each delta is insufficient.
+    """
+    raw = "".join(segments)
+    if (
+        not raw
+        or len(raw) > 240
+        or sanitize_internal_media_paths(raw, known_media_roots=roots) != raw
+    ):
+        return False
+    return all(
+        re.fullmatch(r"[^\W_](?:[^\W_]|[ ，、,‘’“”'！!？?。…-])*[。！？.!?]", part)
+        and not re.search(r"[a-f0-9]{12,}", part, re.IGNORECASE)
+        for part in segments
+    )
+
+
 def _record_tool_event(
     state: PromptAttemptState,
     ev: ParsedStreamEvent,
@@ -116,8 +179,8 @@ def _record_tool_event(
                         existing["mcp_server"] = ev.mcp_server
                     if detail and len(detail) >= len(str(existing.get("detail") or "")):
                         existing["detail"] = detail
-                    if elapsed_ms is not None:
-                        existing["elapsed_ms"] = elapsed_ms
+                    # Repeated snapshots can enrich details but must not move
+                    # the first observed timestamp of this transition.
                     return
                 break
 
@@ -228,7 +291,7 @@ def handle_cli_failure(
 async def stream_single_prompt(
     *,
     active_handle: Any,
-    prompt_text: str,
+    frame: PromptFrame,
     deadline: float,
     abort_signal: asyncio.Event | None,
     runtime_cfg: PluginRuntimeConfig,
@@ -244,7 +307,8 @@ async def stream_single_prompt(
     turn_started_at: float | None = None,
     capture_thinking: bool = False,
     capture_tools: bool = False,
-    on_prompt_written: Callable[[str], None] | None = None,
+    on_prompt_written: Callable[[PromptFrame], None] | None = None,
+    on_checkpoint: Callable[[ParsedStreamEvent], None] | None = None,
     buffer_text: bool = False,
     should_buffer_text: Callable[[], bool] | None = None,
     known_media_roots: Sequence[str | Path] = (),
@@ -287,9 +351,9 @@ async def stream_single_prompt(
             abort_signal=abort_signal,
         )
     try:
-        active_handle.proc.stdin.write(encode_user_message(prompt_text))
+        active_handle.proc.stdin.write(frame.wire)
         if on_prompt_written is not None:
-            on_prompt_written(prompt_text)
+            on_prompt_written(frame)
         await await_io(
             active_handle.proc.stdin.drain(),
             deadline=deadline,
@@ -326,6 +390,7 @@ async def stream_single_prompt(
     last_thinking_text = ""
     pending_step_segments: list[str] = []
     current_step_buf: list[str] = []
+    suppress_media_progress = False
 
     def _is_buffering_text() -> bool:
         return buffer_text or (should_buffer_text is not None and should_buffer_text())
@@ -339,8 +404,18 @@ async def stream_single_prompt(
             pending_step_segments.append(seg)
 
     async def _flush_pre_tool_progress() -> None:
+        nonlocal suppress_media_progress
         _seal_current_step()
-        if on_progress_text is None or _is_buffering_text() or not pending_step_segments:
+        if on_progress_text is None or not pending_step_segments:
+            pending_step_segments.clear()
+            return
+        if _is_buffering_text() and (
+            suppress_media_progress
+            or not _safe_media_progress(pending_step_segments, known_media_roots)
+        ):
+            # A later segment may be the rest of the same path. Keep it all
+            # for the existing whole-response sanitizer and final delivery.
+            suppress_media_progress = True
             pending_step_segments.clear()
             return
         segments = [
@@ -427,6 +502,9 @@ async def stream_single_prompt(
         if ev.kind == StreamEventKind.INIT:
             if ev.conversation_id:
                 active_handle.agy_conversation_id = ev.conversation_id
+        elif ev.kind == StreamEventKind.CHECKPOINT:
+            if on_checkpoint is not None:
+                on_checkpoint(ev)
         elif ev.kind in (StreamEventKind.TOOL_CALL, StreamEventKind.TOOL_ERROR):
             if ev.kind == StreamEventKind.TOOL_CALL:
                 if not ev.step_id or ev.step_id not in state.seen_tool_call_step_ids:
@@ -480,8 +558,7 @@ async def stream_single_prompt(
             current_full_step_text = ""
             state.streamed_chunks.append(ev.text_delta)
             if on_progress_text is not None:
-                if not _is_buffering_text():
-                    current_step_buf.append(ev.text_delta)
+                current_step_buf.append(ev.text_delta)
                 state.post_progress_chunks.append(ev.text_delta)
             elif not _is_buffering_text():
                 state.emitted_any_chunk = True
@@ -518,8 +595,7 @@ async def stream_single_prompt(
                 current_full_step_text = ev.text_full
                 state.streamed_chunks.append(delta)
                 if on_progress_text is not None:
-                    if not _is_buffering_text():
-                        current_step_buf.append(delta)
+                    current_step_buf.append(delta)
                     state.post_progress_chunks.append(delta)
                 elif not _is_buffering_text():
                     state.emitted_any_chunk = True
@@ -533,7 +609,7 @@ async def stream_single_prompt(
                     state.suppressed_after_emit = True
                     state.buffered_after_emit_chunks.append(delta)
         elif ev.kind == StreamEventKind.RESULT:
-            if on_progress_text is None and state.emitted_any_chunk and _is_buffering_text():
+            if _is_buffering_text() and on_progress_text is None and state.emitted_any_chunk:
                 state.suppressed_after_emit = True
             state.turn_result = ev
             return
@@ -578,13 +654,18 @@ def finalize_turn_success(
     )
     active_handle.committed_fps = incoming_fps + (compute_assistant_turn_fp(final_text),)
     active_handle.last_used_at = clock()
-    return LLMResponse(
+    response = LLMResponse(
         role="assistant",
         result_chain=MessageChain([Comp.Plain(final_text)]),
         is_chunk=False,
         id=active_handle.agy_conversation_id or None,
         usage=response_usage,
     )
+    # CLI usage includes repeated input across internal tool steps. AstrBot
+    # falls back to usage.total for None, while 0 asks it to count live messages.
+    if hasattr(response, "context_token_usage"):
+        response.context_token_usage = 0
+    return response
 
 
 def compute_unsent_stream_suffix(

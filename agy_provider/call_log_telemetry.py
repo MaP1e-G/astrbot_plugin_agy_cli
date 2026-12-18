@@ -20,8 +20,8 @@ from .config import PluginRuntimeConfig, ResolvedCliModelEffort
 from .context_sync import ContextSyncPayload, ContextSyncPlan
 from .media import ImageStats
 from .permissions import PermissionDecision, Profile
-from .protocol import CliErrorKind, classify_cli_error
-from .turn_stream import PromptAttemptState, RequestAbortedError
+from .protocol import CliErrorKind, ParsedStreamEvent, classify_cli_error
+from .turn_stream import PromptAttemptState, PromptFrame, PromptTooLarge, RequestAbortedError
 
 __all__ = [
     "CallLogRecorder",
@@ -117,6 +117,16 @@ def _classify_turn_error_kind(
         return "ask_denial"
     if "未返回有效文本内容" in err_msg:
         return "empty_reply"
+    # Local validation includes the full path, which can contain HTTP-like codes.
+    if err_msg.startswith(
+        (
+            "Dirty workspace rejected at ",
+            "Isolated workspace does not exist",
+            "workspace_dir is not a directory:",
+            "Bridge workspace links ",
+        )
+    ):
+        return "workspace_error"
     classified = classify_cli_error(err_msg, stderr_lines)
     if classified != CliErrorKind.UNKNOWN:
         return classified.value
@@ -134,6 +144,40 @@ def _invoke_call_log_recorder(recorder: CallLogRecorder, record: dict[str, Any])
             recorder(record)  # type: ignore[operator]
     except Exception as exc:
         logger.warning("Failed to record agy call log: %s", exc)
+
+
+def _tool_timing(events: Sequence[dict[str, Any]]) -> dict[str, int]:
+    """Measure CLI-observed intervals, counting overlapping tools only once."""
+    starts: dict[str, int] = {}
+    intervals: list[tuple[int, int]] = []
+    result = {}
+    for event in events:
+        at = event.get("elapsed_ms")
+        if not isinstance(at, int):
+            continue
+        result.setdefault("first_tool_ms", at)
+        step = event.get("step_id")
+        if not step:
+            continue
+        state = event.get("state")
+        if state in {"ACTIVE", "RUNNING", "IN_PROGRESS", "STARTED"}:
+            starts.setdefault(step, at)
+        elif event.get("kind") == "tool_error" or state in {
+            "DONE",
+            "SUCCESS",
+            "COMPLETED",
+            "FINISHED",
+        }:
+            start = starts.pop(step, None)
+            if start is not None and at >= start:
+                intervals.append((start, at))
+    if intervals:
+        total = end = 0
+        for left, right in sorted(intervals):
+            total += max(0, right - max(left, end))
+            end = max(right, end)
+        result.update(tool_ms=total, paired_tools=len(intervals))
+    return result
 
 
 class TurnTelemetryCollector:
@@ -201,6 +245,19 @@ class TurnTelemetryCollector:
         self.record_emitted = False
         self.capabilities: dict[str, Any] | None = None
         self.image_stats: ImageStats | None = None
+        self.diagnostics: dict[str, Any] = {}
+        self._checkpoint_steps: dict[str, dict[str, Any]] = {}
+        self._waiting: tuple[str, float] | None = None
+
+    def begin_wait(self, key: str) -> None:
+        if self.should_record:
+            self._waiting = key, self._clock()
+
+    def end_wait(self) -> None:
+        if self._waiting:
+            key, start = self._waiting
+            self._waiting = None
+            self.diagnostics[key] = max(0, round(1000 * (self._clock() - start)))
 
     def capture_policy(
         self, decision: PermissionDecision, profile: Profile | None, *, bound: bool
@@ -262,7 +319,11 @@ class TurnTelemetryCollector:
         self.turn_stderr_start_seq = handle.stderr_seq
         if self.initial_warm_hit is None:
             self.initial_warm_hit = plan.warm_hit
-            self.initial_cold_reason = plan.cold_reason
+            self.initial_cold_reason = (
+                "prewarmed"
+                if not plan.warm_hit and getattr(handle, "from_standby", False)
+                else plan.cold_reason
+            )
         self.snapshot_handle()
 
     def release_handle(self) -> None:
@@ -311,9 +372,62 @@ class TurnTelemetryCollector:
         self.terminal_error_message = f"{reason} · revision={revision}"
         self.emit_once()
 
-    def mark_prompt_written(self, prompt_text: str) -> None:
+    def note_prompt(self, frame: PromptFrame) -> None:
+        """Record sizes independently of whether retaining prompt text is enabled."""
+        # A retry can start a new process with the same step numbers.
+        self._checkpoint_steps.clear()
+        if self.should_record:
+            self.diagnostics.setdefault("prompt_writes", []).append(
+                {
+                    "body_bytes": frame.body_bytes,
+                    "wire_bytes": len(frame.wire),
+                    "action": "warn" if frame.warn else "allow",
+                    "written": False,
+                }
+            )
+
+    def note_checkpoint(self, event: ParsedStreamEvent) -> None:
+        """Capture terminal CLI checkpoint timing only, independent of tool logging."""
+        if not self.should_record or event.status not in {
+            "DONE",
+            "SUCCESS",
+            "COMPLETED",
+            "FINISHED",
+            "ERROR",
+            "FAILED",
+            "CANCELLED",
+            "CANCELED",
+        }:
+            return
+        prior = self._checkpoint_steps.get(event.step_id)
+        if prior is not None:
+            if prior["duration_ms"] is None and prior["state"] == event.status:
+                prior["duration_ms"] = event.duration_ms
+            return
+        entries = self.diagnostics.setdefault("checkpoints", [])
+        if len(entries) >= 32:
+            self.diagnostics["checkpoints_truncated"] = True
+            return
+        entry = {
+            "state": event.status,
+            "duration_ms": event.duration_ms,
+            "elapsed_ms": max(0, round((self._clock() - self.turn_started_at) * 1000)),
+        }
+        entries.append(entry)
+        if event.step_id:
+            self._checkpoint_steps[event.step_id] = entry
+
+    def mark_prompt_written(self, frame: PromptFrame) -> None:
         """Record the rendered user prompt once it has been written to CLI stdin."""
-        self.rendered_prompt = prompt_text
+        if self.should_record:
+            self.diagnostics["prompt_writes"][-1]["written"] = True
+        if self.empty_retry_used:
+            return
+        self.rendered_prompt = frame.text
+        if self.should_record and "stdin_ms" not in self.diagnostics:
+            self.diagnostics["stdin_ms"] = max(
+                0, round(1000 * (self._clock() - self.turn_started_at))
+            )
         if self.capabilities is not None and self.capabilities.get("search_web") is False:
             # This callback follows both init verification and the pre-write file check.
             self.capabilities["guard"] = (
@@ -364,7 +478,10 @@ class TurnTelemetryCollector:
             self.status_finalized = True
             self.terminal_status = "aborted"
             is_cancel = isinstance(exc, asyncio.CancelledError)
-            self.terminal_error_kind = "cancelled" if is_cancel else "generator_exit"
+            if isinstance(exc, RequestAbortedError):
+                self.terminal_error_kind = "aborted"
+            else:
+                self.terminal_error_kind = "cancelled" if is_cancel else "generator_exit"
             self.terminal_error_message = str(exc) or (
                 "请求已取消" if is_cancel else "流式输出已中止"
             )
@@ -377,7 +494,20 @@ class TurnTelemetryCollector:
         self.snapshot_handle()
         if not self.status_finalized:
             self.status_finalized = True
-            if isinstance(exc, TimeoutError):
+            if isinstance(exc, PromptTooLarge):
+                self.terminal_status = "error"
+                self.terminal_error_kind = "prompt_too_large"
+                self.diagnostics.setdefault("prompt_writes", []).append(
+                    {
+                        "body_bytes": exc.body_bytes,
+                        "wire_bytes": exc.wire_bytes,
+                        "action": "body_limit" if exc.wire_bytes is None else "wire_limit",
+                        "written": False,
+                    }
+                )
+                self.record_raw_contexts = False
+                logger.warning("%s", err_msg)
+            elif isinstance(exc, TimeoutError):
                 self.terminal_status = "timeout"
                 self.terminal_error_kind = "timeout"
             elif isinstance(exc, RequestAbortedError):
@@ -421,6 +551,10 @@ class TurnTelemetryCollector:
             return asdict(CallLogRecord(**metadata))
 
         self.snapshot_handle()
+        self.end_wait()
+        if self.record_tools:
+            self.diagnostics.update(_tool_timing(self.attempt_state.tool_events))
+        metadata["diagnostics"] = dict(self.diagnostics) or None
         ttft_ms = (
             max(0, int(round((self.attempt_state.first_text_at - self.turn_started_at) * 1000)))
             if self.attempt_state.first_text_at is not None
@@ -436,7 +570,11 @@ class TurnTelemetryCollector:
             sent_msgs = (
                 self.plan.messages_to_send if self.plan is not None else self.payload.messages
             )
-            sent_msg_count = len(self.plan.messages_to_send) if self.plan is not None else 0
+            sent_msg_count = (
+                len(self.plan.messages_to_send)
+                if self.plan is not None and self.rendered_prompt is not None
+                else 0
+            )
             img_count = sum(1 for msg in sent_msgs for part in msg.parts if part.kind == "image")
         else:
             context_msg_count = 0

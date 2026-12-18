@@ -53,7 +53,7 @@ async def kill_process_tree(proc: Any, *, use_taskkill: bool = True) -> None:
     if getattr(proc, "returncode", None) is None:
         with contextlib.suppress(ProcessLookupError, OSError):
             proc.kill()
-    with contextlib.suppress(BaseException):
+    with contextlib.suppress(Exception):
         await asyncio.wait_for(proc.wait(), timeout=2.0)
 
 
@@ -94,6 +94,7 @@ def resolve_agy_command(configured: str = "auto") -> list[str]:
 def build_subprocess_env(
     proxy: str = "",
     *,
+    disable_auto_update: bool = True,
     extra_env: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """Build subprocess environment variables with UTF-8 encoding, optional proxy, and extras."""
@@ -116,6 +117,8 @@ def build_subprocess_env(
     if extra_env:
         for key, val in extra_env.items():
             env[str(key)] = str(val)
+    if disable_auto_update:
+        env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
     return env
 
 

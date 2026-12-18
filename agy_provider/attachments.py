@@ -14,16 +14,27 @@ import threading
 import uuid
 import wave
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from astrbot.api import logger
 
 from .cli_exec import kill_process_tree, windows_no_window_kwargs
 from .config import MultimodalAttachmentConfig
-from .media import ActiveAttachmentLeases
+from .media import ActiveAttachmentLeases, _parse_and_check_http_url
 
 _CHUNK = 65536
 _LABELS = {"Video": "视频", "Audio": "音频", "File": "文件"}
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ProactiveAttachment:
+    """A current event component omitted by AstrBot's built-in group reply."""
+
+    kind: str
+    source: str
+    name: str
+    quoted: bool
 
 
 async def _await_staged_worker[T](
@@ -424,6 +435,7 @@ class TurnAttachmentManager:
         self._duration_probe = duration_probe
         self._check_active = check_active
         self._probe_count = 0
+        self._remote_attempts = 0
         self._durations: dict[tuple[Path, int, int], float | None] = {}
 
     def _inspect(
@@ -438,6 +450,45 @@ class TurnAttachmentManager:
             if ext == "wav":
                 _validate_wav_container(stream)
         return stat, _native_format(kind, ext, sample, self.config.allowed_file_extensions)
+
+    async def render_proactive(self, item: ProactiveAttachment) -> str:
+        """Resolve only real host media, after debounce and per-turn policy selection."""
+        kind, source = item.kind, item.source
+        label = _LABELS[kind]
+        missing = f"[{label}附件：未取得副本。请勿猜测路径或搜索目录，请用户引用附件并 @ 机器人]"
+        if self._check_active:
+            self._check_active()
+        if not getattr(self.config, f"enable_{kind.lower()}_read"):
+            self.permission_denied = True
+            return f"[{label}附件：读取已关闭]"
+        if not source or self.allowed_root is None:
+            return missing
+        if not source.startswith(("https://", "http://")):
+            return await self.render(kind, source, item.name)
+        # Files are already materialized by prepare_agent_input. Video URLs in
+        # particular may still require AstrBot's normal media resolver.
+        if kind not in ("Video", "Audio"):
+            return missing
+        if max(len(self._copies), self._remote_attempts) >= self.config.max_attachments_per_turn:
+            self.permission_denied = True
+            return f"[{label}附件：超出单轮附件数量上限]"
+        self._remote_attempts += 1
+        async with contextlib.AsyncExitStack() as stack:
+            try:
+                from astrbot.core.utils.media_utils import MediaResolver
+
+                if _parse_and_check_http_url(source) is None:
+                    return missing
+                resolver = MediaResolver(
+                    source,
+                    media_type=kind.lower(),
+                    default_suffix=".mp4" if kind == "Video" else ".wav",
+                )
+                local = await stack.enter_async_context(resolver.as_path())
+            except Exception:
+                logger.debug("Proactive %s attachment unavailable", kind)
+                return missing
+            return await self.render(kind, str(local.path), item.name or label)
 
     async def render(self, kind: str, raw: str, name: str = "") -> str:
         """Validate a current attachment and return a native read hint or a safe reason."""

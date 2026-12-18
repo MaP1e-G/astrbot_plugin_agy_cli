@@ -36,6 +36,7 @@ class FakeCallLogStore:
         provider_id: str | None = None,
         model: str | None = None,
         warm_hit: bool | None = None,
+        prewarmed: bool = False,
         session_id: str | None = None,
         q: str | None = None,
     ) -> dict[str, Any]:
@@ -46,10 +47,13 @@ class FakeCallLogStore:
             "provider_id": provider_id,
             "model": model,
             "warm_hit": warm_hit,
+            "prewarmed": prewarmed,
             "session_id": session_id,
             "q": q,
         }
         filtered = list(self.records)
+        if prewarmed:
+            filtered = [r for r in filtered if r.get("cold_reason") == "prewarmed"]
         if status is not None:
             filtered = [r for r in filtered if r.get("status") == status]
         if provider_id is not None:
@@ -446,6 +450,10 @@ async def test_list_calls_filters_clamping_and_pagination(running_web_server) ->
                 assert resp.status == 200
                 assert store.last_list_kwargs is not None
                 assert store.last_list_kwargs["warm_hit"] is expected
+
+        async with session.get(f"{server.url}api/calls?warm_hit=prewarmed") as resp:
+            assert resp.status == 200
+            assert store.last_list_kwargs["prewarmed"] is True
 
         # Combined filters
         async with session.get(
@@ -1438,6 +1446,7 @@ const flushMicrotasks = async () => {
         status: "error",
         warm_hit: false,
         cold_reason: "prefix_mismatch",
+        checkpoint_count: 1,
         is_stream: true,
         is_stateless: true,
         input_tokens: 100,
@@ -1496,6 +1505,17 @@ const flushMicrotasks = async () => {
       sent_message_count: 1,
       image_count: 0,
       latency_ms: 420,
+      diagnostics: {
+        checkpoints: [{state: "DONE", elapsed_ms: 83, duration_ms: 65}],
+        prompt_writes: [
+          {body_bytes: 150000, wire_bytes: 150050, action: "warn", written: true},
+          {body_bytes: 180001, wire_bytes: null, action: "body_limit", written: false}
+        ],
+        warm_reason: "prefix_mismatch", matched: 1, committed: 4, incoming: 2,
+        standby: "starting", source: "claim", starting_ms: 245, refill: "pending",
+        session_ms: 2, queue_ms: 4, stdin_ms: 25, first_tool_ms: 80,
+        tool_ms: 31, paired_tools: 2
+      },
       capabilities: {
         profile: "<b>Friends</b>", revision: 8, source: "binding",
         image_read: false, read_url: false, search_web: false, guard: "verified",
@@ -1537,6 +1557,13 @@ const flushMicrotasks = async () => {
   assert.ok(collectAllText(enBoot.byId.get("calls-tbody")).includes("prefix_mismatch"));
   assert.ok(enBoot.byId.get("pagination-info").textContent.includes("Showing"));
   assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("Metadata"));
+  assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("Starting for 245ms"));
+  assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("Body near limit"));
+  assert.ok(collectAllText(enBoot.byId.get("calls-tbody")).includes("agy checkpoint"));
+  assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("First checkpoint result"));
+  assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("DONE / 65ms"));
+  assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("0 B / 0 B"));
+  assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("31ms · 2 matched"));
   assert.ok(
     collectAllText(enBoot.byId.get("drawer-body")).includes("Not recorded (disabled in config)")
   );
@@ -1567,6 +1594,15 @@ const flushMicrotasks = async () => {
   assert.ok(enBoot.byId.get("page-indicator").textContent.includes("第 1 / 1 页"));
   const drawerZhText = collectAllText(enBoot.byId.get("drawer-body"));
   assert.ok(drawerZhText.includes("元数据"));
+  assert.ok(drawerZhText.includes("进程与耗时"));
+  assert.ok(drawerZhText.includes("首次压缩结果"));
+  assert.ok(drawerZhText.includes("agy 压缩 #1"));
+  assert.ok(drawerZhText.includes("正文超限，已拦截"));
+  assert.ok(drawerZhText.includes("未编码"));
+  assert.ok(drawerZhText.includes("已预热 245ms，尚未就绪"));
+  assert.ok(drawerZhText.includes("前缀一致 1 条"));
+  assert.ok(drawerZhText.includes("首次工具事件"));
+  assert.ok(drawerZhText.includes("领取后补位"));
   assert.ok(drawerZhText.includes("权限与能力"));
   assert.ok(drawerZhText.includes("<b>Friends</b>"));
   assert.ok(drawerZhText.includes("lookup"));

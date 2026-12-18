@@ -102,6 +102,32 @@ def test_parse_stream_events_and_empty_success_fallback() -> None:
     assert resolve_final_response_text("Explicit final", ["ignored"]) == "Explicit final"
 
 
+def test_checkpoint_is_metadata_even_with_text_and_usage() -> None:
+    step = {
+        "step_type": "checkpoint",
+        "state": "STEP_STATE_DONE",
+        "step_index": 0,
+        "text_delta": "private checkpoint",
+        "usage": {"input_tokens": 52948},
+    }
+    for seconds, expected in [
+        (8.1250822, 8125),
+        (0, 0),
+        (None, None),
+        (-1, None),
+        (True, None),
+        ("invalid", None),
+        (float("inf"), None),
+        (float("nan"), None),
+    ]:
+        step["duration_seconds"] = seconds
+        ev = parse_stream_event({"event": "step_update", "step_update": step})
+        assert ev.kind == StreamEventKind.CHECKPOINT
+        assert ev.status == "DONE" and ev.step_id == "0"
+        assert ev.duration_ms == expected
+        assert not ev.usage and not ev.text_delta and not ev.thinking_text
+
+
 def test_usage_delta_cumulative_does_not_subtract_cache_read_and_handles_reset() -> None:
     tracker = UsageTracker()
 

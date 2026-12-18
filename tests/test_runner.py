@@ -18,6 +18,7 @@ from agy_provider.runner import (
     resolve_agy_command,
 )
 from agy_provider.security import McpDiscoveryRoots
+from agy_provider.turn_stream import RequestAbortedError
 from tests.conftest import FakeAgyProcess
 
 
@@ -90,6 +91,189 @@ def _success_events(
         }
     )
     return events
+
+
+def test_encoded_limit_includes_json_escapes_and_newline():
+    from agy_provider.protocol import encode_user_message
+    from agy_provider.turn_stream import PromptFrame, PromptTooLarge
+
+    # A short body can expand dramatically after JSON escaping.
+    remaining = 184000 - len(encode_user_message(""))
+    body = "\n" * (remaining // 2) + "x" * (remaining % 2)
+    assert len(PromptFrame(body).wire) == 184000
+    with pytest.raises(PromptTooLarge) as failure:
+        PromptFrame(body + "x")
+    assert failure.value.wire_bytes == 184001
+
+
+@pytest.mark.parametrize(
+    ("prompt", "action"),
+    [
+        ("a" * 149999, "allow"),
+        ("群" * 50000, "warn"),
+        ("群" * 60000, "warn"),
+        ("群" * 60000 + "a", "body_limit"),
+        ('"' * 93000, "wire_limit"),
+    ],
+    ids=["small", "warn", "at-limit", "over-limit", "escaped"],
+)
+async def test_prompt_limits(tmp_path, fake_process_factory, prompt, action):
+    from agy_provider.call_log_store import CallLogStore
+    from agy_provider.protocol import encode_user_message
+
+    factory, spawned = fake_process_factory
+    pool, _ = _make_pool(
+        tmp_path,
+        factory(lambda *_: FakeAgyProcess(scripted_turns=[_success_events("ok")])),
+        runtime_overrides={
+            "call_log_enabled": True,
+            "call_log_record_prompt": False,
+            "call_log_record_raw_contexts": True,
+        },
+    )
+    records = []
+    pool._call_log_recorder = records.append
+    try:
+        opts = dict(provider_id="p", provider_config={}, prompt=prompt, session_id=None)
+        blocked = action.endswith("_limit")
+        if blocked:
+            with pytest.raises(AgyProviderError, match="超限"):
+                await pool.run_turn(**opts)
+            assert not spawned[0][2].stdin_lines
+            assert records[0]["error_kind"] == "prompt_too_large"
+            assert records[0]["status"] == "error" and records[0]["sent_message_count"] == 0
+            assert records[0]["raw_contexts"] is None
+            assert "stdin_ms" not in records[0]["diagnostics"]
+        else:
+            assert (await pool.run_turn(**opts)).completion_text == "ok"
+            assert len(spawned[0][2].stdin_lines) == 1
+        assert records[0]["stdin_prompt"] is None
+        (check,) = records[0]["diagnostics"]["prompt_writes"]
+        assert check["action"] == action
+        assert check["body_bytes"] == len(prompt.encode())
+        assert check["written"] == (not blocked)
+        if action != "body_limit":
+            assert check["wire_bytes"] == len(encode_user_message(prompt))
+        store = CallLogStore(tmp_path / "limits.db")
+        try:
+            store.append(records[0])
+            row = store.list_calls()["items"][0]
+            assert row.get("prompt_warning", False) == (action == "warn")
+            assert store.get_call(row["id"])["diagnostics"]["prompt_writes"] == [check]
+        finally:
+            store.close()
+    finally:
+        await pool.close_all(shutdown=True)
+
+
+async def test_oversized_warm_input_keeps_prior_history(tmp_path, fake_process_factory):
+    factory, spawned = fake_process_factory
+    pool, _ = _make_pool(
+        tmp_path,
+        factory(
+            lambda *_: FakeAgyProcess(
+                scripted_turns=[_success_events("ok"), _success_events("done")]
+            )
+        ),
+    )
+    opts = dict(provider_id="p", provider_config={}, session_id="s")
+    try:
+        await pool.run_turn(**opts, prompt="start")
+        history = [{"role": "user", "content": "start"}, {"role": "assistant", "content": "ok"}]
+        handle = pool._warm_pool[("p", "s")]
+        before = handle.committed_fps
+        with pytest.raises(AgyProviderError, match="超限"):
+            async for _ in pool.stream_turn(**opts, contexts=history, prompt="群" * 61000):
+                pytest.fail("oversized input produced a reply")
+        assert handle.committed_fps == before
+        assert not handle.closed and len(spawned[0][2].stdin_lines) == 1
+        result = await pool.run_turn(**opts, contexts=history, prompt="continue")
+        assert result.completion_text == "done" and len(spawned) == 1
+        assert len(spawned[0][2].stdin_lines) == 2
+    finally:
+        await pool.close_all(shutdown=True)
+
+
+async def test_cancel_during_debounce_preserves_warm_process(tmp_path, fake_process_factory):
+    factory, spawned = fake_process_factory
+    pool, _ = _make_pool(
+        tmp_path,
+        factory(
+            lambda *_: FakeAgyProcess(
+                scripted_turns=[_success_events("a"), _success_events("b", num_turns=2)]
+            )
+        ),
+        runtime_overrides={"call_log_enabled": True},
+    )
+    records = []
+    pool._call_log_recorder = records.append
+    opts = dict(provider_id="p", provider_config={}, session_id="s")
+    try:
+        await pool.run_turn(**opts, prompt="start")
+        pending = asyncio.create_task(pool.run_turn(**opts, prompt="cancel", debounce_seconds=4))
+        await asyncio.sleep(0.03)
+        assert not pending.done() and pool._active_requests == 0
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert records[-1]["error_kind"] == "cancelled"
+
+        abort = asyncio.Event()
+        asyncio.get_running_loop().call_soon(abort.set)
+        with pytest.raises(RequestAbortedError):
+            await pool.run_turn(**opts, prompt="abort", debounce_seconds=4, abort_signal=abort)
+        assert records[-1]["error_kind"] == "aborted"
+        assert records[-1]["cold_reason"] == "debounced"
+        assert records[-1]["status"] == "aborted" and not records[-1]["pid"]
+        assert "debounce_ms" in records[-1]["diagnostics"]
+        assert pool.get_status()["warm_count"] == 1
+        await pool.run_turn(
+            **opts,
+            prompt="continue",
+            debounce_seconds=0.01,
+            contexts=[{"role": "user", "content": "start"}, {"role": "assistant", "content": "a"}],
+        )
+        assert records[-1]["warm_hit"] and len(spawned) == 1
+        assert len(spawned[0][2].stdin_lines) == 2
+    finally:
+        await pool.close_all(shutdown=True)
+
+
+@pytest.mark.parametrize("evict_other", [False, True], ids=["prefix-mismatch", "capacity"])
+async def test_cancel_while_replacing_warm_process(tmp_path, fake_process_factory, evict_other):
+    factory, spawned = fake_process_factory
+    closing = asyncio.Event()
+
+    class SlowExit(FakeAgyProcess):
+        async def wait(self):
+            closing.set()
+            return await super().wait()
+
+    pool, _ = _make_pool(
+        tmp_path,
+        factory(lambda *_: SlowExit(scripted_turns=[_success_events("ok")])),
+        runtime_overrides={"max_warm_processes": 1, "call_log_enabled": True},
+    )
+    records = []
+    pool._call_log_recorder = records.append
+    opts = dict(provider_id="p", provider_config={}, session_id="s")
+    try:
+        await pool.run_turn(**opts, prompt="start")
+        if evict_other:
+            opts["session_id"] = "other"
+        pending = asyncio.create_task(pool.run_turn(**opts, prompt="superseded"))
+        await asyncio.wait_for(closing.wait(), timeout=2)
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert len(spawned) == 1 and spawned[0][2].returncode is not None
+        assert pool._pending_warm_spawns == 0
+        assert records[-1]["status"] == "aborted"
+        assert "stdin_ms" not in records[-1]["diagnostics"]
+        await pool.run_turn(**opts, prompt="latest")
+        assert len(spawned) == 2 and pool.get_status()["warm_count"] == 1
+    finally:
+        await pool.close_all(shutdown=True)
 
 
 def test_resolve_agy_command_and_env_args(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -192,6 +376,7 @@ async def test_warm_reuse_incremental_stdin_model_switch_and_proxy_rebuild(
     assert "hello 1" not in sent_turn2
     assert r2.usage is not None
     assert (r2.usage.input_other, r2.usage.input_cached, r2.usage.output) == (30, 80, 15)
+    assert r1.context_token_usage == r2.context_token_usage == 0
 
     # Turn 3: dynamic model switch A -> B triggers rebuild with --model model-B & full history
     r3 = await pool.run_turn(
@@ -413,6 +598,41 @@ async def test_dirty_workspace_between_turns_aborts_before_stdin_and_closes_warm
     assert len(warm_proc.stdin_lines) == 1
     assert warm_proc.terminated or warm_proc.killed
     assert pool.get_status()["warm_count"] == 0
+
+
+@pytest.mark.parametrize(
+    ("overrides", "elapsed", "reuse"),
+    [
+        ({}, 7199, True),
+        ({}, 7200, False),
+        ({"prewarm_idle_ttl_seconds": 0}, 7201, False),
+        ({"idle_ttl_seconds": 0, "prewarm_idle_ttl_seconds": 1}, 86400, True),
+    ],
+)
+async def test_warm_session_idle_limit_and_capacity(
+    tmp_path, fake_process_factory, overrides, elapsed, reuse
+):
+    now = [100.0]
+    make_factory, spawned = fake_process_factory
+    pool, _ = _make_pool(
+        tmp_path,
+        make_factory(lambda *_: FakeAgyProcess(scripted_turns=[_success_events("ok")] * 2)),
+        runtime_overrides={"max_warm_processes": 1, **overrides},
+        clock_fn=lambda: now[0],
+    )
+    provider = {"provider_id": "p", "provider_config": {"id": "p"}}
+    try:
+        await pool.run_turn(**provider, session_id="a", prompt="one")
+        now[0] += elapsed
+        history = [{"role": "user", "content": "one"}, {"role": "assistant", "content": "ok"}]
+        await pool.run_turn(**provider, session_id="a", prompt="two", contexts=history)
+        assert len(spawned) == (1 if reuse else 2)
+        previous = spawned[-1][2]
+        await pool.run_turn(**provider, session_id="b", prompt="three")
+        assert previous.terminated or previous.killed
+        assert pool.get_status()["warm_count"] == 1
+    finally:
+        await pool.close_all()
 
 
 async def test_lru_ttl_timeout_and_abort_signal_cleanup(

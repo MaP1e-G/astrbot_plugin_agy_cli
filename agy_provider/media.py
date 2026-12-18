@@ -29,6 +29,7 @@ from astrbot.api import logger
 from .security import atomic_write_bytes
 
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
+_ORPHAN_TURN_GRACE_SECONDS = 3600.0
 _MAX_HTTP_REDIRECTS = 5
 _REDIRECT_STATUSES: frozenset[int] = frozenset({301, 302, 303, 307, 308})
 _DEFINITIVE_HTTP_REJECT_STATUSES: frozenset[int] = frozenset({400, 404, 410, 413, 415})
@@ -799,7 +800,6 @@ class MediaCacheManager:
             return 0
 
         now = time.time()
-        grace_seconds = max(3600.0, self._empty_dir_grace_seconds)
         protected = tuple(p.resolve() for p in self._protected_dirs)
         protected_turns = (
             protected
@@ -807,7 +807,7 @@ class MediaCacheManager:
             else (*protected, *(p.resolve() for p in self._protected_session_dirs))
         )
         # Turn directories are never subject to image LRU eviction. Expired orphan
-        # directories can be reclaimed after a crash, once their grace period ends.
+        # directories have a separate grace period from idle session directories.
         for turn in root.rglob("turn_*"):
             if turn.is_symlink() or not turn.is_dir():
                 continue
@@ -815,7 +815,7 @@ class MediaCacheManager:
             if any(resolved.is_relative_to(p) for p in protected_turns):
                 continue
             try:
-                if now - turn.stat().st_mtime > grace_seconds:
+                if now - turn.stat().st_mtime > _ORPHAN_TURN_GRACE_SECONDS:
                     if self._attachment_leases is None:
                         shutil.rmtree(turn, ignore_errors=True)
                     else:
@@ -826,7 +826,7 @@ class MediaCacheManager:
             if reaping.is_symlink() or not reaping.is_dir():
                 continue
             try:
-                if now - reaping.stat().st_mtime > grace_seconds:
+                if now - reaping.stat().st_mtime > _ORPHAN_TURN_GRACE_SECONDS:
                     shutil.rmtree(reaping, ignore_errors=True)
             except OSError:
                 pass

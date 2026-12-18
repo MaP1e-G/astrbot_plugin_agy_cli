@@ -131,6 +131,7 @@ class StreamEventKind(enum.StrEnum):
     """Normalized categories of agy stream-json stdout events."""
 
     INIT = "init"
+    CHECKPOINT = "checkpoint"
     TEXT_DELTA = "text_delta"
     TEXT_FULL = "text_full"
     THINKING = "thinking"
@@ -171,6 +172,7 @@ class ParsedStreamEvent:
     mcp_server: str = ""
     tool_state: str = ""
     tool_detail: str = ""
+    duration_ms: int | None = None
 
 
 def encode_user_message(text: str) -> bytes:
@@ -357,6 +359,21 @@ def parse_stream_event(
             else payload.get("step_id")
         )
         step_id = "" if raw_step_id is None else str(raw_step_id).strip()
+
+        if st_type == "checkpoint":
+            # Never interpret checkpoint text as an assistant reply. Its usage
+            # is already included in the cumulative result counters.
+            seconds = step.get("duration_seconds")
+            duration_ms = None
+            # Reject booleans, non-finite values and unsafe JS millisecond counts.
+            if type(seconds) in (int, float) and 0 <= seconds <= (2**53 - 1) / 1000:
+                duration_ms = round(seconds * 1000)
+            return ParsedStreamEvent(
+                kind=StreamEventKind.CHECKPOINT,
+                step_id=step_id,
+                status=state,
+                duration_ms=duration_ms,
+            )
 
         is_tool_step = (
             st_type

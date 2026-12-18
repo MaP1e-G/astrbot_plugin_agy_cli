@@ -10,7 +10,40 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ---
 
-## [Unreleased]
+## [1.4.0] - 2026-12-19
+
+### Documentation
+
+- 2026-12-15 • Added [setup examples](docs/en/usage.md) and an [FAQ](docs/en/faq.md) covering policy bindings, verification and session tuning on a shared bot. The guides include standby presets and chat debounce examples.
+
+### Added
+
+- Call logs flag agy checkpoints and show when the first result arrived, each step's state and its CLI-reported duration.
+- Added separate Permissions, Processes and Scheduling pages with independent saves and a guide in the regular plugin settings.
+- Added optional fixed chat debounce with per-configuration overrides. It defaults to off. Call logs show wait time and exclude cancellations during the wait from cold starts.
+- The new `disable_auto_update` setting defaults to `true` for agy processes started by the plugin. This helps prevent the updater from briefly taking focus on Windows cold starts. Turn it off to inherit the host environment. Update the CLI manually if you only use it through the plugin.
+- Added Processes with three editable presets, startup selections, provider exclusions and on-demand replenishment. Standby is off by default. The default `prewarm_idle_ttl_seconds` of `0` disables idle eviction. Expiry alone never triggers a refill.
+- Added separate counts and filters for prewarmed calls and a short text chat memory sample in Processes.
+
+### Changed
+
+- Allow short, complete pre-tool messages that pass path checks in media turns and warm sessions with previous media. Keep full-response sanitization and respect AstrBot streaming and reply moderation settings.
+- Schedule a replacement immediately after validating a standby claim. Call details now show warm session decisions, standby sources and misses, queue waits, first tool event and first text.
+- Increased the default warm session idle timeout from 30 minutes to 2 hours. Upgrades preserve existing values. Set either timeout to `0` to disable its idle timer independently.
+
+### Fixed
+
+- Restore missing file, audio and video attachments for AstrBot’s built-in proactive group replies. The triggering message must include or explicitly quote the attachment. See the [FAQ](docs/en/faq.md#proactive-attachments).
+- Retain verified original attachments and progress delivery when the same sender adds a follow-up. Log explicit aborts during debounce correctly and use the global delay if profile lookup fails.
+- Apply the same Bridge filters during prewarming and live requests. Release old standby slots across providers before starting new combinations.
+- Allow disabling standby with malformed legacy entries. Detect scheduling file conflicts and require confirmation to back up and replace damaged settings.
+- Guard against silent loss of the end of long prompts. Warn at 150,000 UTF-8 bytes and reject bodies over 180,000 bytes or NDJSON over 184,000 bytes. Call details show each write. See [long chats](docs/en/usage.md#long-chat) and [recovery](docs/en/faq.md#input-limit).
+- Prevent temporary instructions on AstrBot follow-ups from causing an unnecessary history reload on the next turn.
+- Preserve AstrBot cancellation while replacing a warm process. If a follow-up cancels the request during shutdown, the cancelled request no longer claims a standby or sends its prompt to the CLI.
+- Prevent repeated summaries of short conversations after multi-step tool calls. AstrBot estimates context length from current messages. Token usage and call logs stay unchanged.
+- Preserve verified chat identity on AstrBot steering restarts and recheck the Bridge sender. Ask the model to request a resend when only an image marker arrives.
+- Replenish a claimed standby process after request cancellation. Manual resets and idle expiry still skip replenishment.
+- Avoid mistaking numbers in workspace validation paths for HTTP errors in call logs.
 
 ### Roadmap
 - Optimize subprocess overhead for high-frequency stateless image captioning (`provider_ltm_settings.image_caption_provider_id`), such as per-model concurrency limits, optional lightweight stateless reuse, or small-sticker throttling.

@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
+import json
 import shutil
 import time
 import uuid
 from collections import OrderedDict, deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
+from contextvars import Context
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -20,7 +23,7 @@ from astrbot.core.provider.entities import LLMResponse
 
 from . import bridge_tools, search_guard
 from .attachment_notices import NoticeIndex
-from .attachments import TurnAttachmentManager
+from .attachments import ProactiveAttachment, TurnAttachmentManager
 from .bridge_context import BridgeChatIdentity, BridgeContext
 from .bridge_service import ActiveTurnBinding, BridgeService, ProcessBridgeSession
 from .call_log_telemetry import (
@@ -45,7 +48,6 @@ from .config import (
     PluginRuntimeConfig,
     ResolvedCliModelEffort,
     RuntimeConfigStore,
-    compute_config_sig,
     resolve_cli_model_and_effort,
     strip_model_effort_suffix,
 )
@@ -69,6 +71,7 @@ from .permissions import (
     bridge_candidates,
     resolve_permissions,
 )
+from .prewarm import Launch
 from .protocol import UsageTracker
 from .search_guard import SearchGuard, SearchUnavailable
 from .security import (
@@ -91,6 +94,8 @@ from .security import (
 from .turn_stream import (
     EMPTY_REPLY_FOLLOWUP_PROMPT,
     PromptAttemptState,
+    PromptFrame,
+    PromptTooLarge,
     RequestAbortedError,
     await_io,
     evaluate_turn_result,
@@ -144,6 +149,9 @@ class SessionHandle:
     bridge_slot: ProcessBridgeSession | None = field(default=None, repr=False)
     bridge_workspace: WorkspacePaths | None = None
     has_media_context: bool = False
+    pending_token: str = field(default="", repr=False)
+    media_binding: tuple[str, bool] | None = None
+    from_standby: bool = False
     search_guard: SearchGuard | None = None
 
     @property
@@ -226,6 +234,42 @@ class _TurnBridge:
         )
 
 
+def _guard_for(decision: PermissionDecision) -> SearchGuard:
+    media = decision.attachments
+    return SearchGuard.build(
+        decision.image_read
+        or media.enable_video_read
+        or media.enable_audio_read
+        or media.enable_file_read
+    )
+
+
+def _bridge_inventory(names, profile, host, *, actual=None):
+    """Share static provenance checks. Only a real request supplies live tools."""
+    manager = getattr(host, "get_llm_tool_manager", None)
+    if not names or (not profile and not callable(manager)):
+        return names, ()
+    inventory = bridge_tools.permission_origins(manager() if callable(manager) else None)
+    pins = dict(profile.sources) if profile else {}
+    # Legacy unbound sessions may expose request-only tools. An ambiguous
+    # catalog entry, unlike an absent entry, is always rejected.
+    allowed = tuple(
+        name
+        for name in names
+        if (not profile and name not in inventory)
+        or (
+            bridge_tools.matches_origin(
+                name, inventory, pins, actual.get(name) if actual is not None else None
+            )
+            and (actual is None or "bridge_tools:" + name not in pins or name in actual)
+        )
+    )
+    sources = tuple(
+        ("bridge_tools:" + name, inventory[name]) for name in allowed if name in inventory
+    )
+    return allowed, sources
+
+
 def _prepare_bridge(
     context: BridgeContext | None,
     session_id: str | None,
@@ -247,26 +291,9 @@ def _prepare_bridge(
     if chat is None:
         return None
     names = bridge_candidates(options, chat.group_origin is not None)
-    sources = ()
-    manager = getattr(context.host, "get_llm_tool_manager", None)
-    if names and (profile or callable(manager)):
-        inventory = bridge_tools.permission_origins(manager() if callable(manager) else None)
-        pins = dict(profile.sources) if profile else {}
-        actual = context.host_tools_by_name
-        # Legacy hosts may only expose a tool on the request. Preserve that path
-        # for unbound sessions, but never ignore a known catalog conflict.
-        names = tuple(
-            name
-            for name in names
-            if (not profile and name not in inventory)
-            or (
-                bridge_tools.matches_origin(name, inventory, pins, actual.get(name))
-                and ("bridge_tools:" + name not in pins or name in actual)
-            )
-        )
-        sources = tuple(
-            ("bridge_tools:" + name, inventory[name]) for name in names if name in inventory
-        )
+    names, sources = _bridge_inventory(
+        names, profile, context.host, actual=context.host_tools_by_name
+    )
     return _TurnBridge(context, session_id, chat, names, sources) if names else None
 
 
@@ -325,6 +352,9 @@ class AgyProcessPool:
         self._in_flight_drained = asyncio.Event()
         self._in_flight_drained.set()
         self._reaper_task: asyncio.Task[None] | None = None
+        self._standby = config_store.standby
+        self._standby.owners.add(self)
+        self._startup_tasks: set[asyncio.Task] = set()
 
         initial_cfg = config_store.get()
         self._semaphore_limit = max(1, initial_cfg.max_concurrent_requests)
@@ -390,10 +420,12 @@ class AgyProcessPool:
         if sp.closed:
             if sp.stderr_task is not None and not sp.stderr_task.done():
                 sp.stderr_task.cancel()
-                with contextlib.suppress(BaseException):
-                    await sp.stderr_task
+                await asyncio.gather(sp.stderr_task, return_exceptions=True)
             return
         sp.closed = True
+        if sp.bridge_service and sp.pending_token:
+            sp.bridge_service.discard_bootstrap(sp.pending_token)
+            sp.pending_token = ""
         if sp.bridge_service is not None and sp.bridge_slot is not None:
             await sp.bridge_service.revoke_process_slot(sp.bridge_slot.slot_id)
 
@@ -404,25 +436,33 @@ class AgyProcessPool:
                 with contextlib.suppress(Exception):
                     stdin.close()
 
-        if not force:
+        try:
+            if force:
+                await self._terminate_handle(sp)
+                return
             try:
                 await asyncio.wait_for(sp.proc.wait(), timeout=self._graceful_close_timeout)
-            except BaseException:
+            except Exception:
                 with contextlib.suppress(ProcessLookupError, OSError):
                     sp.proc.terminate()
                 try:
                     await asyncio.wait_for(sp.proc.wait(), timeout=self._graceful_close_timeout)
-                except BaseException:
+                except Exception:
                     await self._kill_process_tree(sp.proc)
-        else:
-            with contextlib.suppress(ProcessLookupError, OSError):
-                sp.proc.terminate()
-            await self._kill_process_tree(sp.proc)
+        except asyncio.CancelledError:
+            # Steering during replacement must stop this request before it claims
+            # a standby or writes a superseded prompt to a fresh process.
+            await self._run_shielded(self._terminate_handle(sp))
+            raise
+        finally:
+            if sp.stderr_task is not None:
+                sp.stderr_task.cancel()
+                await asyncio.gather(sp.stderr_task, return_exceptions=True)
 
-        if sp.stderr_task is not None:
-            sp.stderr_task.cancel()
-            with contextlib.suppress(BaseException):
-                await sp.stderr_task
+    async def _terminate_handle(self, sp: SessionHandle) -> None:
+        with contextlib.suppress(ProcessLookupError, OSError):
+            sp.proc.terminate()
+        await self._kill_process_tree(sp.proc)
 
     def _get_session_lock(self, key: tuple[str, str]) -> asyncio.Lock:
         lock = self._session_locks.get(key)
@@ -498,8 +538,9 @@ class AgyProcessPool:
         else:
             await self._close_handle(handle, force=force)
 
-    def _is_handle_expired(self, sp: SessionHandle, ttl: int) -> bool:
-        return (ttl > 0 and (self._clock() - sp.last_used_at) > ttl) or not sp.alive
+    def _is_handle_expired(self, sp: SessionHandle, runtime_cfg: PluginRuntimeConfig) -> bool:
+        deadline = runtime_cfg.idle_deadline(sp.last_used_at)
+        return not sp.alive or (deadline is not None and self._clock() >= deadline)
 
     def _ensure_reaper_started(self, runtime_cfg: PluginRuntimeConfig) -> None:
         if self._closing or runtime_cfg.idle_ttl_seconds <= 0:
@@ -545,18 +586,16 @@ class AgyProcessPool:
     ) -> bool:
         """Evict expired/excess warm sessions; reserve a slot when reserve_for_spawn=True."""
         to_close: list[SessionHandle] = []
-        ttl = runtime_cfg.idle_ttl_seconds
         reserved = False
         async with self._pool_lock:
-            if ttl > 0:
-                expired_keys = [
-                    k
-                    for k, sp in self._warm_pool.items()
-                    if not self._is_session_locked(k) and self._is_handle_expired(sp, ttl)
-                ]
-                for k in expired_keys:
-                    to_close.append(self._warm_pool.pop(k))
-                    self._prune_session_lock(k)
+            expired_keys = [
+                k
+                for k, sp in self._warm_pool.items()
+                if not self._is_session_locked(k) and self._is_handle_expired(sp, runtime_cfg)
+            ]
+            for k in expired_keys:
+                to_close.append(self._warm_pool.pop(k))
+                self._prune_session_lock(k)
 
             limit = runtime_cfg.max_warm_processes
             while (
@@ -577,9 +616,22 @@ class AgyProcessPool:
                 self._pending_warm_spawns += 1
                 reserved = True
 
-        for sp in to_close:
-            await self._close_handle(sp, force=False)
-        if to_close:
+        remaining = iter(to_close)
+        try:
+            for sp in remaining:
+                await self._close_handle(sp, force=False)
+            await self._prune_after_eviction(reserve_for_spawn, bool(to_close))
+        except BaseException:
+            # The caller only owns the reservation once this method returns.
+            if reserved:
+                self._pending_warm_spawns = max(0, self._pending_warm_spawns - 1)
+            for sp in remaining:
+                await self._run_shielded(self._close_handle(sp, force=True))
+            raise
+        return reserved
+
+    async def _prune_after_eviction(self, reserve_for_spawn: bool, evicted: bool) -> None:
+        if evicted:
             with contextlib.suppress(OSError):
                 await asyncio.to_thread(
                     prune_settings_files,
@@ -588,10 +640,9 @@ class AgyProcessPool:
                     max_files=self._settings_max_files,
                     max_age_seconds=self._settings_max_age_seconds,
                 )
-        if (reserve_for_spawn or to_close) and (self._data_dir / "workspace_bridges").is_dir():
+        if (reserve_for_spawn or evicted) and (self._data_dir / "workspace_bridges").is_dir():
             with contextlib.suppress(OSError):
                 await asyncio.to_thread(prune_bridge_workspaces, self._data_dir, ())
-        return reserved
 
     def _collect_protected_media_dirs(self, extra: Path | None = None) -> tuple[Path, ...]:
         dirs: list[Path] = []
@@ -600,9 +651,10 @@ class AgyProcessPool:
         for sp in self._warm_pool.values():
             if sp.media_cache_dir is not None:
                 dirs.append(sp.media_cache_dir)
-        for sp in self._active_handles.values():
-            if sp.media_cache_dir is not None:
-                dirs.append(sp.media_cache_dir)
+        for pool in self._standby.owners:
+            for sp in pool._active_handles.values():
+                if sp.media_cache_dir is not None:
+                    dirs.append(sp.media_cache_dir)
         return tuple(dirs)
 
     def _collect_protected_settings_paths(self, extra: Path | None = None) -> tuple[Path, ...]:
@@ -612,9 +664,10 @@ class AgyProcessPool:
         for sp in self._warm_pool.values():
             if sp.settings_path is not None:
                 paths.append(sp.settings_path)
-        for sp in self._active_handles.values():
-            if sp.settings_path is not None:
-                paths.append(sp.settings_path)
+        for pool in self._standby.owners:
+            for sp in pool._active_handles.values():
+                if sp.settings_path is not None:
+                    paths.append(sp.settings_path)
         return tuple(paths)
 
     @staticmethod
@@ -657,6 +710,7 @@ class AgyProcessPool:
         enabled_mcp_servers: tuple[str, ...] | None = None,
         bridge_enabled_for_turn: bool = False,
         media_scope: str,
+        fresh: bool = False,
         sources: tuple[tuple[str, str], ...] = (),
         guard: SearchGuard | None = None,
     ) -> _TurnSecuritySetup:
@@ -674,9 +728,9 @@ class AgyProcessPool:
         raw_sessions_root.mkdir(parents=True, exist_ok=True)
         media_sessions_root = raw_sessions_root.resolve()
         raw_session_media = media_sessions_root / media_scope
-        raw_session_media.mkdir(parents=True, exist_ok=True)
+        raw_session_media.mkdir(parents=True, exist_ok=not fresh)
         session_media_dir = raw_session_media.resolve()
-        if not session_media_dir.is_relative_to(media_sessions_root):
+        if session_media_dir != raw_session_media:
             raise AgyProviderError(f"Invalid media session scope: {media_scope!r}")
 
         roots = self._mcp_discovery_roots or McpDiscoveryRoots.default(workspace_dir)
@@ -751,6 +805,7 @@ class AgyProcessPool:
         proxy: str,
         sandbox: bool,
         disable_slash_commands: bool,
+        disable_auto_update: bool,
         config_sig: str,
         system_hash: str,
         astrbot_conversation_id: str | None,
@@ -758,10 +813,16 @@ class AgyProcessPool:
         bridge_identity: tuple[str, str] | None,
         enabled_bridge_tools: tuple[str, ...],
         chat_scope: tuple[str, str, str] | None,
+        standby: bool = False,
     ) -> SessionHandle:
         if setup.search_guard:
             # A queued request might outlive an automatic CLI update.
-            if await asyncio.to_thread(search_guard.verified_executable, agy_cmd[0]) != agy_cmd[0]:
+            verified = await asyncio.to_thread(
+                search_guard.verified_executable,
+                agy_cmd[0],
+                disable_auto_update=disable_auto_update,
+            )
+            if verified != agy_cmd[0]:
                 raise SearchUnavailable("executable")
         args = build_cli_args(
             agy_cmd,
@@ -775,6 +836,7 @@ class AgyProcessPool:
         )
         env = build_subprocess_env(
             proxy,
+            disable_auto_update=disable_auto_update,
             extra_env={
                 "AGY_MEDIA_SESSION_DIR": str(setup.media_cache_dir),
                 "AGY_MEDIA_SESSION_SCOPE": setup.media_scope,
@@ -785,7 +847,11 @@ class AgyProcessPool:
         env.pop("AGY_BRIDGE_URL", None)
         env.pop("AGY_BRIDGE_BOOTSTRAP_TOKEN", None)
         slot = None
-        if bridge_service is not None and bridge_identity is not None:
+        pending = ""
+        if bridge_service is not None and standby:
+            pending = bridge_service.reserve_bootstrap()
+            env.update(AGY_BRIDGE_URL=bridge_service.url, AGY_BRIDGE_BOOTSTRAP_TOKEN=pending)
+        elif bridge_service is not None and bridge_identity is not None:
             slot = bridge_service.allocate_process_slot(
                 *bridge_identity, enabled_bridge_tools, setup.media_cache_dir, chat_scope=chat_scope
             )
@@ -813,6 +879,8 @@ class AgyProcessPool:
                 **subprocess_options,
             )
         except BaseException:
+            if bridge_service and pending:
+                bridge_service.discard_bootstrap(pending)
             if bridge_service is not None and slot is not None:
                 await self._run_shielded(bridge_service.revoke_process_slot(slot.slot_id))
             raise
@@ -828,12 +896,239 @@ class AgyProcessPool:
             settings_path=setup.settings_path,
             bridge_service=bridge_service,
             bridge_slot=slot,
+            pending_token=pending,
             bridge_workspace=setup.bridge_workspace,
             search_guard=setup.search_guard,
         )
         sp.stderr_task = asyncio.create_task(self._drain_stderr(sp))
         self._active_handles[id(sp)] = sp
         return sp
+
+    def standby_allowed(self, launch, cfg):
+        if (
+            self._closing
+            or self._terminated
+            or not cfg.prewarm_enabled
+            or not launch.resolved.cli_model
+            or launch.provider_id in cfg.prewarm_excluded
+            or self._config_store.generation != launch.generation
+        ):
+            return False
+        runtime = self._config_store.permissions
+        if runtime:
+            state = runtime.store.state
+            if (
+                runtime.store.closed
+                or state.status == "blocked"
+                or state.policies.revision != launch.revision
+            ):
+                return False
+        return True
+
+    def schedule_startup(self, provider):
+        cfg, generation = self._config_store.snapshot()
+        pid = provider.get("id")
+        if not cfg.prewarm_enabled or pid in cfg.prewarm_excluded or self._terminated:
+            return
+        for row in cfg.prewarm_startup:
+            parts = row.split("|", 2)
+            if len(parts) != 3 or parts[2] != pid or parts[0] not in {"group", "private"}:
+                continue
+            task = asyncio.create_task(
+                self._startup(provider, parts[1] or None, parts[0] == "group", cfg, generation),
+                context=Context(),
+            )
+            self._startup_tasks.add(task)
+            task.add_done_callback(self._startup_tasks.discard, context=Context())
+
+    async def _startup(self, provider, cid, group, cfg, generation):
+        try:
+            runtime = self._config_store.permissions
+            policies = runtime.store.state.policies if runtime else PermissionSet()
+            if cid and (
+                not runtime
+                or cid not in {row["id"] for row in runtime.host.astrbot_config_mgr.get_conf_list()}
+            ):
+                return
+            decision = resolve_permissions(provider, cfg, policies, config_id=cid, is_group=group)
+            profile = policies.select(cid)
+            model = str(provider.get("model") or "").strip()
+            extra = provider.get("custom_extra_body")
+            resolved = resolve_cli_model_and_effort(
+                model,
+                default_effort=cfg.default_effort,
+                custom_extra_body=extra if isinstance(extra, Mapping) else None,
+                models_without_effort=self._models_without_effort,
+            )
+            opts = decision.options
+            guard = None
+            if decision.search_web:
+                cmd = tuple(resolve_agy_command(cfg.executable))
+            else:
+                if search_guard.support(decision, model, sandbox=cfg.sandbox) != "check_on_start":
+                    return
+                verified = await asyncio.to_thread(
+                    search_guard.verified_executable,
+                    cfg.executable,
+                    disable_auto_update=cfg.disable_auto_update,
+                )
+                if not verified:
+                    return
+                cmd = (verified,)
+                guard = _guard_for(decision)
+                opts = replace(opts, agent=guard.agent)
+            names, _ = _bridge_inventory(
+                decision.bridge_tools, profile, runtime.host if runtime else None
+            )
+            bridge = self._config_store.bridge_service if names else None
+            if names and not (bridge and bridge.url):
+                return
+            launch = Launch(
+                provider["id"],
+                model,
+                resolved,
+                opts,
+                cmd,
+                guard,
+                profile.sources if profile else (),
+                decision.image_read,
+                bridge,
+                names,
+                decision.revision,
+                generation,
+            )
+            self._standby.request(self, launch, cfg, pin=True)
+        except Exception as exc:
+            logger.warning("[agy] 跳过无法初始化的预热组合 (%s)", type(exc).__name__)
+
+    async def apply_warm_limits(self):
+        cfg = self._config_store.get()
+        await self._evict_idle_and_excess(cfg)
+        if self._warm_pool:
+            self._ensure_reaper_started(cfg)
+
+    async def clear_standby(self):
+        tasks = tuple(self._startup_tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        await self._standby.clear(self)
+
+    async def start_blank(self, launch: Launch, cfg, stop):
+        # No chat identifiers, prompt or active permissions are attached at startup.
+        self.circuit_breaker.check()
+        scope = "p_" + uuid.uuid4().hex
+        setup = await asyncio.to_thread(
+            self._prepare_security_setup,
+            cfg,
+            enable_url_read=launch.options.enable_url_read,
+            enabled_mcp_servers=launch.options.enabled_mcp_servers,
+            bridge_enabled_for_turn=bool(launch.bridge),
+            media_scope=scope,
+            fresh=True,
+            sources=launch.sources,
+            guard=launch.guard,
+        )
+        handle = None
+        try:
+            if stop.is_set() or not self.standby_allowed(launch, cfg):
+                raise asyncio.CancelledError
+            handle = await self._spawn_session(
+                key=None,
+                agy_cmd=launch.command,
+                setup=setup,
+                cli_model=launch.resolved.cli_model,
+                cli_effort=launch.resolved.cli_effort,
+                agent=launch.options.agent,
+                proxy=launch.options.proxy,
+                sandbox=cfg.sandbox,
+                disable_slash_commands=bool(launch.guard) or cfg.disable_slash_commands,
+                disable_auto_update=cfg.disable_auto_update,
+                config_sig=launch.signature(cfg, setup),
+                system_hash="",
+                astrbot_conversation_id=None,
+                bridge_service=launch.bridge,
+                bridge_identity=None,
+                enabled_bridge_tools=(),
+                chat_scope=None,
+                standby=True,
+            )
+            deadline = self._clock() + 40
+            if launch.guard:
+                await self._verify_guard_init(handle, setup, launch.resolved, deadline, stop)
+            else:
+                for _ in range(5):
+                    raw = await await_io(
+                        handle.proc.stdout.readline(),
+                        deadline=deadline,
+                        clock=self._clock,
+                        is_closing=lambda: self._closing,
+                        shutdown_event=self._shutdown_event,
+                        abort_signal=stop,
+                    )
+                    if not search_guard.is_startup_notice(raw):
+                        break
+                event = json.loads(raw)
+                init = event["init"]
+                if (
+                    event["event"] != "init"
+                    or init["model"] != launch.resolved.cli_model
+                    or Path(init["cwd"]).resolve(strict=True) != setup.workspace_dir
+                ):
+                    raise ValueError("CLI startup mismatch")
+                handle.agy_conversation_id = str(event.get("conversation_id") or "")
+            return handle, setup
+        except BaseException:
+            await self.discard_blank(handle, setup)
+            raise
+
+    async def discard_blank(self, handle, setup):
+        if handle:
+            await self._close_handle(handle, force=True)
+        with contextlib.suppress(OSError):
+            setup.settings_path.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            setup.media_cache_dir.rmdir()
+
+    async def _claim_blank(self, launch, cfg, setup, warm_key, chat_scope, trace):
+        blank = self._standby.take(self, launch, cfg, trace)
+        if blank is None:
+            return None
+        handle, ready = blank
+        try:
+            if (
+                ready.workspace_dir != setup.workspace_dir
+                or ready.mcp_sources_hash != setup.mcp_sources_hash
+                or ready.native_mcp != setup.native_mcp
+                or ready.deny_rules != setup.deny_rules
+                or ready.media_cache_dir != setup.media_sessions_root / ready.media_scope
+                or ready.media_cache_dir.resolve(strict=True) != ready.media_cache_dir
+                or any(ready.media_cache_dir.iterdir())
+                or hashlib.sha256(ready.settings_path.read_bytes()).hexdigest()
+                != ready.settings_hash
+            ):
+                raise ValueError("Standby settings changed")
+            if launch.bridge:
+                if not warm_key:
+                    raise ValueError("Missing Bridge identity")
+                handle.bridge_slot = launch.bridge.allocate_process_slot(
+                    *warm_key,
+                    launch.tools,
+                    ready.media_cache_dir,
+                    chat_scope=chat_scope,
+                    pending_token=handle.pending_token,
+                )
+                handle.pending_token = ""
+        except (OSError, ValueError):
+            trace["standby"] = "invalid"
+            await self._run_shielded(self.discard_blank(handle, ready))
+            return None
+        handle.from_standby = True
+        # Only a validated transfer creates demand. The new task owns no chat data.
+        trace["standby"] = "hit"
+        trace["refill"] = self._standby.request(self, launch, cfg, claimed=True)
+        return blank
 
     async def _acquire_or_spawn_handle(
         self,
@@ -845,16 +1140,15 @@ class AgyProcessPool:
         conversation_id: str | None,
         persist: bool,
         runtime_cfg: PluginRuntimeConfig,
-        opts: EffectiveProviderOptions,
-        agy_cmd: Sequence[str],
+        launch: Launch,
+        allow_standby: bool,
+        trace: dict[str, Any],
         setup: _TurnSecuritySetup,
-        resolved: ResolvedCliModelEffort,
-        config_sig: str,
-        bridge_service: BridgeService | None,
-        effective_bridge_tools: tuple[str, ...],
         chat_scope: tuple[str, str, str] | None,
-    ) -> tuple[SessionHandle, ContextSyncPlan, bool, bool]:
-        """Return (handle, plan, reused, pooled)."""
+    ) -> tuple[SessionHandle, ContextSyncPlan, bool, bool, _TurnSecuritySetup]:
+        """Return the handle, sync plan, reuse flags and actual process workspace."""
+        config_sig = launch.signature(runtime_cfg, setup)
+        bridge_service = launch.bridge
         if self._closing or turn_epoch != self._pool_epoch:
             raise AgyProviderError("agy 进程池正在关闭或已重置")
 
@@ -866,7 +1160,7 @@ class AgyProcessPool:
                 if cand is not None:
                     slot = cand.bridge_slot
                     if (
-                        self._is_handle_expired(cand, runtime_cfg.idle_ttl_seconds)
+                        self._is_handle_expired(cand, runtime_cfg)
                         or cand.bridge_service is not bridge_service
                         or (
                             slot is not None
@@ -894,11 +1188,31 @@ class AgyProcessPool:
             persist=persist,
         )
 
+        trace["warm_reason"] = plan.cold_reason
+        if not allow_standby:
+            trace["standby"] = (
+                "disabled"
+                if not runtime_cfg.prewarm_enabled
+                else "excluded"
+                if launch.provider_id in runtime_cfg.prewarm_excluded
+                else "bypass"
+            )
+        if plan.cold_reason == "prefix_mismatch" and warm_snapshot is not None:
+            previous = warm_snapshot.committed_fps
+            incoming = payload.incoming_fps
+            matched = 0
+            for old, new in zip(previous, incoming, strict=False):
+                if old != new:
+                    break
+                matched += 1
+            trace.update(matched=matched, committed=len(previous), incoming=len(incoming))
+
         if plan.warm_hit and existing_warm is not None:
+            trace["standby"] = "warm"
             async with self._pool_lock:
                 if self._warm_pool.get(warm_key) is existing_warm:
                     self._warm_pool.move_to_end(warm_key)
-            return existing_warm, plan, True, True
+            return existing_warm, plan, True, True, setup
 
         if existing_warm is not None and warm_key is not None:
             await self._discard_warm_session(warm_key, existing_warm, force=False)
@@ -911,25 +1225,37 @@ class AgyProcessPool:
         pooled = False
         handed_off = False
         try:
-            handle = await self._spawn_session(
-                key=warm_key if reserved_slot else None,
-                agy_cmd=agy_cmd,
-                setup=setup,
-                cli_model=resolved.cli_model,
-                cli_effort=resolved.cli_effort,
-                agent=opts.agent,
-                proxy=opts.proxy,
-                sandbox=runtime_cfg.sandbox,
-                disable_slash_commands=bool(setup.search_guard)
-                or runtime_cfg.disable_slash_commands,
-                config_sig=config_sig,
-                system_hash=payload.system_hash,
-                astrbot_conversation_id=conversation_id,
-                bridge_service=bridge_service,
-                bridge_identity=warm_key,
-                enabled_bridge_tools=effective_bridge_tools,
-                chat_scope=chat_scope,
+            blank = (
+                await self._claim_blank(launch, runtime_cfg, setup, warm_key, chat_scope, trace)
+                if allow_standby
+                else None
             )
+            if blank:
+                handle, setup = blank
+                handle.key = warm_key if reserved_slot else None
+                handle.system_hash = payload.system_hash
+                handle.astrbot_conversation_id = conversation_id
+            else:
+                handle = await self._spawn_session(
+                    key=warm_key if reserved_slot else None,
+                    agy_cmd=launch.command,
+                    setup=setup,
+                    cli_model=launch.resolved.cli_model,
+                    cli_effort=launch.resolved.cli_effort,
+                    agent=launch.options.agent,
+                    proxy=launch.options.proxy,
+                    sandbox=runtime_cfg.sandbox,
+                    disable_auto_update=runtime_cfg.disable_auto_update,
+                    disable_slash_commands=bool(setup.search_guard)
+                    or runtime_cfg.disable_slash_commands,
+                    config_sig=config_sig,
+                    system_hash=payload.system_hash,
+                    astrbot_conversation_id=conversation_id,
+                    bridge_service=bridge_service,
+                    bridge_identity=warm_key,
+                    enabled_bridge_tools=launch.tools,
+                    chat_scope=chat_scope,
+                )
             if self._closing or turn_epoch != self._pool_epoch:
                 stale_early = handle
                 handle = None
@@ -955,7 +1281,7 @@ class AgyProcessPool:
 
             handed_off = True
             assert handle is not None
-            return handle, plan, False, pooled
+            return handle, plan, False, pooled, setup
         except BaseException:
             if handle is not None and not handed_off:
                 await self._run_shielded(self._close_handle(handle, force=True))
@@ -993,16 +1319,12 @@ class AgyProcessPool:
             support = search_guard.support(decision, effective_model, sandbox=runtime_cfg.sandbox)
             if support == "check_on_start":
                 verified = await asyncio.to_thread(
-                    search_guard.verified_executable, runtime_cfg.executable
+                    search_guard.verified_executable,
+                    runtime_cfg.executable,
+                    disable_auto_update=runtime_cfg.disable_auto_update,
                 )
             if verified:
-                media = decision.attachments
-                guard = SearchGuard.build(
-                    decision.image_read
-                    or media.enable_video_read
-                    or media.enable_audio_read
-                    or media.enable_file_read
-                )
+                guard = _guard_for(decision)
                 system_prompt = (
                     system_prompt or ""
                 ) + "\n当前会话未开放原生联网搜索。请勿声称已进行搜索。"
@@ -1079,19 +1401,18 @@ class AgyProcessPool:
         # Candidates that were not observed in this input must not
         # refresh LRU age or evict the newly confirmed current notice.
         known = self._attachment_notice_index.remember(notice_scope, observed_notices)
-        if payload.messages and payload.messages[-1].role == "user":
+        owner = next((m for m in payload.messages if m.steered_source), None)
+        if owner is None and payload.messages:
+            owner = payload.messages[-1]
+        if owner and owner.role == "user":
             self._attachment_notice_index.remember_message(
                 notice_scope,
                 attachment_notice_request_id or uuid.uuid4().hex,
-                (
-                    (part.text, part.confirmed_spans)
-                    for part in payload.messages[-1].parts
-                    if part.kind == "text"
-                ),
+                ((part.text, part.confirmed_spans) for part in owner.parts if part.kind == "text"),
                 persistent_parts=(
                     (part.text, part.confirmed_spans)
-                    for index, part in enumerate(payload.messages[-1].parts)
-                    if part.kind == "text" and index not in payload.messages[-1].stripped_indices
+                    for index, part in enumerate(owner.parts)
+                    if part.kind == "text" and index not in owner.stripped_indices
                 ),
             )
         notices = tuple(dict.fromkeys((*known, *current_notices)))
@@ -1138,7 +1459,9 @@ class AgyProcessPool:
         conversation_id: str | None = None,
         image_urls: Sequence[str] | None = None,
         audio_urls: Sequence[str] | None = None,
+        attachment_offset: int = 0,
         attachment_sources: Sequence[tuple[str, str]] = (),
+        proactive_attachments: tuple[ProactiveAttachment, ...] = (),
         attachment_notices: Sequence[str] = (),
         attachment_notice_origins: Sequence[tuple[int, str]] = (),
         attachment_notice_request_id: str | None = None,
@@ -1153,11 +1476,12 @@ class AgyProcessPool:
         on_progress_text: Callable[[str], Awaitable[bool]] | None = None,
         is_stream: bool = False,
         bridge_context: BridgeContext | None = None,
+        debounce_seconds: float = 0,
     ) -> AsyncGenerator[LLMResponse, None]:
         """Execute one chat turn, yielding streaming chunks and a unique terminal response."""
         # A reset while the executable version is being checked invalidates this turn.
         turn_epoch = self._pool_epoch
-        runtime_cfg = self._config_store.get()
+        runtime_cfg, generation = self._config_store.snapshot()
         is_stateless = (not session_id) or (persist is False)
         effective_model = (model or "").strip() or str(provider_config.get("model") or "").strip()
         attempt_state = PromptAttemptState()
@@ -1177,6 +1501,35 @@ class AgyProcessPool:
         attachment_manager: TurnAttachmentManager | None = None
 
         try:
+            # Let the host restart on steering before acquiring a session, process or slot.
+            if (
+                debounce_seconds > 0
+                and not is_stateless
+                and _connectivity.get() is not asyncio.current_task()
+            ):
+                collector.begin_wait("debounce_ms")
+                try:
+                    await await_io(
+                        asyncio.sleep(debounce_seconds),
+                        deadline=float("inf"),
+                        clock=self._clock,
+                        is_closing=lambda: self._closing or self._terminated,
+                        shutdown_event=self._shutdown_event,
+                        abort_signal=abort_signal,
+                    )
+                except (asyncio.CancelledError, RequestAbortedError) as exc:
+                    collector.initial_cold_reason = "debounced"
+                    collector.mark_cancelled(exc)
+                    collector.terminal_error_message = "防抖等待期间取消，未向 CLI 提交"
+                    raise
+                finally:
+                    collector.end_wait()
+                runtime_cfg, generation = self._config_store.snapshot()
+            allow_standby = (
+                runtime_cfg.prewarm_enabled
+                and provider_id not in runtime_cfg.prewarm_excluded
+                and _connectivity.get() is not asyncio.current_task()
+            )
             prepared = await self._prepare_permissions(
                 runtime_cfg, provider_config, effective_model, system_prompt, collector
             )
@@ -1238,7 +1591,9 @@ class AgyProcessPool:
                 prompt=prompt,
                 image_urls=image_urls,
                 audio_urls=audio_urls,
+                attachment_offset=attachment_offset,
                 attachment_sources=attachment_sources,
+                proactive_attachments=proactive_attachments,
                 attachment_notices=attachment_notices,
                 attachment_notice_origins=attachment_notice_origins,
                 attachment_notice_history=indexed_notices,
@@ -1262,10 +1617,15 @@ class AgyProcessPool:
             ephemeral_media_dir: Path | None = None
             ephemeral_settings_path: Path | None = None
             try:
+                collector.begin_wait("session_ms")
                 async with self._acquire_session_lock(warm_key):
-                    if warm_key and decision.revision:
+                    collector.end_wait()
+                    media_binding = (media_scope, decision.image_read)
+                    prev = self._warm_pool.get(warm_key) if warm_key else None
+                    if prev and prev.media_binding == media_binding and prev.media_cache_dir:
+                        media_scope = prev.media_cache_dir.name
+                    elif warm_key and decision.revision:
                         # An old directory must not become reachable again after off → on.
-                        prev = self._warm_pool.get(warm_key)
                         previous = (
                             prev.media_cache_dir.name if prev and prev.media_cache_dir else ""
                         )
@@ -1339,7 +1699,9 @@ class AgyProcessPool:
                     semaphore = self._get_semaphore(runtime_cfg)
                     self._active_requests += 1
                     try:
+                        collector.begin_wait("queue_ms")
                         async with semaphore:
+                            collector.end_wait()
                             if self._closing or turn_epoch != self._pool_epoch:
                                 raise AgyProviderError("agy 进程池正在关闭或已重置")
                             deadline = self._clock() + opts.timeout
@@ -1354,6 +1716,7 @@ class AgyProcessPool:
 
                             reused = False
                             pooled = False
+                            claimed = False
                             binding: ActiveTurnBinding | None = None
 
                             try:
@@ -1369,19 +1732,19 @@ class AgyProcessPool:
                                         models_without_effort=self._models_without_effort,
                                     )
                                     collector.resolved = resolved
-                                    config_sig = compute_config_sig(
-                                        effective_model=effective_model,
-                                        cli_model=resolved.cli_model,
-                                        cli_effort=resolved.cli_effort,
-                                        proxy=opts.proxy,
-                                        agent=opts.agent,
-                                        sandbox=runtime_cfg.sandbox,
-                                        disable_slash_commands=bool(guard)
-                                        or runtime_cfg.disable_slash_commands,
-                                        settings_hash=setup.settings_hash,
-                                        mcp_sources_hash=setup.mcp_sources_hash,
-                                        bridge_enabled_for_turn=bridge_service is not None,
-                                        effective_bridge_tools=effective_bridge_tools,
+                                    launch = Launch(
+                                        provider_id,
+                                        effective_model,
+                                        resolved,
+                                        opts,
+                                        tuple(agy_cmd),
+                                        guard,
+                                        profile.sources if profile else (),
+                                        decision.image_read,
+                                        bridge_service,
+                                        effective_bridge_tools,
+                                        decision.revision,
+                                        generation,
                                     )
 
                                     (
@@ -1389,6 +1752,7 @@ class AgyProcessPool:
                                         plan,
                                         reused,
                                         pooled,
+                                        setup,
                                     ) = await self._acquire_or_spawn_handle(
                                         warm_key=warm_key,
                                         turn_epoch=turn_epoch,
@@ -1397,17 +1761,30 @@ class AgyProcessPool:
                                         conversation_id=conversation_id,
                                         persist=persist,
                                         runtime_cfg=runtime_cfg,
-                                        opts=opts,
-                                        agy_cmd=agy_cmd,
+                                        launch=launch,
+                                        allow_standby=allow_standby
+                                        and not collector.effort_retried,
+                                        trace=collector.diagnostics
+                                        if not collector.effort_retried
+                                        else {},
                                         setup=setup,
-                                        resolved=resolved,
-                                        config_sig=config_sig,
-                                        bridge_service=bridge_service,
-                                        effective_bridge_tools=effective_bridge_tools,
                                         chat_scope=bridge.chat.scope if bridge else None,
                                     )
+                                    claimed = active_handle.from_standby and not reused
+                                    if setup.media_scope.startswith("p_"):
+                                        active_handle.media_binding = media_binding
+                                        if (
+                                            is_stateless
+                                            and ephemeral_media_dir != setup.media_cache_dir
+                                        ):
+                                            with contextlib.suppress(OSError):
+                                                ephemeral_settings_path.unlink(missing_ok=True)
+                                            with contextlib.suppress(OSError):
+                                                ephemeral_media_dir.rmdir()
+                                            ephemeral_media_dir = setup.media_cache_dir
+                                            ephemeral_settings_path = setup.settings_path
                                     collector.bind_handle(active_handle, plan)
-                                    if guard and not reused:
+                                    if guard and not reused and not active_handle.from_standby:
                                         await self._verify_guard_init(
                                             active_handle, setup, resolved, deadline, abort_signal
                                         )
@@ -1486,6 +1863,17 @@ class AgyProcessPool:
                                     if abort_signal is not None and abort_signal.is_set():
                                         raise RequestAbortedError("agy 请求已中止")
 
+                                    try:
+                                        frame = PromptFrame(rendered_prompt)
+                                    except PromptTooLarge:
+                                        # No Bridge binding or write yet. A clean reused
+                                        # session still has exactly its previous history.
+                                        if reused and not (
+                                            payload.has_attachments or media_cache.ingested_count
+                                        ):
+                                            collector.release_handle()
+                                            active_handle = None
+                                        raise
                                     active_handle.last_used_at = self._clock()
                                     slot = active_handle.bridge_slot
                                     binding = None
@@ -1506,7 +1894,6 @@ class AgyProcessPool:
                                                 "Bridge turn authorization rejected"
                                             )
                                     collector.empty_retry_used = 0
-                                    current_prompt = rendered_prompt
                                     turn_has_attachments = payload.has_attachments
                                     if turn_has_attachments or media_cache.ingested_count > 0:
                                         active_handle.has_media_context = True
@@ -1526,9 +1913,10 @@ class AgyProcessPool:
                                         return False
 
                                     while True:
+                                        collector.note_prompt(frame)
                                         async for chunk in stream_single_prompt(
                                             active_handle=active_handle,
-                                            prompt_text=current_prompt,
+                                            frame=frame,
                                             deadline=deadline,
                                             abort_signal=abort_signal,
                                             runtime_cfg=runtime_cfg,
@@ -1540,20 +1928,13 @@ class AgyProcessPool:
                                             shutdown_event=self._shutdown_event,
                                             circuit_breaker=self.circuit_breaker,
                                             drain_stderr_briefly=self._drain_stderr_briefly,
-                                            on_progress_text=(
-                                                None
-                                                if _turn_has_media_context()
-                                                else on_progress_text
-                                            ),
+                                            on_progress_text=on_progress_text,
                                             should_buffer_text=_turn_has_media_context,
                                             turn_started_at=collector.turn_started_at,
                                             capture_thinking=collector.capture_thinking,
                                             capture_tools=collector.capture_tools,
-                                            on_prompt_written=(
-                                                collector.mark_prompt_written
-                                                if collector.empty_retry_used == 0
-                                                else None
-                                            ),
+                                            on_prompt_written=collector.mark_prompt_written,
+                                            on_checkpoint=collector.note_checkpoint,
                                             known_media_roots=(setup.media_sessions_root,),
                                         ):
                                             yield chunk
@@ -1609,6 +1990,16 @@ class AgyProcessPool:
                                             )
                                             if pooled:
                                                 self._ensure_reaper_started(runtime_cfg)
+                                            if (
+                                                allow_standby
+                                                and turn_epoch == self._pool_epoch
+                                                and not claimed
+                                            ):
+                                                collector.diagnostics["refill"] = (
+                                                    self._standby.request(
+                                                        self, launch, runtime_cfg, warm_hit=reused
+                                                    )
+                                                )
                                             collector.emit_once()
                                             pending = attempt_state.pending_chunk(
                                                 final_response, setup.media_sessions_root
@@ -1621,7 +2012,7 @@ class AgyProcessPool:
                                             break
 
                                         collector.empty_retry_used += 1
-                                        current_prompt = EMPTY_REPLY_FOLLOWUP_PROMPT
+                                        frame = PromptFrame(EMPTY_REPLY_FOLLOWUP_PROMPT)
 
                                     if attempt_state.retry_without_effort:
                                         if binding and binding.delivered:
@@ -1724,7 +2115,9 @@ class AgyProcessPool:
         conversation_id: str | None = None,
         image_urls: Sequence[str] | None = None,
         audio_urls: Sequence[str] | None = None,
+        attachment_offset: int = 0,
         attachment_sources: Sequence[tuple[str, str]] = (),
+        proactive_attachments: tuple[ProactiveAttachment, ...] = (),
         attachment_notices: Sequence[str] = (),
         attachment_notice_origins: Sequence[tuple[int, str]] = (),
         attachment_notice_request_id: str | None = None,
@@ -1739,6 +2132,7 @@ class AgyProcessPool:
         on_progress_text: Callable[[str], Awaitable[bool]] | None = None,
         is_stream: bool = False,
         bridge_context: BridgeContext | None = None,
+        debounce_seconds: float = 0,
     ) -> LLMResponse:
         """Execute one non-streaming turn and return the final assistant LLMResponse."""
         final_resp: LLMResponse | None = None
@@ -1751,7 +2145,9 @@ class AgyProcessPool:
                 conversation_id=conversation_id,
                 image_urls=image_urls,
                 audio_urls=audio_urls,
+                attachment_offset=attachment_offset,
                 attachment_sources=attachment_sources,
+                proactive_attachments=proactive_attachments,
                 attachment_notices=attachment_notices,
                 attachment_notice_origins=attachment_notice_origins,
                 attachment_notice_request_id=attachment_notice_request_id,
@@ -1766,6 +2162,7 @@ class AgyProcessPool:
                 on_progress_text=on_progress_text,
                 is_stream=is_stream,
                 bridge_context=bridge_context,
+                debounce_seconds=debounce_seconds,
             )
         ) as stream:
             async for item in stream:
@@ -1797,6 +2194,7 @@ class AgyProcessPool:
             )
         return {
             "warm_count": len(sessions),
+            "standby": self._standby.counts(self),
             "warm_sessions": sessions,
             "circuit_breaker": self.circuit_breaker.status(),
             "models_without_effort": sorted(self._models_without_effort),
@@ -1825,6 +2223,7 @@ class AgyProcessPool:
             self._closing = True
             self._shutdown_event.set()
             try:
+                await self.clear_standby()
                 if self._reaper_task is not None and not self._reaper_task.done():
                     self._reaper_task.cancel()
                     with contextlib.suppress(BaseException):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextvars
+import os
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -14,23 +15,25 @@ from urllib.request import url2pathname
 import astrbot.core.message.components as Comp
 
 from .attachment_notices import capture_notice_blocks
+from .attachments import ProactiveAttachment
 
 _CAPTURE_ATTR = "_agy_attachment_capture"
 
 
-def _components(event: Any) -> Iterator[tuple[str, Any]]:
-    pending = list(getattr(getattr(event, "message_obj", None), "message", ()) or ())
+def _components(event: Any) -> Iterator[tuple[str, Any, int]]:
+    chain = getattr(getattr(event, "message_obj", None), "message", ()) or ()
+    pending = [(component, 0) for component in chain]
     seen: set[int] = set()
     while pending:
-        component = pending.pop(0)
+        component, depth = pending.pop(0)
         if id(component) in seen:
             continue
         seen.add(id(component))
         if isinstance(component, Comp.Reply):
-            pending.extend(getattr(component, "chain", ()) or ())
+            pending.extend((child, depth + 1) for child in getattr(component, "chain", ()) or ())
         for kind, cls_name in (("File", "File"), ("Video", "Video"), ("Audio", "Record")):
             if isinstance(component, getattr(Comp, cls_name, ())):
-                yield kind, component
+                yield kind, component, depth
 
 
 def observe_attachment_materialization(event: Any) -> None:
@@ -45,16 +48,19 @@ def observe_attachment_materialization(event: Any) -> None:
     paths: list[tuple[str, str]] = []
     restorations: list[tuple[Any, str, Any, bool]] = []
     setattr(event, _CAPTURE_ATTR, (paths, restorations))
-    for kind, component in _components(event):
+    materialized: dict[int, str] = {}
+    event._agy_materialized_paths = materialized
+    for kind, component, _ in _components(event):
         method = "get_file" if kind == "File" else "convert_to_file_path"
         original = getattr(component, method, None)
         if not callable(original):
             continue
 
-        async def record(*args, _original=original, _kind=kind, **kwargs):
+        async def record(*args, _original=original, _kind=kind, _component=component, **kwargs):
             result = await _original(*args, **kwargs)
             if isinstance(result, str):
                 paths.append((_kind, result))
+                materialized[id(_component)] = result
             return result
 
         had_override = method in getattr(component, "__dict__", {})
@@ -75,6 +81,8 @@ class _SourceBinding:
     notice_origins: tuple[tuple[int, str], ...] = ()
     notice_request_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     original_parts: tuple[Any, ...] = ()
+    proactive: tuple[ProactiveAttachment, ...] = ()
+    proactive_event: Any = field(default=None, repr=False)
 
     def resolved_notice_origins(self) -> tuple[tuple[int, str], ...]:
         """Rebase bound blocks after insertion, removal, replacement, or reordering."""
@@ -167,6 +175,70 @@ _SOURCES: contextvars.ContextVar[_SourceBinding | None] = contextvars.ContextVar
 )
 
 
+def _is_proactive(event: Any, request: Any) -> bool:
+    # StarRequest assigns the built-in plugin ID. AstrBot shallow-copies
+    # that request during collection. Never infer provenance from the prompt.
+    if getattr(request, "_plugin_id", None) != "astrbot team/astrbot":
+        return False
+    get_extra = getattr(event, "get_extra", None)
+    original = get_extra("provider_request") if callable(get_extra) else None
+    return (
+        getattr(original, "_plugin_id", None) == request._plugin_id
+        and getattr(event, "is_at_or_wake_command", None) is False
+        and getattr(event, "event_kind", "message") == "message"
+        and bool(getattr(event, "session_id", None))
+        and getattr(original, "session_id", None) == event.session_id
+    )
+
+
+def _collect_components(
+    event: Any, request: Any, sources: list[tuple[str, str]], notices: tuple[str, ...]
+) -> tuple[ProactiveAttachment, ...]:
+    """Retain local provenance and independently collect missing active-reply media."""
+    proactive = _is_proactive(event, request)
+    # Local components also work when another plugin explicitly triggers a
+    # request without passing through normal message dispatch first.
+    materialized = getattr(event, "_agy_materialized_paths", {})
+    missing: dict[tuple[str, str], ProactiveAttachment] = {}
+    for kind, component, depth in _components(event):
+        source = materialized.get(id(component), "")
+        fields = ("file_",) if kind == "File" else ("file", "url", "path")
+        for attribute in fields:
+            value = getattr(component, attribute, None)
+            if not isinstance(value, str) or not value:
+                continue
+            if value.startswith("file://"):
+                parsed = urlsplit(value)
+                if parsed.netloc:
+                    continue
+                value = url2pathname(parsed.path)
+            if Path(value).is_absolute():
+                sources.append((kind, value))
+                source = source or value
+            elif kind != "File" and value.startswith(("https://", "http://")):
+                source = source or value
+            # Conflicting secondary fields do not confer additional authority.
+            # Remote materializations are authorized by the observer above.
+            break
+        if not proactive or depth > 1:
+            continue
+        # An existing notice or audio input already goes through the normal
+        # renderer. A remote media component may have a randomized cache path.
+        remote = source.startswith(("https://", "http://"))
+        key = source if remote else os.path.normcase(source)
+        if kind == "Audio" and source in (getattr(request, "audio_urls", None) or ()):
+            continue
+        if any(
+            notice.startswith(f"[{kind} Attachment")
+            and (remote or os.path.normcase(notice).endswith(f"path {key}]"))
+            for notice in notices
+        ):
+            continue
+        name = getattr(component, "name", "") or ""
+        missing.setdefault((kind, key), ProactiveAttachment(kind, source, name, depth == 1))
+    return tuple(missing.values())
+
+
 def bind_attachment_sources(event: Any, request: Any) -> None:
     """Snapshot actual component paths, without trusting request text or retrieval output."""
     sources: list[tuple[str, str]] = []
@@ -180,24 +252,8 @@ def bind_attachment_sources(event: Any, request: Any) -> None:
             else:
                 object.__delattr__(component, method)
         restorations.clear()
-    # Local components also work when another plugin explicitly triggers a
-    # request without passing through normal message dispatch first.
-    for kind, component in _components(event):
-        fields = ("file_",) if kind == "File" else ("file", "url", "path")
-        for attribute in fields:
-            value = getattr(component, attribute, None)
-            if not isinstance(value, str) or not value:
-                continue
-            if value.startswith("file://"):
-                parsed = urlsplit(value)
-                if parsed.netloc:
-                    continue
-                value = url2pathname(parsed.path)
-            if Path(value).is_absolute():
-                sources.append((kind, value))
-            # Conflicting secondary fields do not confer additional authority.
-            # Remote materializations are authorized by the observer above.
-            break
+    notices = capture_notice_blocks(getattr(request, "extra_user_content_parts", ()) or ())
+    missing = _collect_components(event, request, sources, notices)
     keys = frozenset(
         str(key)
         for key in (
@@ -212,7 +268,9 @@ def bind_attachment_sources(event: Any, request: Any) -> None:
             keys,
             tuple(dict.fromkeys(sources)),
             request,
-            capture_notice_blocks(getattr(request, "extra_user_content_parts", ()) or ()),
+            notices,
+            proactive=missing,
+            proactive_event=event if missing else None,
             notice_origins=tuple(
                 (index, text)
                 for index, part in enumerate(getattr(request, "extra_user_content_parts", ()) or ())
@@ -241,6 +299,7 @@ def acquire_attachment_sources(
     contexts: Sequence[Any] | None,
     extra_user_content_parts: Sequence[Any] | None,
     conversation_id_supplied: bool = True,
+    resumed: _SourceBinding | None = None,
 ) -> _SourceBinding | None:
     """Match the host request before any provider candidate can claim its sources.
 
@@ -249,7 +308,7 @@ def acquire_attachment_sources(
     image-capable and text-only candidates see different versions of them.
     Completion invalidates the shared binding across inherited task contexts.
     """
-    binding = _SOURCES.get()
+    binding = resumed if resumed is not None else _SOURCES.get()
     if binding is None or binding.consumed or not session_id or session_id not in binding.keys:
         return None
     request = binding.request

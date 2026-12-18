@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .permission_source import PermissionRuntime
+    from .scheduling import ScheduleStore
 
 from astrbot.api import logger
 
@@ -26,11 +27,14 @@ SUPPORTED_MODALITIES: tuple[str, ...] = ("text", "image")
 EFFORT_LEVELS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 _EFFORT_SUFFIXES: tuple[str, ...] = tuple(f"-{level}" for level in EFFORT_LEVELS)
 DEFAULT_MODEL_EFFORT_SENTINEL = "__default__"
+DEFAULT_IDLE_TTL_SECONDS = 7200
+DEFAULT_PREWARM_IDLE_TTL_SECONDS = 0
 _INVALID_MCP_ID_CHARS: frozenset[str] = frozenset({"*", "/", "(", ")", "\x00", "\r", "\n"})
 
 CONFIG_GROUPS: dict[str, tuple[str, ...]] = {
     "cli_runtime": (
         "executable",
+        "disable_auto_update",
         "workspace_dir",
         "default_effort",
     ),
@@ -68,6 +72,11 @@ CONFIG_GROUPS: dict[str, tuple[str, ...]] = {
         "max_warm_processes",
         "max_turns_per_session",
         "idle_ttl_seconds",
+        "prewarm_idle_ttl_seconds",
+        "prewarm_enabled",
+        "prewarm_capacity",
+        "prewarm_startup",
+        "prewarm_excluded",
         "max_concurrent_requests",
         "empty_reply_retry",
         "rate_limit_cooldown_seconds",
@@ -302,6 +311,13 @@ def _expand_mcp_server_token(raw: str) -> list[str]:
     return [cleaned]
 
 
+def _process_entries(value: object) -> tuple[str, ...]:
+    # Provider IDs may contain slashes. MCP name validation does not apply.
+    if not isinstance(value, (tuple, list)):
+        return ()
+    return tuple(dict.fromkeys(s.strip() for s in value if isinstance(s, str) and s.strip()))
+
+
 def _coerce_str_tuple(value: object) -> tuple[str, ...]:
     items: Iterable[object]
     if isinstance(value, str):
@@ -412,11 +428,17 @@ class PluginRuntimeConfig:
     max_attachments_per_turn: int = 4
 
     executable: str = "auto"
+    disable_auto_update: bool = True
     workspace_dir: str = ""
     default_effort: str = ""
     max_warm_processes: int = 6
     max_turns_per_session: int = 80
-    idle_ttl_seconds: int = 1800
+    idle_ttl_seconds: int = DEFAULT_IDLE_TTL_SECONDS
+    prewarm_idle_ttl_seconds: int = DEFAULT_PREWARM_IDLE_TTL_SECONDS
+    prewarm_enabled: bool = False
+    prewarm_capacity: int = 6
+    prewarm_startup: tuple[str, ...] = ()
+    prewarm_excluded: tuple[str, ...] = ()
     max_concurrent_requests: int = 3
     enable_url_read: bool = True
     sandbox: bool = False
@@ -442,6 +464,11 @@ class PluginRuntimeConfig:
     call_log_record_raw_contexts: bool = False
     call_log_max_records: int = 2000
     call_log_retention_days: int = 14
+
+    def idle_deadline(self, idle_since: float, *, prewarm: bool = False) -> float | None:
+        """Return a monotonic idle deadline, or None if timed eviction is disabled."""
+        ttl = self.prewarm_idle_ttl_seconds if prewarm else self.idle_ttl_seconds
+        return idle_since + ttl if ttl > 0 else None
 
     def attachment_config(self) -> MultimodalAttachmentConfig:
         """Return the attachment policy without affecting process compatibility."""
@@ -486,11 +513,19 @@ class PluginRuntimeConfig:
                 flat.get("max_attachments_per_turn"), 4, minimum=1, maximum=20
             ),
             executable=executable,
+            disable_auto_update=_coerce_bool(flat.get("disable_auto_update"), True),
             workspace_dir=_coerce_str(flat.get("workspace_dir"), ""),
             default_effort=_coerce_effort(flat.get("default_effort")),
             max_warm_processes=_coerce_int(flat.get("max_warm_processes"), 6, minimum=1),
             max_turns_per_session=_coerce_int(flat.get("max_turns_per_session"), 80, minimum=1),
-            idle_ttl_seconds=_coerce_int(flat.get("idle_ttl_seconds"), 1800, minimum=0),
+            idle_ttl_seconds=_coerce_int(flat.get("idle_ttl_seconds"), DEFAULT_IDLE_TTL_SECONDS),
+            prewarm_idle_ttl_seconds=_coerce_int(
+                flat.get("prewarm_idle_ttl_seconds"), DEFAULT_PREWARM_IDLE_TTL_SECONDS
+            ),
+            prewarm_enabled=_coerce_bool(flat.get("prewarm_enabled"), False),
+            prewarm_capacity=_coerce_int(flat.get("prewarm_capacity"), 6, minimum=1),
+            prewarm_startup=_process_entries(flat.get("prewarm_startup")),
+            prewarm_excluded=_process_entries(flat.get("prewarm_excluded")),
             max_concurrent_requests=_coerce_int(flat.get("max_concurrent_requests"), 3, minimum=1),
             enable_url_read=_coerce_bool(flat.get("enable_url_read"), True),
             sandbox=_coerce_bool(flat.get("sandbox"), False),
@@ -535,6 +570,11 @@ class RuntimeConfigStore:
     """Thread-safe atomic store tracking plugin runtime config and reload generation."""
 
     def __init__(self, initial: PluginRuntimeConfig | None = None) -> None:
+        from .prewarm import StandbyPool
+
+        self.standby = StandbyPool()
+        self.schedule: ScheduleStore | None = None
+        self.bridge_service = None
         self.permissions: PermissionRuntime | None = None
         self._lock = threading.Lock()
         self._config = initial or PluginRuntimeConfig()
@@ -761,6 +801,7 @@ def compute_config_sig(
     disable_slash_commands: bool,
     settings_hash: str,
     mcp_sources_hash: str,
+    disable_auto_update: bool = True,
     bridge_enabled_for_turn: bool = False,
     effective_bridge_tools: tuple[str, ...] = (),
 ) -> str:
@@ -773,6 +814,7 @@ def compute_config_sig(
         "agent": agent,
         "sandbox": sandbox,
         "disable_slash_commands": disable_slash_commands,
+        "disable_auto_update": disable_auto_update,
         "settings_hash": settings_hash,
         "mcp_sources_hash": mcp_sources_hash,
         "bridge_enabled_for_turn": bridge_enabled_for_turn,

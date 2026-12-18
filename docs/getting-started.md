@@ -13,7 +13,7 @@
 | 依赖项 | 最低要求 | 说明 |
 |---|---|---|
 | **操作系统** | Windows 10 / 11 | **目前仅支持 Windows 环境**，尚未在 Linux / macOS 上测试 |
-| **消息平台** | QQBot（`qq_official`） | **目前仅支援 QQBot**（官方 QQ 机器人适配器），其他消息平台未做适配与验证 |
+| **消息平台** | QQBot（`qq_official`） | **目前仅支持 QQBot**（官方 QQ 机器人适配器），其他消息平台未做适配与验证 |
 | **AstrBot** | `4.24.0` ～ `4.30+` | 已在 AstrBot Desktop `4.30.3` 实测通过；`4.30+` 额外支持从宿主 `temp` 还原超长静态原图 |
 | **Python** | `3.12+` | 直接复用 AstrBot 内置 Python 环境，**无需安装任何额外第三方运行时依赖** |
 | **Antigravity CLI (`agy`)** | 支持 headless `stream-json` | 需已在宿主机完成登录（建议验证 `agy --version` 与 `agy models`） |
@@ -31,6 +31,8 @@ agy models
 
 ## 2. 安装插件
 
+**推荐安装方式**：在 AstrBot 的「插件」页面从插件市场安装，或点击「从文件安装」上传插件 ZIP 包。启用插件后刷新 WebUI，确认左侧出现了「扩展功能 → AGY CLI」，就可以直接跳到[配置对话模型](#provider)。下面两种方式适用于手动部署或本地开发。
+
 ### 方式 A：直接放入插件目录
 
 将本仓库克隆或复制到 AstrBot 的插件目录：
@@ -41,11 +43,11 @@ agy models
 
 - **AstrBot Desktop (Windows)** 默认数据目录通常为 `%USERPROFILE%\.astrbot\data\plugins\astrbot_plugin_agy_cli`。
 
-### 方式 B　Windows 本地开发目录联接
+### 方式 B：Windows 本地开发目录联接
 
-> AstrBot 4.30.3 会忽略实际路径位于插件目录外的管理页面。需要使用「扩展功能 → AGY CLI」时，请使用方式 A 或安装 ZIP 包。已有目录联接时，请先禁用插件并移除联接，再安装 ZIP 包。
+> **注意**：AstrBot 4.30.3 会忽略真实路径落在插件目录之外的管理页面。如果你需要使用「扩展功能 → AGY CLI」页面，请改用方式 A，或直接上传 ZIP 包安装。如果你之前已经建过目录联接，请先在 WebUI 禁用插件并删除联接，再安装 ZIP 包。
 
-在本仓库根目录打开命令提示符（cmd.exe），运行以下命令创建目录联接。插件目录下的同名路径必须尚未存在。
+在本仓库根目录打开命令提示符（`cmd.exe`），运行以下命令创建目录联接（确保插件目录下尚不存在同名文件夹）：
 
 ```bat
 mklink /J "%USERPROFILE%\.astrbot\data\plugins\astrbot_plugin_agy_cli" "%CD%"
@@ -57,6 +59,7 @@ mklink /J "%USERPROFILE%\.astrbot\data\plugins\astrbot_plugin_agy_cli" "%CD%"
 
 ---
 
+<a id="provider"></a>
 ## 3. 配置 Chat Provider
 
 1. 打开 AstrBot WebUI，进入 **「模型提供商 → 对话模型 → 新增服务商」**。
@@ -69,13 +72,15 @@ mklink /J "%USERPROFILE%\.astrbot\data\plugins\astrbot_plugin_agy_cli" "%CD%"
    - 可点击拉取模型（内部调用 `agy models` 解析可用模型），或手动填入模型名（例如 `gemini-4-hydrogen-high`、`gemini-3.8-flash`）。
    - 模型名自带 `-low` / `-medium` / `-high` / `-xhigh` / `-max` 思考挡位后缀时，插件会自动识别并避免与全局 `--effort` 冲突。
    - 若模型支持看图，保持 `modalities` 包含 `["text", "image"]`（插件会自动裁剪掉当前 V1 不支持的 `audio` / `tool_use` 标记，不会影响上游配置保存）。
-5. 保存并在 **「Agent / 默认对话模型」** 中切换到刚创建的 `agy_cli` 模型。
+5. 保存服务商后，打开目标 **配置文件 → AI → 模型 → 对话模型**，选中刚添加的 AGY 模型并保存（旧版 AstrBot 可在默认对话模型设置中选择）。
+
+> **准备开放给群聊或其他人使用？** 安装插件后不会自动创建或绑定任何权限策略。正式开放前，建议先参考[公共群、朋友群和开放私聊的配置示例](usage.md#bind)把权限配好。
 
 ---
 
 ## 4. 可选插件设置建议
 
-进入 **「插件 → Antigravity CLI Provider → 配置」**。WebUI 将 41 项配置分为 7 组，详见[配置参考](configuration.md)。常用选项如下。
+进入 **「插件 → Antigravity CLI Provider → 配置」**。插件在 WebUI 中把设置项按功能分成了 7 组，底部另有 1 个只读指引（完整列表见[配置参考](configuration.md)），初次上手重点关注以下几项即可：
 
 - **`executable`**：默认 `"auto"`，自动探测 `PATH` 与 `%LOCALAPPDATA%\agy\bin\agy.exe`；若安装在非默认路径可填绝对路径。
 - **`workspace_dir`**：留空时默认使用 `<plugin_data_dir>/workspace` 作为隔离工作区。**切勿指向 AstrBot `data/` 或业务代码目录**（插件会校验工作区根目录仅允许 `.media_cache` 和 `.agents`，脏目录会拒绝启动）。
@@ -93,20 +98,20 @@ mklink /J "%USERPROFILE%\.astrbot\data\plugins\astrbot_plugin_agy_cli" "%CD%"
    /agy status
    ```
 
-   核对返回结果中受管 Provider 列表、运行期 `modalities`、`warm` 暖进程数（连续对话后应为 `1` 且 `turns` 递增）、熔断器状态（`CLOSED`）以及 `enabled_mcp_servers` 白名单。
-3. **读图与长图测试**：发送一张普通图片、超长截图或 QQ 合并转发记录，确认模型可直接阅读内容；如需清空暖会话重来，管理员发送 `/agy reset` 即可。
+   核对目标 Provider 已加载、运行期 `modalities` 符合预期，且熔断器状态正常（`CLOSED`）。输出中的 `warm` 表示当前实例的暖会话总数；如果想进一步确认同一会话是否复用了同一个 `pid`，也可以直接查看[本地调用日志](faq.md#logs)。
+3. **可选读图测试**：确认当前模型和权限策略都允许看图后，发送一张不含敏感信息的测试图，再按[验证步骤](usage.md#verify)核对生效策略和图片统计。
 
 ---
 
 ## 6. 已知限制与排错说明
 
 - **支持范围**：当前版本仅针对 **Windows + QQBot** 环境开发并实测验证，未在 Linux 或其他消息平台上测试。
-- **Windows 冷启动每隔 15 分钟以上偶发闪出黑框**：
-  - 插件已对自身启动的 `agy`、`taskkill` 统一附加 `CREATE_NO_WINDOW` + `SW_HIDE`，并建议在 `.agents/mcp_config.json` 中改用 `pythonw.exe` 运行本地 MCP，常规对话与 15 分钟内的连续冷启动不会弹出窗口。
-  - 官方 `agy.exe` 内置了 15 分钟冷却周期的后台自动更新检查器（`auto_updater`）。当距上次检查超过 15 分钟后再次冷启动 `agy.exe`（例如 `/new` 开新会话、暖进程空闲回收后重建、或触发无状态图片转述）时，`agy.exe` 会脱离当前隐藏控制台拉起独立后台更新子进程，导致 Windows 下瞬间闪出一个命令行黑框并可能短暂抢占焦点。
-  - 目前官方 `agy` CLI 未提供关闭该后台自动更新检查的命令行参数、`settings.json` 配置项或公开环境变量；适当调大插件配置中的 `idle_ttl_seconds` 可减少日常暖会话重建带来的冷启动频率。
+- **Windows 冷启动弹出黑框或抢占焦点**：
+  - 允许 `agy` CLI 后台自动更新时，冷启动可能会触发更新器，导致短暂弹出黑框并抢占焦点。「运行环境与模型默认」中的「禁止 agy CLI 后台自动更新」默认开启。
+  - 该开关只影响插件启动的 `agy` 进程，不影响你在终端里手动运行 `agy`；如果你平时只通过插件使用，请记得定期在终端执行一次 `agy update`。
+  - 如果关闭自动更新后仍然偶发黑框，请排查本地 MCP 服务的启动命令（Python 编写的服务可尝试改用 `pythonw.exe`），详见[配置参考](configuration.md)。
 - **流式输出与工具前过渡句**：建议在 AstrBot 中关闭「流式输出（`streaming_response`）」，以保留非流式模式下的工具前过渡句即时推送；若开启流式，涉及图片或附件的轮次仍会自动缓冲并在终态完成完整路径脱敏后交付。
 
 ---
 
-下一步：[配置参考 →](configuration.md) · [命令说明 →](commands.md)
+下一步可继续阅读：[按场景配置](usage.md) · [常见问题](faq.md) · [配置参考](configuration.md) · [命令说明](commands.md)

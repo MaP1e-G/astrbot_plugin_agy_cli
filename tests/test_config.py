@@ -53,8 +53,13 @@ def test_plugin_runtime_config_matches_schema_defaults() -> None:
     schema_path = Path(__file__).resolve().parent.parent / "_conf_schema.json"
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
 
+    guide = schema.pop("dashboard_guide")
+    assert len(guide["items"]) == 3
+    for entry in guide["items"].values():
+        assert entry["readonly"] and entry["options"] == [entry["default"]]
     assert list(schema) == list(CONFIG_GROUPS)
     assert "agent" not in schema["cli_runtime"]["items"]
+    assert schema["cli_runtime"]["items"]["disable_auto_update"]["default"] is True
 
     flattened_specs: dict[str, dict[str, object]] = {}
     nested_defaults: dict[str, dict[str, object]] = {}
@@ -83,12 +88,34 @@ def test_plugin_runtime_config_matches_schema_defaults() -> None:
     assert PluginRuntimeConfig.from_mapping(nested_defaults) == cfg
 
 
+@pytest.mark.parametrize(
+    ("values", "warm", "prewarm"),
+    [
+        ({}, 7200, 0),
+        ({"idle_ttl_seconds": 1800}, 1800, 0),
+        ({"prewarm_idle_ttl_seconds": 7200}, 7200, 7200),
+        ({"idle_ttl_seconds": 0, "prewarm_idle_ttl_seconds": 600}, 0, 600),
+        ({"idle_ttl_seconds": 60, "prewarm_idle_ttl_seconds": "0"}, 60, 0),
+        ({"idle_ttl_seconds": 0, "prewarm_idle_ttl_seconds": 0}, 0, 0),
+        ({"idle_ttl_seconds": -1, "prewarm_idle_ttl_seconds": -1}, 7200, 0),
+    ],
+)
+def test_independent_process_idle_deadlines(values, warm, prewarm) -> None:
+    cfg = PluginRuntimeConfig.from_mapping({"pool_and_reliability": values})
+    assert cfg == PluginRuntimeConfig.from_mapping(values)
+    assert cfg.idle_ttl_seconds == warm
+    assert cfg.prewarm_idle_ttl_seconds == prewarm
+    assert cfg.idle_deadline(42.5) == (42.5 + warm if warm else None)
+    assert cfg.idle_deadline(42.5, prewarm=True) == (42.5 + prewarm if prewarm else None)
+
+
 def test_plugin_runtime_config_grouped_and_mixed_mappings(tmp_path: Path) -> None:
     grouped = {
         "cli_runtime": {
             "executable": "  /opt/agy/bin/agy  ",
             "workspace_dir": f" {tmp_path} ",
             "default_effort": "xhigh",
+            "disable_auto_update": False,
             "agent": "planner",
         },
         "security_and_mcp": {
@@ -138,6 +165,7 @@ def test_plugin_runtime_config_grouped_and_mixed_mappings(tmp_path: Path) -> Non
     assert cfg.enable_url_read is False
     assert cfg.enabled_mcp_servers == ("memewiki", "google_lens")
     assert cfg.disable_slash_commands is False
+    assert cfg.disable_auto_update is False
     assert cfg.sandbox is True
     assert cfg.bridge_enabled is True
     assert cfg.enabled_bridge_tools == ("get_weather",)
@@ -302,7 +330,7 @@ def test_plugin_runtime_config_coercion_and_validation(tmp_path: Path) -> None:
     assert not hasattr(cfg, "agent")
     assert cfg.max_warm_processes == 10
     assert cfg.max_turns_per_session == 80
-    assert cfg.idle_ttl_seconds == 1800
+    assert cfg.idle_ttl_seconds == 7200
     assert cfg.max_concurrent_requests == 3
     assert cfg.enable_url_read is False
     assert cfg.sandbox is True
@@ -544,6 +572,7 @@ def test_resolve_effective_provider_options_and_config_sig() -> None:
         ("agent", "other-agent"),
         ("sandbox", True),
         ("disable_slash_commands", False),
+        ("disable_auto_update", False),
         ("settings_hash", "set2"),
         ("mcp_sources_hash", "mcp2"),
     ]:
