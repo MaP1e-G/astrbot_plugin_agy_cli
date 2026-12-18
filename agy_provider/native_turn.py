@@ -14,7 +14,7 @@ from typing import Any
 
 from astrbot.api import logger
 
-from .bridge_context import BridgeContext
+from .bridge_context import BridgeContext, event_identity
 from .scheduling import TurnWindow
 
 _current: ContextVar[NativeTurn | None] = ContextVar("agy_native_turn", default=None)
@@ -32,6 +32,7 @@ class NativeTurn:
     observed: list[Any] = field(default_factory=list)
     last_claim: int = -1
     observer: Any = None
+    retry: tuple[Any, Any, Any] | None = None
     closed: bool = False
     window: TurnWindow = field(default_factory=TurnWindow)
 
@@ -44,14 +45,13 @@ class NativeTurn:
 
         def steer(input):
             receipt = original(input)
-            if receipt is not None and not self.closed and self.bridge:
+            if receipt is not None and not self.closed and self.identity:
                 try:
-                    candidate = replace(self.bridge, event=input.event)
                     if (
                         input.content is None
                         and input.event.unified_msg_origin == self.origin
                         and input.permissions == turn.input.permissions
-                        and candidate.chat_identity(allow_group=True) == self.identity
+                        and event_identity(input.event, allow_group=True) == self.identity
                     ):
                         self.observed.append(receipt)
                     else:
@@ -66,6 +66,7 @@ class NativeTurn:
 
     def close(self):
         self.closed = True
+        self.retry = None
         self.bridge = None
         self.observed.clear()
         if self.observer and getattr(self.turn, "steer", None) is self.observer:
@@ -97,21 +98,13 @@ class NativeTurn:
             or cid != (str(expected_cid) if expected_cid else None)
         )
 
-    def claim(self, provider, sid, cid, signal):
-        if not self.matches(provider, sid, cid, signal):
-            return sid, None
-        turn, runner = self.turn, self.runner
-
-        # The native origin is authoritative even if Bridge must stay unavailable.
-        bridge = self.bridge
-        if bridge is None or not bridge.proven or self.origin not in bridge.keys:
-            return self.origin, None
+    def verified_inputs(self):
+        runner, turn = self.runner, self.turn
         seq = getattr(runner, "_follow_up_seq", None)
         receipts = getattr(turn.session, "_steering", None)
-        if (
+        return not (
             type(seq) is not int
             or not isinstance(receipts, list)
-            or seq <= self.last_claim
             or seq != len(self.observed)
             or seq != len(receipts)
             or any(
@@ -119,8 +112,24 @@ class NativeTurn:
                 for i, (ticket, receipt) in enumerate(receipts)
             )
             or not self.identity
-            or bridge.chat_identity(allow_group=True) != self.identity
+            or event_identity(self.event, allow_group=True) != self.identity
             or self.run.context.permissions != turn.input.permissions
+        )
+
+    def claim(self, provider, sid, cid, signal):
+        if not self.matches(provider, sid, cid, signal):
+            return sid, None
+        runner = self.runner
+
+        # The native origin is authoritative even if Bridge must stay unavailable.
+        bridge = self.bridge
+        if bridge is None or not bridge.proven or self.origin not in bridge.keys:
+            return self.origin, None
+        seq = getattr(runner, "_follow_up_seq", None)
+        if (
+            not self.verified_inputs()
+            or seq <= self.last_claim
+            or bridge.chat_identity(allow_group=True) != self.identity
             or bridge.service is not provider._config_store.bridge_service
         ):
             return self.origin, None
@@ -147,13 +156,12 @@ def begin(event, run, bridge, managed):
         return False
     scope = NativeTurn(turn, runner, run, event, event.unified_msg_origin, bridge)
     _current.set(scope)
-    if bridge and bridge.proven:
-        try:
-            scope.identity = bridge.chat_identity(allow_group=True)
-            if scope.identity:
-                scope.observe()
-        except Exception:
-            logger.debug("Native steering identity observation unavailable", exc_info=True)
+    try:
+        scope.identity = event_identity(event, allow_group=True)
+        if scope.identity:
+            scope.observe()
+    except Exception:
+        logger.debug("Native steering identity observation unavailable", exc_info=True)
     return True
 
 
@@ -164,7 +172,29 @@ def end(run):
         _current.set(None)
 
 
-def steering_contexts(provider, sid, cid, signal, contexts):
+def preserve_for_steering(provider, sid, cid, signal, binding, progress):
+    """Hand off one cancelled invocation only to this runner's pending restart."""
+    scope = _current.get()
+    if scope is None:
+        return
+    try:
+        if (
+            scope.matches(provider, sid, cid, signal)
+            and scope.runner._steering_signal.is_set()
+            and scope.runner._pending_follow_ups
+            and len(scope.observed) == scope.runner._follow_up_seq
+        ):
+            # Revoke the shared original as usual. The private copy still has
+            # to pass request/list identity and content checks on the retry.
+            source = None
+            if binding and not binding.consumed and binding.request is scope.runner.req:
+                source = replace(binding)
+            scope.retry = (provider, source, progress)
+    except Exception:
+        logger.debug("No pending native steering restart", exc_info=True)
+
+
+def steering_input(provider, sid, cid, signal, contexts):
     """Recover temporary text markers lost in AstrBot's provider serialization.
 
     After steering, the request extras belong to the first user message, while
@@ -173,13 +203,13 @@ def steering_contexts(provider, sid, cid, signal, contexts):
     """
     scope = _current.get()
     if scope is None or not contexts:
-        return contexts
+        return contexts, 0, None, None
     try:
         if not scope.matches(provider, sid, cid, signal) or not scope.runner._follow_up_seq:
-            return contexts
+            return contexts, 0, None, None
         live = scope.run.messages
         if len(live) != len(contexts) or not live[-1]._turn_continuation:
-            return contexts
+            return contexts, 0, None, None
         result = list(contexts)
         for i in reversed(range(len(live))):
             message, sent = live[i], contexts[i]
@@ -189,7 +219,7 @@ def steering_contexts(provider, sid, cid, signal, contexts):
                 or not isinstance(sent, dict)
                 or message.model_dump() != sent
             ):
-                return contexts
+                return contexts, 0, None, None
             if isinstance(message.content, list):
                 parts = list(sent["content"])
                 for j, part in enumerate(message.content):
@@ -197,10 +227,15 @@ def steering_contexts(provider, sid, cid, signal, contexts):
                         parts[j] = {**parts[j], "_no_save": True}
                 result[i] = {**sent, "content": parts}
             if not message._turn_continuation:
-                return result
+                # The first user message owns the attachments. The continuation
+                # suffix only supplies text, even if it resembles a file notice.
+                retry, scope.retry = scope.retry, None
+                if retry and retry[0] is provider and scope.verified_inputs():
+                    return result, len(live) - 1 - i, retry[1], retry[2]
+                return result, 0, None, None
     except Exception:
         logger.debug("Native steering markers unavailable", exc_info=True)
-    return contexts
+    return contexts, 0, None, None
 
 
 def debounce_delay(provider, sid, cid, signal):
@@ -218,9 +253,12 @@ def debounce_delay(provider, sid, cid, signal):
         schedule = runtime.schedule.state
         rule = schedule.default
         if schedule.overrides:
-            manager = runtime.permissions.host.astrbot_config_mgr
-            profile = manager.get_conf_info(scope.origin)["id"]
-            rule = schedule.overrides.get(profile, rule)
+            try:
+                manager = runtime.permissions.host.astrbot_config_mgr
+                profile = manager.get_conf_info(scope.origin)["id"]
+                rule = schedule.overrides.get(profile, rule)
+            except Exception:
+                logger.debug("Using global chat delay: profile unavailable", exc_info=True)
         return scope.window.delay(seq, rule, time.monotonic())
     except Exception:
         logger.debug("Native chat schedule unavailable", exc_info=True)

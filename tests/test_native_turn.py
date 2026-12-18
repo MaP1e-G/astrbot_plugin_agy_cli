@@ -91,7 +91,7 @@ def test_steering_markers_require_exact_live_user_suffix(turn):
     sent = [m.model_dump() for m in live]
 
     def restore(signal=runner._abort_signal):
-        return native_turn.steering_contexts(runner.provider, "42", "chat", signal, sent)
+        return native_turn.steering_input(runner.provider, "42", "chat", signal, sent)[0]
 
     assert restore() is sent
     turn.steer(NS(event=event(), permissions="member", content=None))
@@ -188,3 +188,17 @@ def test_unverified_steer_never_restores_bridge(turn, change):
     assert claim(turn) == (ORIGIN, None)
     turn.steer(NS(event=event(), permissions="member", content=None))
     assert claim(turn) == (ORIGIN, None)
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_failed_schedule_lookup_keeps_default_for_verified_chat(turn, missing):
+    from agy_provider.scheduling import Delay, Schedule
+
+    runner = turn.session._runner
+    store = runner.provider._config_store
+    store.permissions = (
+        None if missing else NS(host=NS(astrbot_config_mgr=NS(get_conf_info=lambda _: {})))
+    )
+    store.schedule = NS(state=Schedule(default=Delay(True), overrides={"club": Delay(False)}))
+    assert native_turn.debounce_delay(runner.provider, "42", "chat", None) == 0
+    assert native_turn.debounce_delay(runner.provider, "42", "chat", runner._abort_signal) == 3

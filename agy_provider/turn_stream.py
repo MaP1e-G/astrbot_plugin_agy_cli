@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -132,6 +133,26 @@ class PromptAttemptState:
         return LLMResponse(
             role="assistant", result_chain=MessageChain([Comp.Plain(suffix)]), is_chunk=True
         )
+
+
+def _safe_media_progress(segments: Sequence[str], roots: Sequence[str | Path]) -> bool:
+    """Only complete short prose may leave the media buffer at a tool boundary.
+
+    Reject even partially redacted text. A path can span multiple planner
+    steps, or resume after the tool, so sanitizing each delta is insufficient.
+    """
+    raw = "".join(segments)
+    if (
+        not raw
+        or len(raw) > 240
+        or sanitize_internal_media_paths(raw, known_media_roots=roots) != raw
+    ):
+        return False
+    return all(
+        re.fullmatch(r"[^\W_](?:[^\W_]|[ ，、,‘’“”'！!？?。…-])*[。！？.!?]", part)
+        and not re.search(r"[a-f0-9]{12,}", part, re.IGNORECASE)
+        for part in segments
+    )
 
 
 def _record_tool_event(
@@ -369,6 +390,7 @@ async def stream_single_prompt(
     last_thinking_text = ""
     pending_step_segments: list[str] = []
     current_step_buf: list[str] = []
+    suppress_media_progress = False
 
     def _is_buffering_text() -> bool:
         return buffer_text or (should_buffer_text is not None and should_buffer_text())
@@ -382,8 +404,18 @@ async def stream_single_prompt(
             pending_step_segments.append(seg)
 
     async def _flush_pre_tool_progress() -> None:
+        nonlocal suppress_media_progress
         _seal_current_step()
-        if on_progress_text is None or _is_buffering_text() or not pending_step_segments:
+        if on_progress_text is None or not pending_step_segments:
+            pending_step_segments.clear()
+            return
+        if _is_buffering_text() and (
+            suppress_media_progress
+            or not _safe_media_progress(pending_step_segments, known_media_roots)
+        ):
+            # A later segment may be the rest of the same path. Keep it all
+            # for the existing whole-response sanitizer and final delivery.
+            suppress_media_progress = True
             pending_step_segments.clear()
             return
         segments = [
@@ -526,8 +558,7 @@ async def stream_single_prompt(
             current_full_step_text = ""
             state.streamed_chunks.append(ev.text_delta)
             if on_progress_text is not None:
-                if not _is_buffering_text():
-                    current_step_buf.append(ev.text_delta)
+                current_step_buf.append(ev.text_delta)
                 state.post_progress_chunks.append(ev.text_delta)
             elif not _is_buffering_text():
                 state.emitted_any_chunk = True
@@ -564,8 +595,7 @@ async def stream_single_prompt(
                 current_full_step_text = ev.text_full
                 state.streamed_chunks.append(delta)
                 if on_progress_text is not None:
-                    if not _is_buffering_text():
-                        current_step_buf.append(delta)
+                    current_step_buf.append(delta)
                     state.post_progress_chunks.append(delta)
                 elif not _is_buffering_text():
                     state.emitted_any_chunk = True
@@ -579,7 +609,7 @@ async def stream_single_prompt(
                     state.suppressed_after_emit = True
                     state.buffered_after_emit_chunks.append(delta)
         elif ev.kind == StreamEventKind.RESULT:
-            if on_progress_text is None and state.emitted_any_chunk and _is_buffering_text():
+            if _is_buffering_text() and on_progress_text is None and state.emitted_any_chunk:
                 state.suppressed_after_emit = True
             state.turn_result = ev
             return

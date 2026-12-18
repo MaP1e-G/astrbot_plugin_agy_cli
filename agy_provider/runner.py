@@ -1389,19 +1389,18 @@ class AgyProcessPool:
         # Candidates that were not observed in this input must not
         # refresh LRU age or evict the newly confirmed current notice.
         known = self._attachment_notice_index.remember(notice_scope, observed_notices)
-        if payload.messages and payload.messages[-1].role == "user":
+        owner = next((m for m in payload.messages if m.steered_source), None)
+        if owner is None and payload.messages:
+            owner = payload.messages[-1]
+        if owner and owner.role == "user":
             self._attachment_notice_index.remember_message(
                 notice_scope,
                 attachment_notice_request_id or uuid.uuid4().hex,
-                (
-                    (part.text, part.confirmed_spans)
-                    for part in payload.messages[-1].parts
-                    if part.kind == "text"
-                ),
+                ((part.text, part.confirmed_spans) for part in owner.parts if part.kind == "text"),
                 persistent_parts=(
                     (part.text, part.confirmed_spans)
-                    for index, part in enumerate(payload.messages[-1].parts)
-                    if part.kind == "text" and index not in payload.messages[-1].stripped_indices
+                    for index, part in enumerate(owner.parts)
+                    if part.kind == "text" and index not in owner.stripped_indices
                 ),
             )
         notices = tuple(dict.fromkeys((*known, *current_notices)))
@@ -1448,6 +1447,7 @@ class AgyProcessPool:
         conversation_id: str | None = None,
         image_urls: Sequence[str] | None = None,
         audio_urls: Sequence[str] | None = None,
+        attachment_offset: int = 0,
         attachment_sources: Sequence[tuple[str, str]] = (),
         attachment_notices: Sequence[str] = (),
         attachment_notice_origins: Sequence[tuple[int, str]] = (),
@@ -1578,6 +1578,7 @@ class AgyProcessPool:
                 prompt=prompt,
                 image_urls=image_urls,
                 audio_urls=audio_urls,
+                attachment_offset=attachment_offset,
                 attachment_sources=attachment_sources,
                 attachment_notices=attachment_notices,
                 attachment_notice_origins=attachment_notice_origins,
@@ -1913,11 +1914,7 @@ class AgyProcessPool:
                                             shutdown_event=self._shutdown_event,
                                             circuit_breaker=self.circuit_breaker,
                                             drain_stderr_briefly=self._drain_stderr_briefly,
-                                            on_progress_text=(
-                                                None
-                                                if _turn_has_media_context()
-                                                else on_progress_text
-                                            ),
+                                            on_progress_text=on_progress_text,
                                             should_buffer_text=_turn_has_media_context,
                                             turn_started_at=collector.turn_started_at,
                                             capture_thinking=collector.capture_thinking,
@@ -2104,6 +2101,7 @@ class AgyProcessPool:
         conversation_id: str | None = None,
         image_urls: Sequence[str] | None = None,
         audio_urls: Sequence[str] | None = None,
+        attachment_offset: int = 0,
         attachment_sources: Sequence[tuple[str, str]] = (),
         attachment_notices: Sequence[str] = (),
         attachment_notice_origins: Sequence[tuple[int, str]] = (),
@@ -2132,6 +2130,7 @@ class AgyProcessPool:
                 conversation_id=conversation_id,
                 image_urls=image_urls,
                 audio_urls=audio_urls,
+                attachment_offset=attachment_offset,
                 attachment_sources=attachment_sources,
                 attachment_notices=attachment_notices,
                 attachment_notice_origins=attachment_notice_origins,

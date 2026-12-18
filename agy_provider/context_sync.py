@@ -132,6 +132,7 @@ class NormalizedMessage:
     attachment_sources: tuple[tuple[str, str], ...] = ()
     attachment_notices: tuple[str, ...] = ()
     require_notice_origins: bool = False
+    steered_source: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -447,6 +448,7 @@ def build_sync_payload(
     prompt: str | None = None,
     image_urls: Iterable[str] | None = None,
     audio_urls: Iterable[str] | None = None,
+    attachment_offset: int = 0,
     attachment_sources: Sequence[tuple[str, str]] = (),
     attachment_notices: Sequence[str] = (),
     attachment_notice_origins: Sequence[tuple[int, str]] = (),
@@ -543,18 +545,34 @@ def build_sync_payload(
                 stripped_indices=direct_strip,
             )
         )
-    elif non_system_msgs and non_system_msgs[-1].role == "user" and norm_extras:
+
+    # Only the verified native restart may move the request's attachment
+    # provenance off the last user message. Do not merge history fingerprints.
+    current_index = len(non_system_msgs) - 1 - attachment_offset
+    if attachment_offset and (
+        append_new_turn
+        or current_index < 0
+        or attachment_offset < 0
+        or any(msg.role != "user" for msg in non_system_msgs[current_index:])
+    ):
+        raise ValueError("Invalid attachment continuation")
+    if (
+        not append_new_turn
+        and non_system_msgs
+        and non_system_msgs[current_index].role == "user"
+        and norm_extras
+    ):
         # Main-Agent pre-assembled path: NEVER re-append extra_user_content_parts.
-        last_msg = non_system_msgs[-1]
+        last_msg = non_system_msgs[current_index]
         stripped = _compute_strip_indices(last_msg.parts, norm_extras)
-        non_system_msgs[-1] = NormalizedMessage(
+        non_system_msgs[current_index] = NormalizedMessage(
             role=last_msg.role,
             parts=last_msg.parts,
             stripped_indices=stripped,
         )
 
-    if audio_list and non_system_msgs and non_system_msgs[-1].role == "user":
-        last = non_system_msgs[-1]
+    if audio_list and non_system_msgs and non_system_msgs[current_index].role == "user":
+        last = non_system_msgs[current_index]
         present = {
             m.group(4)
             for part in last.parts
@@ -572,13 +590,13 @@ def build_sync_payload(
         stripped = last.stripped_indices
         if not append_new_turn:
             stripped = stripped | frozenset(range(len(parts), len(parts) + len(added)))
-        non_system_msgs[-1] = NormalizedMessage(
+        non_system_msgs[current_index] = NormalizedMessage(
             role="user", parts=parts + added, stripped_indices=stripped
         )
 
-    if non_system_msgs and non_system_msgs[-1].role == "user":
-        last = non_system_msgs[-1]
-        non_system_msgs[-1] = NormalizedMessage(
+    if non_system_msgs and non_system_msgs[current_index].role == "user":
+        last = non_system_msgs[current_index]
+        non_system_msgs[current_index] = NormalizedMessage(
             role=last.role,
             parts=last.parts,
             stripped_indices=last.stripped_indices,
@@ -592,8 +610,12 @@ def build_sync_payload(
     )
     extra_notices = capture_notice_blocks(norm_extras, known=attachment_notices)
     origin_spans: dict[int, tuple[NoticeMatch, ...]] = {}
-    if attachment_notice_origins and non_system_msgs and non_system_msgs[-1].role == "user":
-        parts = non_system_msgs[-1].parts
+    if (
+        attachment_notice_origins
+        and non_system_msgs
+        and non_system_msgs[current_index].role == "user"
+    ):
+        parts = non_system_msgs[current_index].parts
         normalized_origins = {
             extra_lookup[index]: original
             for index, original in attachment_notice_origins
@@ -624,7 +646,7 @@ def build_sync_payload(
                         NoticeMatch(position, position + len(original), original),
                     )
     for index, parts in independent_blocks:
-        current = not append_new_turn and index == len(non_system_msgs) - 1
+        current = not append_new_turn and index == current_index
         legacy_snapshot = (
             attachment_notices
             if current and len(attachment_notices) == 1 and not attachment_notice_origins
@@ -655,9 +677,8 @@ def build_sync_payload(
                 confirmed_spans[key] = spans
                 independent_notices.extend(span.text for span in spans)
     audio_notices = tuple(f"[Audio Attachment: path {url}]" for url in audio_list)
-    if non_system_msgs and non_system_msgs[-1].role == "user":
-        current_index = len(non_system_msgs) - 1
-        for part_index, part in enumerate(non_system_msgs[-1].parts):
+    if non_system_msgs and non_system_msgs[current_index].role == "user":
+        for part_index, part in enumerate(non_system_msgs[current_index].parts):
             if part.kind != "text":
                 continue
             key = (current_index, part_index)
@@ -696,7 +717,7 @@ def build_sync_payload(
                     ),
                     confirmed_spans=confirmed_spans.get((index, part_index), ()),
                     notice_origin_confirmed=(
-                        index == len(non_system_msgs) - 1
+                        index == current_index
                         and (part_index in origin_spans or part.text in audio_notices)
                     ),
                 )
@@ -704,9 +725,9 @@ def build_sync_payload(
             ),
             stripped_indices=msg.stripped_indices,
             attachment_sources=msg.attachment_sources,
+            steered_source=bool(attachment_offset and index == current_index),
             attachment_notices=notices,
-            require_notice_origins=bool(attachment_notice_origins)
-            and index == len(non_system_msgs) - 1,
+            require_notice_origins=bool(attachment_notice_origins) and index == current_index,
         )
         for index, msg in enumerate(non_system_msgs)
     ]
@@ -1417,7 +1438,7 @@ async def render_prompt_for_agy(
     )
     last_idx = len(plan.messages_to_send) - 1
     for idx, msg in enumerate(plan.messages_to_send):
-        is_current_user_turn = idx == last_idx and msg.role == "user"
+        is_current_user_turn = (idx == last_idx or msg.steered_source) and msg.role == "user"
         body = await _render_message_text(
             msg,
             media_cache,

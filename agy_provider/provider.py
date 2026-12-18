@@ -425,15 +425,23 @@ class AgyCliProvider(Provider):
             session_id, persist, conversation_id, abort_signal
         )
 
+        offset, resumed, progress = 0, None, None
+        if persist and prompt is None:
+            contexts, offset, resumed, progress = native_turn.steering_input(
+                self, session_id, conversation_id, abort_signal, contexts
+            )
         source_binding = acquire_attachment_sources(
             effective_session_id,
             conversation_id=conversation_id,
             prompt=prompt,
-            contexts=contexts,
+            contexts=contexts[:-offset] if offset and resumed else contexts,
+            resumed=resumed,
             extra_user_content_parts=extra_user_content_parts,
             conversation_id_supplied="conversation_id" in kwargs or "conversation" in kwargs,
         )
         try:
+            if progress is None:
+                progress = self._build_progress_sender(effective_session_id, persist)
             response = await self._pool.run_turn(
                 provider_id=provider_id,
                 provider_config=self.provider_config,
@@ -453,18 +461,15 @@ class AgyCliProvider(Provider):
                 attachment_notice_conversation_id=(
                     source_binding.conversation_id if source_binding else conversation_id
                 ),
-                contexts=native_turn.steering_contexts(
-                    self, session_id, conversation_id, abort_signal, contexts
-                )
-                if persist
-                else contexts,
+                contexts=contexts,
+                attachment_offset=offset if source_binding and resumed else 0,
                 system_prompt=system_prompt,
                 model=effective_model,
                 extra_user_content_parts=extra_user_content_parts,
                 request_max_retries=request_max_retries,
                 abort_signal=abort_signal,
                 persist=persist,
-                on_progress_text=self._build_progress_sender(effective_session_id, persist),
+                on_progress_text=progress,
                 bridge_context=bridge,
                 debounce_seconds=native_turn.debounce_delay(
                     self, session_id, conversation_id, abort_signal
@@ -481,6 +486,10 @@ class AgyCliProvider(Provider):
             release_attachment_sources(source_binding)
             return response
         except asyncio.CancelledError:
+            if persist:
+                native_turn.preserve_for_steering(
+                    self, session_id, conversation_id, abort_signal, source_binding, progress
+                )
             release_attachment_sources(source_binding)
             raise
         except Exception as exc:
@@ -519,11 +528,17 @@ class AgyCliProvider(Provider):
         provider_id = str(self.provider_config.get("id") or "agy_cli")
         effective_model = (model or "").strip() or self.get_model()
 
+        offset, resumed, progress = 0, None, None
+        if persist and prompt is None:
+            contexts, offset, resumed, progress = native_turn.steering_input(
+                self, session_id, conversation_id, abort_signal, contexts
+            )
         source_binding = acquire_attachment_sources(
             effective_session_id,
             conversation_id=conversation_id,
             prompt=prompt,
-            contexts=contexts,
+            contexts=contexts[:-offset] if offset and resumed else contexts,
+            resumed=resumed,
             extra_user_content_parts=extra_user_content_parts,
             conversation_id_supplied="conversation_id" in kwargs or "conversation" in kwargs,
         )
@@ -548,11 +563,8 @@ class AgyCliProvider(Provider):
                     attachment_notice_conversation_id=(
                         source_binding.conversation_id if source_binding else conversation_id
                     ),
-                    contexts=native_turn.steering_contexts(
-                        self, session_id, conversation_id, abort_signal, contexts
-                    )
-                    if persist
-                    else contexts,
+                    contexts=contexts,
+                    attachment_offset=offset if source_binding and resumed else 0,
                     system_prompt=system_prompt,
                     model=effective_model,
                     extra_user_content_parts=extra_user_content_parts,
@@ -580,6 +592,10 @@ class AgyCliProvider(Provider):
                     yield chunk
             release_attachment_sources(source_binding)
         except (asyncio.CancelledError, GeneratorExit):
+            if persist:
+                native_turn.preserve_for_steering(
+                    self, session_id, conversation_id, abort_signal, source_binding, progress
+                )
             release_attachment_sources(source_binding)
             raise
         except Exception as exc:

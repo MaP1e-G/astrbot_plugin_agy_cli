@@ -241,6 +241,7 @@ def acquire_attachment_sources(
     contexts: Sequence[Any] | None,
     extra_user_content_parts: Sequence[Any] | None,
     conversation_id_supplied: bool = True,
+    resumed: _SourceBinding | None = None,
 ) -> _SourceBinding | None:
     """Match the host request before any provider candidate can claim its sources.
 
@@ -249,7 +250,7 @@ def acquire_attachment_sources(
     image-capable and text-only candidates see different versions of them.
     Completion invalidates the shared binding across inherited task contexts.
     """
-    binding = _SOURCES.get()
+    binding = resumed if resumed is not None else _SOURCES.get()
     if binding is None or binding.consumed or not session_id or session_id not in binding.keys:
         return None
     request = binding.request

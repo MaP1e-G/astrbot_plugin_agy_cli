@@ -34,6 +34,9 @@ from agy_provider.bridge_tools import build_mcp_tool_schemas, classify_bridge_to
 
 class TestHostExecutor(unittest.IsolatedAsyncioTestCase):
     async def test_debounce_steering_only_submits_combined_prompt(self):
+        import struct
+        import wave
+
         from astrbot.core.agent.hooks import BaseAgentRunHooks
         from astrbot.core.agent.message import TextPart, dump_messages
         from astrbot.core.agent.run_context import ContextWrapper
@@ -41,13 +44,32 @@ class TestHostExecutor(unittest.IsolatedAsyncioTestCase):
         from astrbot.core.agent.runtime import AgentInput, AgentPermissions, AgentTurn
         from astrbot.core.agent.tool_executor import BaseFunctionToolExecutor
         from astrbot.core.astr_agent_runtime.session import NativeAgentSession
+        from astrbot.core.message.components import File, Record, Video
         from astrbot.core.provider.entities import ProviderRequest
 
         from agy_provider import native_turn
+        from agy_provider.attachment_sources import (
+            bind_attachment_sources,
+            clear_attachment_sources,
+        )
+        from agy_provider.provider import bind_active_llm_event, clear_active_llm_event
         from agy_provider.scheduling import Delay, Schedule
         from tests.test_host_compat_rag import _build_host_provider, _HostFakeProc
 
         def reply(proc, line):
+            if pushing and len(proc.stdin_lines) == 1:
+                proc.stdout.feed_json({"event": "assistant", "delta": "Checking."})
+                proc.stdout.feed_json(
+                    {
+                        "event": "step_update",
+                        "step_update": {
+                            "step_id": "t1",
+                            "step_type": "tool",
+                            "state": "RUNNING",
+                            "tool_name": "lookup",
+                        },
+                    }
+                )
             proc.stdout.feed_json({"event": "assistant", "delta": "ok"})
             proc.stdout.feed_json(
                 {"event": "result", "result": {"status": "SUCCESS", "response": "ok"}}
@@ -55,8 +77,15 @@ class TestHostExecutor(unittest.IsolatedAsyncioTestCase):
 
         origin = "qq:GroupMessage:42"
 
-        async def exercise(streaming):
-            with self.subTest(streaming=streaming), tempfile.TemporaryDirectory() as tmp:
+        pushing = False
+
+        async def exercise(streaming, *, file=False, same=True, count=1, progress=False):
+            nonlocal pushing
+            pushing = progress
+            with (
+                self.subTest(streaming=streaming, file=file, same=same, progress=progress),
+                tempfile.TemporaryDirectory() as tmp,
+            ):
                 provider, processes, _ = _build_host_provider(
                     Path(tmp), lambda i: _HostFakeProc(8400 + i, reply)
                 )
@@ -98,22 +127,65 @@ class TestHostExecutor(unittest.IsolatedAsyncioTestCase):
                 original = provider.pool.stream_turn
 
                 async def observed(**kwargs):
-                    if not records:
-                        asyncio.get_running_loop().call_soon(turn.steer, AgentInput(event, perms))
+                    if len(records) < count:
+                        follow = SimpleNamespace(**vars(event))
+                        follow.message_obj = SimpleNamespace(message=[])
+                        if not same:
+                            follow.get_sender_id = lambda: "bob"
+                        if file:
+                            follow.get_message_str = lambda: (
+                                f"second [File Attachment: name fake.txt, path {other}]"
+                            )
+                        asyncio.get_running_loop().call_soon(turn.steer, AgentInput(follow, perms))
                     async with aclosing(original(**kwargs)) as stream:
                         async for item in stream:
                             yield item
 
                 provider.pool.stream_turn = observed
                 try:
+                    req = ProviderRequest(
+                        prompt="first",
+                        session_id="42",
+                        contexts=[],
+                        extra_user_content_parts=[TextPart(text="temp-rag").mark_as_temp()],
+                    )
+                    other = Path(tmp) / "fake.txt"
+                    if file:
+                        other.write_text("not attached")
+                        source = Path(tmp) / f"first.{file}"
+                        if file == "mp4":
+
+                            def box(kind, payload):
+                                return struct.pack(">I4s", 8 + len(payload), kind) + payload
+
+                            header = bytes(12) + struct.pack(">II", 1000, 2000)
+                            source.write_bytes(
+                                box(b"ftyp", b"isom") + box(b"moov", box(b"mvhd", header))
+                            )
+                            component = Video(file=str(source))
+                            notice = f"[Video Attachment: name {source.name}, path {source}]"
+                        elif file == "wav":
+                            with wave.open(str(source), "wb") as audio:
+                                audio.setparams((1, 2, 8000, 80, "NONE", "none"))
+                                audio.writeframes(bytes(160))
+                            component = Record(file=str(source))
+                            notice = f"[Audio Attachment: path {source}]"
+                        else:
+                            source.write_text(
+                                "%PDF-1.4 synthetic" if file == "pdf" else "synthetic"
+                            )
+                            component = File(name=source.name, file=str(source))
+                            notice = f"[File Attachment: name {source.name}, path {source}]"
+                        provider.pool._allowed_attachment_dir = Path(tmp)
+                        event.message_obj.message = [component]
+                        req.extra_user_content_parts.append(TextPart(text=notice))
+                        bind_attachment_sources(event, req)
+                    event.send = AsyncMock()
+                    if progress:
+                        bind_active_llm_event([origin, "42"], event)
                     await runner.reset(
                         provider=provider,
-                        request=ProviderRequest(
-                            prompt="first",
-                            session_id="42",
-                            contexts=[],
-                            extra_user_content_parts=[TextPart(text="temp-rag").mark_as_temp()],
-                        ),
+                        request=req,
                         run_context=context,
                         streaming=streaming,
                         tool_executor=BaseFunctionToolExecutor(),
@@ -122,13 +194,24 @@ class TestHostExecutor(unittest.IsolatedAsyncioTestCase):
                     async with asyncio.timeout(5):
                         async for _ in runner.step():
                             pass
-                    self.assertEqual([r["status"] for r in records], ["aborted", "success"])
+                    self.assertEqual(
+                        [r["status"] for r in records], ["aborted"] * count + ["success"]
+                    )
                     self.assertEqual(records[0]["cold_reason"], "debounced")
-                    self.assertIn("debounce_ms", records[1]["diagnostics"])
+                    self.assertIn("debounce_ms", records[-1]["diagnostics"])
                     self.assertEqual(len(processes), 1)
                     self.assertEqual(len(processes[0].stdin_lines), 1)
                     for text in ("first", "second", "temp-rag", "This is a steer"):
                         self.assertIn(text, processes[0].stdin_lines[0])
+                    self.assertEqual(
+                        event.send.await_count, int(progress and same and not streaming)
+                    )
+                    if file:
+                        body = json.loads(processes[0].stdin_lines[0])["message"]["content"]
+                        self.assertEqual(body.count("read_file("), int(same))
+                        self.assertNotIn(str(other), body)
+                        self.assertNotIn(str(source), body)
+                        self.assertFalse(list(Path(tmp).rglob("att_*")))
                     # AstrBot drops temporary retrieval text and steering instructions
                     # from the next request. Both user messages must still match.
                     history = dump_messages(context.messages)
@@ -141,10 +224,17 @@ class TestHostExecutor(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("third", processes[0].stdin_lines[1])
                     self.assertNotIn("second", processes[0].stdin_lines[1])
                 finally:
+                    clear_active_llm_event()
+                    clear_attachment_sources()
                     await provider.terminate()
 
         await exercise(False)
         await exercise(True)
+        await exercise(False, progress=True)
+        for streaming in (False, True):
+            for ext in ("txt", "pdf", "wav", "mp4"):
+                await exercise(streaming, file=ext, progress=True, count=2)
+            await exercise(streaming, file="txt", same=False, progress=True)
 
     async def test_native_steering_restarts_keep_origin_and_check_sender(self):
         from astrbot.core.agent.hooks import BaseAgentRunHooks

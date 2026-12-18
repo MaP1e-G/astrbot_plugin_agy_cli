@@ -482,3 +482,99 @@ def test_r18_04_csv_query_url_with_posix_known_root_vs_external_query_lists() ->
         sanitize_internal_media_paths(query_posix_param, known_media_roots=(known_posix_root,))
         == query_posix_param
     )
+
+
+@pytest.mark.parametrize("initial", ["image", "audio"])
+@pytest.mark.parametrize("success", [True, False])
+async def test_safe_media_progress_and_warm_followup(tmp_path, initial, success):
+    phrase = "我再顺手搜一下这个翻书地面的分镜有没有对应的原动画出处。"
+    sent = []
+    calls = []
+
+    async def push(text):
+        sent.append(text)
+        return success
+
+    def stdin(proc, line):
+        calls.append(proc)
+        if len(calls) == 1:
+            _extract_prompt_read_path(json.loads(line)["message"]["content"])
+        for part in (phrase[:5], phrase[5:]):
+            proc.emit_stdout_event({"event": "assistant", "delta": part})
+        proc.emit_stdout_event(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_id": "1",
+                    "step_type": "tool",
+                    "tool_name": "search_web",
+                    "state": "RUNNING",
+                },
+            }
+        )
+        proc.emit_stdout_event(
+            {
+                "event": "result",
+                "result": {
+                    "status": "SUCCESS",
+                    "response": phrase + "\ndone",
+                    "num_turns": len(calls),
+                },
+            }
+        )
+
+    async def factory(*args, **kwargs):
+        return FakeAgyProcess(on_stdin_line=stdin)
+
+    provider = _provider(tmp_path, factory)
+    try:
+        opts = dict(
+            provider_id="p",
+            provider_config=provider.provider_config,
+            session_id="s",
+            on_progress_text=push,
+        )
+        if initial == "image":
+            path = str(_make_png(tmp_path / "pic.png"))
+            extra = dict(image_urls=[path])
+        else:
+            extra = dict(audio_urls=[str(_make_wav(tmp_path / "voice.wav"))])
+        result = await provider.pool.run_turn(**opts, prompt="look", **extra)
+        expected = "done" if success else phrase + "\ndone"
+        assert result.completion_text == expected
+        assert sent == [phrase]
+        if initial == "image":
+            history = [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "look"},
+                        {"type": "image_url", "image_url": {"url": path}},
+                    ],
+                },
+                {"role": "assistant", "content": expected},
+            ]
+            result = await provider.pool.run_turn(**opts, prompt="continue", contexts=history)
+            assert calls[0] is calls[1] and result.completion_text == expected
+            assert sent == [phrase, phrase]
+    finally:
+        await provider.terminate()
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        ["Checking C:/Users/Admin/me", "dia_sessions/s_x/img_12345678.png."],
+        ["file:\\/\\/\\/private/secret."],
+        ["img_12345678.png."],
+        ["查看文件中"],
+        ["checking /tmp/test."],
+        ["read_file."],
+        ["abc%2Fdef."],
+        ["检查一下。", "D:\\files."],
+    ],
+)
+def test_ambiguous_media_progress_stays_buffered(parts):
+    from agy_provider.turn_stream import _safe_media_progress
+
+    assert not _safe_media_progress(parts, ())

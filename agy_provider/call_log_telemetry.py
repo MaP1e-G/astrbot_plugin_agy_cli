@@ -478,7 +478,10 @@ class TurnTelemetryCollector:
             self.status_finalized = True
             self.terminal_status = "aborted"
             is_cancel = isinstance(exc, asyncio.CancelledError)
-            self.terminal_error_kind = "cancelled" if is_cancel else "generator_exit"
+            if isinstance(exc, RequestAbortedError):
+                self.terminal_error_kind = "aborted"
+            else:
+                self.terminal_error_kind = "cancelled" if is_cancel else "generator_exit"
             self.terminal_error_message = str(exc) or (
                 "请求已取消" if is_cancel else "流式输出已中止"
             )

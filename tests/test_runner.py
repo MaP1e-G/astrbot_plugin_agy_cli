@@ -215,6 +215,14 @@ async def test_cancel_during_debounce_preserves_warm_process(tmp_path, fake_proc
         pending.cancel()
         with pytest.raises(asyncio.CancelledError):
             await pending
+        assert records[-1]["error_kind"] == "cancelled"
+        from agy_provider.turn_stream import RequestAbortedError
+
+        abort = asyncio.Event()
+        asyncio.get_running_loop().call_soon(abort.set)
+        with pytest.raises(RequestAbortedError):
+            await pool.run_turn(**opts, prompt="abort", debounce_seconds=4, abort_signal=abort)
+        assert records[-1]["error_kind"] == "aborted"
         assert records[-1]["cold_reason"] == "debounced"
         assert records[-1]["status"] == "aborted" and not records[-1]["pid"]
         assert "debounce_ms" in records[-1]["diagnostics"]
