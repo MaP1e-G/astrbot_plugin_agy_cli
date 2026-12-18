@@ -276,3 +276,57 @@ async def test_search_preview_never_launches_cli(api, monkeypatch, model):
     monkeypatch.setattr(type(hooks), "is_symlink", lambda p: p == hooks or original(p))
     status, preview = await api.handle("preview", "owner", request)
     assert status == 200 and preview["search_status"] == "local_hooks"
+
+
+async def test_schedule_refresh_and_confirmed_repair(api):
+    from agy_provider.scheduling import ScheduleStore
+
+    store = api.runtime.schedule = ScheduleStore(api.data_dir)
+
+    async def get():
+        code, data = await api.handle("schedule", "owner")
+        assert code == 200
+        return data
+
+    async def save(data):
+        return await api.handle("schedule-save", "owner", json.dumps(data).encode())
+
+    old = await get()
+    external = {k: old[k] for k in ("default", "overrides", "revision")}
+    external = dict(external, default=dict(old["default"], enabled=True))
+    store.path.write_text(json.dumps(external))
+    fresh = await get()
+    assert fresh["default"]["enabled"] and store.state.default.enabled
+    assert (await save(old))[0] == 409
+    store.path.write_bytes(b"broken")
+    damaged = await get()
+    assert damaged["damaged"] and not store.state.default.enabled
+    assert (await save(damaged))[0] == 409
+    assert store.path.read_bytes() == b"broken"
+    store.path.write_bytes(b"changed")
+    assert (await save(dict(damaged, confirm_repair=True)))[0] == 409
+    assert not list(api.data_dir.glob("scheduling.*.bak"))
+    code, result = await save(dict(await get(), confirm_repair=True))
+    assert code == 200 and not result["damaged"] and result["revision"] == 1
+    (backup,) = api.data_dir.glob("scheduling.*.bak")
+    assert backup.read_bytes() == b"changed"
+    assert result == await get()
+
+
+@pytest.mark.parametrize("row", ["broken", "bad||p", "group||", "group||p"])
+async def test_disabled_standby_allows_removing_legacy_errors(api, row):
+    from dataclasses import replace
+
+    api.plugin_config = DashboardConfig()
+    api.runtime.update(replace(api.runtime.get(), prewarm_startup=(row,), prewarm_excluded=("p",)))
+
+    async def save(**changes):
+        _, state = await api.handle("processes", "owner")
+        state.pop("counts")
+        state["settings"].update(**changes)
+        return await api.handle("process-save", "owner", json.dumps(state).encode())
+
+    assert await save(prewarm_enabled=True) == (400, {"error": "invalid_processes"})
+    assert (await save(idle_ttl_seconds=5))[0] == 200
+    assert (await save(prewarm_startup=[]))[0] == 200
+    assert (await save(prewarm_startup=[row]))[0] == 400

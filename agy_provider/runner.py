@@ -244,6 +244,32 @@ def _guard_for(decision: PermissionDecision) -> SearchGuard:
     )
 
 
+def _bridge_inventory(names, profile, host, *, actual=None):
+    """Share static provenance checks. Only a real request supplies live tools."""
+    manager = getattr(host, "get_llm_tool_manager", None)
+    if not names or (not profile and not callable(manager)):
+        return names, ()
+    inventory = bridge_tools.permission_origins(manager() if callable(manager) else None)
+    pins = dict(profile.sources) if profile else {}
+    # Legacy unbound sessions may expose request-only tools. An ambiguous
+    # catalog entry, unlike an absent entry, is always rejected.
+    allowed = tuple(
+        name
+        for name in names
+        if (not profile and name not in inventory)
+        or (
+            bridge_tools.matches_origin(
+                name, inventory, pins, actual.get(name) if actual is not None else None
+            )
+            and (actual is None or "bridge_tools:" + name not in pins or name in actual)
+        )
+    )
+    sources = tuple(
+        ("bridge_tools:" + name, inventory[name]) for name in allowed if name in inventory
+    )
+    return allowed, sources
+
+
 def _prepare_bridge(
     context: BridgeContext | None,
     session_id: str | None,
@@ -265,26 +291,9 @@ def _prepare_bridge(
     if chat is None:
         return None
     names = bridge_candidates(options, chat.group_origin is not None)
-    sources = ()
-    manager = getattr(context.host, "get_llm_tool_manager", None)
-    if names and (profile or callable(manager)):
-        inventory = bridge_tools.permission_origins(manager() if callable(manager) else None)
-        pins = dict(profile.sources) if profile else {}
-        actual = context.host_tools_by_name
-        # Legacy hosts may only expose a tool on the request. Preserve that path
-        # for unbound sessions, but never ignore a known catalog conflict.
-        names = tuple(
-            name
-            for name in names
-            if (not profile and name not in inventory)
-            or (
-                bridge_tools.matches_origin(name, inventory, pins, actual.get(name))
-                and ("bridge_tools:" + name not in pins or name in actual)
-            )
-        )
-        sources = tuple(
-            ("bridge_tools:" + name, inventory[name]) for name in names if name in inventory
-        )
+    names, sources = _bridge_inventory(
+        names, profile, context.host, actual=context.host_tools_by_name
+    )
     return _TurnBridge(context, session_id, chat, names, sources) if names else None
 
 
@@ -968,8 +977,11 @@ class AgyProcessPool:
                 cmd = (verified,)
                 guard = _guard_for(decision)
                 opts = replace(opts, agent=guard.agent)
-            bridge = self._config_store.bridge_service if decision.bridge_tools else None
-            if decision.bridge_tools and not (bridge and bridge.url):
+            names, _ = _bridge_inventory(
+                decision.bridge_tools, profile, runtime.host if runtime else None
+            )
+            bridge = self._config_store.bridge_service if names else None
+            if names and not (bridge and bridge.url):
                 return
             launch = Launch(
                 provider["id"],
@@ -981,7 +993,7 @@ class AgyProcessPool:
                 profile.sources if profile else (),
                 decision.image_read,
                 bridge,
-                decision.bridge_tools,
+                names,
                 decision.revision,
                 generation,
             )

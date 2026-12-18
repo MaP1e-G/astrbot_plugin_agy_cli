@@ -33,6 +33,10 @@ export function scheduleForm(state, catalog) {
   });
   return `<div class="schedule-body">
     <h2>${t("消息防抖", "Message debounce")}</h2>
+    ${state.damaged ? `<div class="warn" role="alert">
+      <p>${t("scheduling.json 已损坏，防抖已关闭。可在此重新配置，或在修复文件后重新载入。","scheduling.json is damaged. Debounce is off. Reconfigure it here or repair the file and reload.")}</p>
+      <label><input type="checkbox" name="repair" required> ${t("保存时备份损坏的文件并用本页设置替换","Back up the damaged file and replace it with these settings on save")}</label>
+    </div>` : ""}
     <p>${t("开启后，主聊天会在调用 agy 前短暂等待。AstrBot 在此期间追加消息时，重新计时，减少连发造成的进程重建。关闭后立即提交。","Wait briefly before sending a chat to agy. Follow-ups accepted by AstrBot restart the delay and can avoid process restarts. Turn off to submit immediately.")}</p>
     <section class="box">
       <div class="row" data-global>
@@ -85,7 +89,8 @@ export function setupSchedule(state) {
     for (const row of body.querySelectorAll("[data-removed]")) {
       if (!row.querySelector("input").checked) overrides[row.dataset.removed] = state.overrides[row.dataset.removed];
     }
-    return {revision:state.revision, default:rule, overrides};
+    return {revision:state.revision, generation:state.generation, default:rule, overrides,
+      confirm_repair:body.querySelector("[name=repair]")?.checked ?? false};
   }
   body.oninput = body.onchange = read;
   read();

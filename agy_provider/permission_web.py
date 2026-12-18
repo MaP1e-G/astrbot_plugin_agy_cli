@@ -225,10 +225,10 @@ class PermissionAPI:
                 store = self.runtime.schedule
                 if action == "schedule-save":
                     configs = {p["id"] for p in self.host.astrbot_config_mgr.get_conf_list()}
-                    await asyncio.to_thread(
+                    return 200, await asyncio.to_thread(
                         store.save, json.loads(raw, object_pairs_hook=_unique), configs, self.store
                     )
-                return 200, asdict(store.state)
+                return 200, await asyncio.to_thread(store.refresh)
             if action in {"processes", "process-save"} and self.plugin_config is not None:
                 async with self.process_lock:
                     if self.store.closed:
@@ -277,7 +277,8 @@ class PermissionAPI:
         except Conflict:
             return 409, {"error": "conflict"}
         except (KeyError, TypeError, ValueError, RecursionError):
-            return 400, {"error": "invalid_policy"}
+            error = {"schedule-save": "invalid_schedule", "process-save": "invalid_processes"}
+            return 400, {"error": error.get(action, "invalid_policy")}
         except Exception as exc:
             logger.warning("AGY permissions %s failed (%s)", action, type(exc).__name__)
             return 503, {"error": "unavailable"}

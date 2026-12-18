@@ -53,16 +53,20 @@ window.addEventListener("message", ({data:m, source})=>{
   let data, error;
   if(m.endpoint==='permissions/catalog') data=catalog;
   else if(m.endpoint==='permissions/schedule') data=state.schedule??{
-    revision:0,default:{enabled:false,wait_ms:3000,max_wait_ms:10000},overrides:{}
+    revision:0,generation:"v0",damaged:width===768,
+    default:{enabled:false,wait_ms:3000,max_wait_ms:10000},overrides:{}
   };
   else if(m.endpoint==='permissions/schedule-save'){
     if(!m.body.default.enabled||m.body.overrides.club.wait_ms!==1500||
       m.body.overrides.copy.enabled) error='bad schedule';
-    data=state.schedule={...m.body,revision:1};
+    if(m.body.generation!=="v0"||m.body.confirm_repair!==(width===768)) error="bad repair";
+    data=state.schedule={...m.body,revision:1,generation:"v1",damaged:false};
   }
   else if(m.endpoint==='permissions/processes') data={
     settings:{max_warm_processes:6,idle_ttl_seconds:7200,prewarm_capacity:6,
-      prewarm_idle_ttl_seconds:0,prewarm_enabled:false,prewarm_startup:[],prewarm_excluded:[]},
+      prewarm_idle_ttl_seconds:0,prewarm_enabled:false,
+      prewarm_startup:width===320?["<broken>","group||model"]:[],
+      prewarm_excluded:width===320?["model"]:[]},
     counts:{warm:1,ready:0,starting:0},revision:'sample'
   };
   else if(m.endpoint==='permissions/process-save'){
@@ -145,6 +149,13 @@ try {
   assert(!find('main test'),'unescaped name');
   click('processes');
   await until(()=>find('#standbyOn'));
+  if(innerWidth===320){
+    assert(find('#startupRows .warn').textContent.includes('<broken>'),'missing invalid row');
+    assert(!find('broken')&&!find('[data-remove]').disabled,'legacy repair disabled');
+    find('[data-remove]').click();
+    find('[data-remove]').click();
+    find('[name=exclude]').click();
+  }
   find('[data-preset="1"]').click();
   assert(find('#standbyOn').checked,'preset');
   set(find('#startupConfig'),'club');
@@ -157,6 +168,10 @@ try {
   click('schedule');
   await until(()=>find('[data-global]'));
   assert(!find('[data-global] input').checked,'delay default');
+  if(innerWidth===768){
+    assert(!find('#schedule form').checkValidity(),'repair must be confirmed');
+    find('[name=repair]').click();
+  }
   find('[data-global] input').click();
   set(find('[data-config=club] select'),'custom');
   set(find('[data-config=copy] select'),'off');

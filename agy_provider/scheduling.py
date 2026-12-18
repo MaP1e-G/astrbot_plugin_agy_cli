@@ -1,7 +1,9 @@
 """Fixed-delay scheduling for native AstrBot chat turns."""
 
+import hashlib
 import json
 import threading
+import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -58,34 +60,60 @@ class Schedule:
 class ScheduleStore:
     def __init__(self, folder: Path):
         self.path = folder / "scheduling.json"
+        self.state = Schedule()
         try:
-            self.state = self.read()
-        except (ValueError, OSError, RecursionError):
+            self.refresh()
+        except OSError:
             logger.warning("AGY CLI 会话调度配置读取失败，暂时关闭防抖，请检查 scheduling.json")
-            self.state = Schedule()
 
-    def read(self):
+    def _load(self):
         try:
             raw = self.path.read_bytes()
         except FileNotFoundError:
-            return Schedule()
-        return Schedule.parse(json.loads(raw, object_pairs_hook=_unique))
+            return Schedule(), "new", None
+        generation = hashlib.sha256(raw).hexdigest()
+        try:
+            return Schedule.parse(json.loads(raw, object_pairs_hook=_unique)), generation, None
+        except (ValueError, RecursionError):
+            return Schedule(), generation, raw
+
+    def refresh(self):
+        with _WRITE_LOCK:
+            state, generation, damaged = self._load()
+            if damaged is not None:
+                logger.warning("AGY CLI 会话调度配置损坏，已关闭防抖，可在会话调度页备份并修复")
+            self.state = state
+            return {**asdict(state), "generation": generation, "damaged": damaged is not None}
 
     def save(self, body, configs, owner):
-        proposed = Schedule.parse(body)
+        if not isinstance(body, dict):
+            raise ValueError
+        data = body.copy()
+        generation = data.pop("generation", None)
+        data.pop("damaged", None)
+        repair = data.pop("confirm_repair", False)
+        proposed = Schedule.parse(data)
         with _WRITE_LOCK:
-            old = self.state
-            if owner.closed or proposed.revision != old.revision or self.read() != old:
+            old, current, damaged = self._load()
+            if owner.closed or generation != current or proposed.revision != old.revision:
+                raise Conflict()
+            if repair is not (damaged is not None):
                 raise Conflict()
             for key, entry in proposed.overrides.items():
                 if key not in configs and old.overrides.get(key) != entry:
                     raise ValueError
-            if proposed != old:
-                saved = Schedule(old.revision + 1, proposed.default, proposed.overrides)
-                atomic_write_bytes(
-                    self.path, json.dumps(asdict(saved), ensure_ascii=False).encode()
-                )
-                self.state = saved
+            if damaged is not None:
+                backup = self.path.with_name(f"scheduling.{uuid.uuid4().hex}.bak")
+                atomic_write_bytes(backup, damaged)
+                if self._load()[1] != current:
+                    raise Conflict()
+            if proposed != old or damaged is not None:
+                old = Schedule(old.revision + 1, proposed.default, proposed.overrides)
+                payload = json.dumps(asdict(old), ensure_ascii=False).encode()
+                atomic_write_bytes(self.path, payload)
+                current = hashlib.sha256(payload).hexdigest()
+            self.state = old
+            return {**asdict(old), "generation": current, "damaged": False}
 
 
 @dataclass

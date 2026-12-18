@@ -435,3 +435,104 @@ async def test_bridge_has_no_authority_until_claim(tmp_path, fake_process_factor
         await p.terminate()
         await service.stop()
     assert not service._pending and not service._slots
+
+
+@pytest.mark.parametrize(
+    "bound,origin,expected",
+    [
+        (False, None, True),
+        (True, None, False),
+        (True, "", False),
+        (True, "changed", False),
+        (True, "original", True),
+    ],
+)
+async def test_startup_filters_bridge_catalog_like_live_request(
+    tmp_path, fake_process_factory, monkeypatch, bound, origin, expected
+):
+    from agy_provider import bridge_tools
+    from agy_provider.permission_source import PermissionRuntime
+    from agy_provider.permission_store import PermissionStore
+    from tests.test_permissions import document, parse
+
+    factory, _ = fake_process_factory
+    p, store = make(
+        tmp_path,
+        factory,
+        prewarm_capacity=1,
+        prewarm_startup=["private||p"],
+        bridge_enabled=True,
+        enabled_bridge_tools=["gone"],
+    )
+    manager = object()
+    host = SimpleNamespace(get_llm_tool_manager=lambda: manager)
+    policies = PermissionStore(tmp_path / "policy")
+    store.permissions = PermissionRuntime(policies, host)
+    if bound:
+        data = document({"bridge_tools": ["gone"]})
+        data.update(revision=0, fallback_id="bound")
+        data["profiles"][0]["sources"] = {"bridge_tools:gone": "original"}
+        policies.save(parse(data))
+
+    def catalog(m):
+        assert m is manager
+        return {} if origin is None else {"gone": origin}
+
+    monkeypatch.setattr(bridge_tools, "permission_origins", catalog)
+    monkeypatch.setattr(bridge_tools, "tool_source", lambda tool: "original")
+    service = BridgeService(None, lambda *_: [])
+    await service.start(1, 0)
+    store.bridge_service = service
+    try:
+        await p.initialize()
+        await ready(store)
+        (entry,) = store.standby.entries.values()
+        assert entry.pinned and bool(entry.launch.bridge) == expected
+        assert entry.launch.tools == (("gone",) if expected else ())
+        assert not service._slots
+        event = SimpleNamespace(
+            is_private_chat=lambda: True,
+            get_sender_id=lambda: "alice",
+            get_platform_id=lambda: "qq",
+        )
+        tools = {"gone": object()} if origin else {}
+        ctx = BridgeContext(
+            event, host, frozenset({"s"}), False, tools, True, object(), service=service
+        )
+        await chat(p, "s", prompt="hi", bridge_context=ctx)
+        assert p.pool._warm_pool["p", "s"].from_standby
+    finally:
+        await p.terminate()
+        await service.stop()
+
+
+@pytest.mark.parametrize("reverse,limits", [(False, True), (True, False)])
+async def test_refresh_waits_for_other_providers_pins(
+    tmp_path, fake_process_factory, reverse, limits
+):
+    from agy_provider.process_settings import refresh
+
+    factory, _ = fake_process_factory
+    a, store = make(tmp_path, factory, prewarm_capacity=1, prewarm_startup=["group||b"])
+    b = type(a)(
+        {"id": "b", "model": "demo"},
+        {},
+        config_store=store,
+        data_dir=tmp_path / "plugin_data",
+        process_factory=factory(launch),
+    )
+    try:
+        await a.initialize()
+        await b.initialize()
+        await ready(store)
+        pending = asyncio.create_task(asyncio.sleep(30))
+        b.pool._startup_tasks.add(pending)
+        store.update(replace(store.get(), prewarm_startup=("group||p",)))
+        await refresh([b, a] if reverse else [a, b], limits=limits)
+        assert pending.cancelled()
+        await ready(store)
+        (entry,) = store.standby.entries.values()
+        assert entry.owner is a.pool and entry.pinned
+    finally:
+        await a.terminate()
+        await b.terminate()

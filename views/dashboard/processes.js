@@ -57,25 +57,37 @@ export function setupProcesses({settings:s}, catalog) {
   const body = document.querySelector(".process-body");
   const rows = [...s.prewarm_startup];
   const excluded = () => [...body.querySelectorAll("[name=exclude]:checked")].map(el=>el.value);
+  const invalid = row => !/^(group|private)\|[^|]*\|.+$/.test(row);
   function update() {
-    $("standbyFields").disabled = !$("standbyOn").checked;
+    const enabled = $("standbyOn").checked;
+    // Keep removal available for legacy entries even when standby is off.
+    for (const field of body.querySelectorAll("#standbyFields input[type=number],#standbyFields select"))
+      field.disabled = !enabled;
+    $("startupAdd").disabled = !enabled || !catalog.models.length;
+    for (const field of body.querySelectorAll("[name=exclude]"))
+      field.disabled = !enabled && !field.checked;
     for (const button of body.querySelectorAll("[data-preset]")) {
       const [, , w, ttl, on, cap] = presets[button.dataset.preset];
       const matches = +$("warmLimit").value===w && +$("warmTTL").value===ttl &&
         $("standbyOn").checked===on && (!on || (+$("spareLimit").value===cap && +$("spareTTL").value===0));
       button.setAttribute("aria-pressed", String(matches));
     }
+    const bad = rows.some(invalid);
     const conflict = rows.some(row=>excluded().includes(row.split("|").slice(2).join("|")));
     const full = $("standbyOn").checked && rows.length > Number($("spareLimit").value);
-    $("processes-error").textContent = conflict ? t("请从启动清单或排除名单中移除重复的 Provider。", "Remove providers that are both excluded and selected for startup.") :
+    $("processes-error").textContent = bad ? t("启用前请移除格式错误的启动项。","Remove malformed entries before enabling standby.") :
+      conflict ? t("请从启动清单或排除名单中移除重复的 Provider。", "Remove providers that are both excluded and selected for startup.") :
       full ? t("启动组合超过全局预备上限，请提高上限或移除组合。", "Increase the global limit or remove startup entries.") : "";
-    body.closest("form").querySelector(".primary").disabled = conflict || full;
+    body.closest("form").querySelector(".primary").disabled = enabled && (bad || conflict || full);
   }
   function renderRows() {
     $("startupRows").innerHTML = rows.map((row,i)=>{
       const [kind,cid,...rest] = row.split("|");
       const config = cid ? catalog.configs.find(x=>x.id===cid)?.name ?? cid : fallback;
-      return `<div class="row"><span>${esc(rest.join("|"))} · ${esc(config)} · ${scope[kind==="group"?0:1][1]}</span>
+      const display = invalid(row)
+        ? `<span class="warn">${t("格式错误","Invalid entry")} · ${esc(row)}</span>`
+        : `<span>${esc(rest.join("|"))} · ${esc(config)} · ${scope[kind==="group"?0:1][1]}</span>`;
+      return `<div class="row">${display}
         <button type="button" class="link" data-remove="${i}">${t("移除","Remove")}</button></div>`;
     }).join("");
     update();

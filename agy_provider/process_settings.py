@@ -67,8 +67,16 @@ def validate(values, current, models, configs):
     if values["prewarm_enabled"] and len(rows) > values["prewarm_capacity"]:
         raise ValueError
     for row in rows:
-        kind, cid, pid = row.split("|", 2)
-        if kind not in {"group", "private"} or pid in excluded:
+        parts = row.split("|", 2)
+        existing = row in current["prewarm_startup"]
+        if len(parts) != 3 or parts[0] not in {"group", "private"} or not parts[2]:
+            if existing and not values["prewarm_enabled"]:
+                continue
+            raise ValueError
+        _, cid, pid = parts
+        if pid in excluded:
+            if not values["prewarm_enabled"] and existing and pid in current["prewarm_excluded"]:
+                continue
             raise ValueError
         if row not in current["prewarm_startup"] and (
             pid not in models or (cid and cid not in configs)
@@ -103,16 +111,25 @@ async def save(config, runtime, body, models, configs):
 
 
 async def refresh(providers, *, limits=False):
-    async def apply(provider):
+    async def clear(provider):
         pool = getattr(provider, "pool", None)
         if pool is None:
-            return
+            return None
         try:
             await pool.clear_standby()
+            return provider
+        except Exception as exc:
+            logger.warning("AGY 清理旧预备进程失败 (%s)", type(exc).__name__)
+            return None
+
+    async def start(provider):
+        try:
             if limits:
-                await pool.apply_warm_limits()
-            pool.schedule_startup(provider.provider_config)
+                await provider.pool.apply_warm_limits()
+            provider.pool.schedule_startup(provider.provider_config)
         except Exception as exc:
             logger.warning("AGY 进程配置已保存，刷新预热失败 (%s)", type(exc).__name__)
 
-    await asyncio.gather(*(apply(p) for p in providers))
+    # Old pins from any provider count against the same capacity.
+    cleared = await asyncio.gather(*(clear(p) for p in providers))
+    await asyncio.gather(*(start(p) for p in cleared if p is not None))
