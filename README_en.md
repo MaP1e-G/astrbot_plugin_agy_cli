@@ -45,6 +45,7 @@
 | Keep public groups text-only, allow images in a friends group, and use a fallback for private chats | [Map, bind, and preview policies](docs/en/usage.md#bind) |
 | Allow both vision and search, or expose only specific tools | [Choose and customize a template](docs/en/usage.md#choose) |
 | Reduce cold-start latency or limit memory usage | [Tune warm sessions](docs/en/usage.md#warm) |
+| Trace multiple calls from one image message and see where the time went | [Match captions to chat calls by event reference](docs/en/faq.md#caption-calls) |
 | Fix a missing dashboard page, blocked chats after disabling search, or unreadable logs | [Troubleshooting and FAQ](docs/en/faq.md) |
 
 ## Highlights
