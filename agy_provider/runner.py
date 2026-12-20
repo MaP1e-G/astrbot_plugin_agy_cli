@@ -1431,6 +1431,7 @@ class AgyProcessPool:
         profile: Profile | None,
         bound: bool,
         count: int,
+        caption_source: str | None = None,
     ) -> None:
         runtime = self._config_store.get()
         if runtime.call_log_enabled:
@@ -1443,6 +1444,7 @@ class AgyProcessPool:
                 conversation_id=None,
                 is_stream=False,
                 is_stateless=True,
+                caption_source=caption_source,
                 pool_recorder=self._call_log_recorder,
             )
             if profile and reason == "caption_disabled":
@@ -1477,6 +1479,7 @@ class AgyProcessPool:
         is_stream: bool = False,
         bridge_context: BridgeContext | None = None,
         debounce_seconds: float = 0,
+        caption_source: str | None = None,
     ) -> AsyncGenerator[LLMResponse, None]:
         """Execute one chat turn, yielding streaming chunks and a unique terminal response."""
         # A reset while the executable version is being checked invalidates this turn.
@@ -1494,6 +1497,7 @@ class AgyProcessPool:
             conversation_id=conversation_id,
             is_stream=is_stream,
             is_stateless=is_stateless,
+            caption_source=caption_source,
             pool_recorder=self._call_log_recorder,
             attempt_state=attempt_state,
         )
@@ -2133,6 +2137,7 @@ class AgyProcessPool:
         is_stream: bool = False,
         bridge_context: BridgeContext | None = None,
         debounce_seconds: float = 0,
+        caption_source: str | None = None,
     ) -> LLMResponse:
         """Execute one non-streaming turn and return the final assistant LLMResponse."""
         final_resp: LLMResponse | None = None
@@ -2163,6 +2168,7 @@ class AgyProcessPool:
                 is_stream=is_stream,
                 bridge_context=bridge_context,
                 debounce_seconds=debounce_seconds,
+                caption_source=caption_source,
             )
         ) as stream:
             async for item in stream:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -484,6 +485,8 @@ def _row_to_summary_dict(row: sqlite3.Row, *, detail: bool = False) -> dict[str,
         "recorded_flags": flags if isinstance(flags, dict) else {},
     }
     if isinstance(diagnostics, dict):
+        if diagnostics.get("caption_source") in ("group", "request", "quote"):
+            result["caption_source"] = diagnostics["caption_source"]
         checkpoints = diagnostics.get("checkpoints")
         if isinstance(checkpoints, list) and checkpoints:
             result["checkpoint_count"] = len(checkpoints)
@@ -759,8 +762,15 @@ class CallLogStore:
         if q and q.strip():
             pattern = f"%{_escape_like(q.strip().lower())}%"
             like_parts = [f"LOWER({col}) LIKE ? ESCAPE '\\'" for col in _SEARCH_COLUMNS]
-            clauses.append(f"({' OR '.join(like_parts)})")
             params.extend([pattern] * len(_SEARCH_COLUMNS))
+            if re.fullmatch("[0-9a-f]{12}", q.strip().lower()):
+                # Search only the short reference, never arbitrary diagnostic fields.
+                like_parts.append(
+                    "CASE WHEN json_valid(recorded_flags_json) THEN "
+                    "json_extract(recorded_flags_json, '$._diagnostics.event_ref') END = ?"
+                )
+                params.append(q.strip().lower())
+            clauses.append(f"({' OR '.join(like_parts)})")
 
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         select_cols = ", ".join(_LIST_COLUMNS)

@@ -29,6 +29,20 @@ from astrbot.core.platform.message_type import MessageType  # noqa: E402
 from astrbot.core.platform.platform_metadata import PlatformMetadata  # noqa: E402
 
 
+def _caption_provider(temp, records):
+    from tests.test_host_compat_rag import _build_host_provider, _HostFakeProc
+
+    def reply(proc, line):
+        proc.stdout.feed_json({"event": "assistant", "delta": "ok"})
+        proc.stdout.feed_json(
+            {"event": "result", "result": {"status": "SUCCESS", "response": "ok"}}
+        )
+
+    provider, _, _ = _build_host_provider(Path(temp), lambda i: _HostFakeProc(8600 + i, reply))
+    provider.pool._call_log_recorder = records.append
+    return provider
+
+
 class TestHostPermissionSource(unittest.IsolatedAsyncioTestCase):
     async def test_dashboard_discovery_and_assets_in_normal_install(self):
         import shutil
@@ -76,6 +90,8 @@ class TestHostPermissionSource(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await service.serialize_plugin_pages(plugin), [])
 
     async def test_real_caption_provider_suppresses_disabled_image(self):
+        from astrbot.core.platform.astr_message_event import event_context
+
         from agy_provider.config import PluginRuntimeConfig, RuntimeConfigStore
         from agy_provider.permission_source import PermissionRuntime
         from agy_provider.permission_store import PermissionStore
@@ -102,18 +118,105 @@ class TestHostPermissionSource(unittest.IsolatedAsyncioTestCase):
                 process_factory=Mock(side_effect=AssertionError("unexpected CLI launch")),
             )
             host = SimpleNamespace(get_provider_by_id=lambda _: provider)
-            caption = await GroupChatContext(Mock(), host).get_image_caption(
-                "synthetic", "agy", "caption"
-            )
+            msg = AstrBotMessage()
+            msg.type = MessageType.GROUP_MESSAGE
+            msg.sender = MessageMember("11", "user")
+            msg.message = []
+            event = AstrMessageEvent("sample", msg, PlatformMetadata("qq", "", "test"), "101")
+            event.is_at_or_wake_command = True
+            with event_context(event):
+                caption = await GroupChatContext(Mock(), host).get_image_caption(
+                    "synthetic", "agy", "caption"
+                )
             self.assertEqual(caption, "")
             self.assertEqual(len(records), 1)
             self.assertEqual(records[0]["status"], "blocked")
             self.assertEqual(records[0]["error_kind"], "caption_disabled")
+            self.assertEqual(records[0]["diagnostics"], {"caption_source": "group"})
             self.assertEqual(records[0]["capabilities"]["profile"], "Chat")
             self.assertEqual(records[0]["capabilities"]["images"]["blocked"], 1)
             self.assertTrue(records[0]["is_stateless"])
             self.assertNotIn("synthetic", json.dumps(records))
             await provider.terminate()
+
+    async def test_optional_caption_probe_does_not_interrupt_image_requests(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+
+        from agy_provider import provider as adapter
+        from tests.test_host_compat_rag import _make_png_data_uri
+
+        with tempfile.TemporaryDirectory() as temp:
+            records = []
+            provider = _caption_provider(temp, records)
+            store = provider._config_store
+            probe = Mock(side_effect=PermissionError("frame access denied"))
+            try:
+                with patch.object(adapter, "sys", SimpleNamespace(_getframe=probe)):
+                    for enabled in (False, True):
+                        store.update(replace(store.get(), call_log_enabled=enabled))
+                        result = await provider.text_chat(
+                            prompt="image", image_urls=[_make_png_data_uri((1, 2, 3))]
+                        )
+                        self.assertEqual(result.completion_text, "ok")
+                        self.assertEqual(probe.call_count, int(enabled))
+                self.assertEqual(len(records), 1)
+                self.assertNotIn("caption_source", records[0]["diagnostics"] or {})
+            finally:
+                await provider.terminate()
+
+    async def test_caption_sources_and_message_scope_without_model(self):
+        from contextlib import AsyncExitStack
+        from dataclasses import replace
+
+        from astrbot.api.message_components import Reply
+        from astrbot.api.provider import ProviderRequest
+        from astrbot.core.agent_media import _request_img_caption, append_quoted_content
+        from astrbot.core.platform.astr_message_event import event_context
+
+        from tests.test_host_compat_rag import _make_png_data_uri
+
+        records = []
+        img = _make_png_data_uri((1, 2, 3))
+        async with AsyncExitStack() as stack:
+            temp = stack.enter_context(tempfile.TemporaryDirectory())
+            provider = _caption_provider(temp, records)
+            store = provider._config_store
+            store.update(replace(store.get(), call_log_enabled=True, call_log_record_prompt=False))
+            stack.push_async_callback(provider.terminate)
+            host = SimpleNamespace(get_provider_by_id=lambda _: provider)
+            msg = AstrBotMessage()
+            msg.type = MessageType.GROUP_MESSAGE
+            msg.group_id = "101"
+            msg.sender = MessageMember("11", "user")
+            msg.message = [Reply(id="1", message_str="quoted")]
+            meta = PlatformMetadata("qq", "", "test")
+            event = AstrMessageEvent("sample", msg, meta, "101")
+            event.is_at_or_wake_command = True
+            with event_context(event):
+                await GroupChatContext(Mock(), host).get_image_caption(img, "agy", "caption")
+                await _request_img_caption("agy", {"image_caption_prompt": "caption"}, [img], host)
+                await append_quoted_content(event, ProviderRequest(), "agy", host, image_ref=img)
+                await provider.text_chat(prompt="caption", image_urls=[img], persist=False)
+                await provider.text_chat(prompt="chat", session_id="same")
+            with event_context(AstrMessageEvent("next", msg, meta, "101")):
+                await provider.text_chat(prompt="chat", session_id="same")
+            await provider.text_chat(prompt="outside", session_id="same")
+            self.assertTrue(
+                all(r["status"] == "success" and not r["stdin_prompt"] for r in records)
+            )
+            d = [row["diagnostics"] or {} for row in records]
+            self.assertEqual(
+                [i.get("caption_source") for i in d],
+                ["group", "request", "quote", None, None, None, None],
+            )
+            self.assertEqual(len({i["event_ref"] for i in d[:5]}), 1)
+            self.assertIs(d[0]["wake_detected"], True)
+            self.assertTrue(all("wake_detected" not in i for i in d[1:]))
+            self.assertNotEqual(d[4]["event_ref"], d[5]["event_ref"])
+            self.assertNotIn("event_ref", d[6])
+            self.assertNotIn(event.trace.trace_id, json.dumps(d))
+            self.assertTrue(all(i["event_age_ms"] >= 0 for i in d[:6]))
 
     async def test_plugin_dashboard_dispatch_and_unload(self):
         from astrbot.core.star.context import Context

@@ -40,6 +40,27 @@ RUNTIME_CONFIG_STORE = RuntimeConfigStore()
 
 _MAX_PROGRESS_SENDS_PER_TURN = 2
 
+# Direct callers in AstrBot 4.30. For telemetry only. A shared prompt, model or
+# random session id cannot distinguish these calls from another plugin's request.
+_CAPTION_SOURCES = {
+    (
+        "astrbot.builtin_stars.astrbot.group_chat_context",
+        "GroupChatContext.get_image_caption",
+    ): "group",
+    ("astrbot.core.agent_media", "_request_img_caption"): "request",
+    ("astrbot.core.agent_media", "append_quoted_content"): "quote",
+}
+
+
+def _caption_source() -> str | None:
+    """Identify text_chat's direct caller for the log without retaining its frame."""
+    try:
+        caller = sys._getframe(2)
+        return _CAPTION_SOURCES.get((caller.f_globals.get("__name__"), caller.f_code.co_qualname))
+    except Exception:
+        # Frame access can be restricted by the host. This label is optional.
+        return None
+
 
 @dataclass(slots=True)
 class _ActiveLlmEventBinding:
@@ -402,6 +423,13 @@ class AgyCliProvider(Provider):
         conversation_id, abort_signal, persist = self._extract_turn_kwargs(kwargs)
         provider_id = str(self.provider_config.get("id") or "agy_cli")
         effective_model = (model or "").strip() or self.get_model()
+        caption_source = None
+        if (
+            image_urls
+            and (not persist or not session_id)
+            and self._config_store.get().call_log_enabled
+        ):
+            caption_source = _caption_source()
         # AstrBot 4.30 passes an unrelated UUID and no task tag to passive captions.
         # Only use caller identity to suppress work; it can never grant permission.
         runtime = self._config_store.permissions
@@ -419,6 +447,7 @@ class AgyCliProvider(Provider):
                         profile=profile,
                         bound=any(key == cid for key, _ in policies.bindings),
                         count=len(image_urls),
+                        caption_source=caption_source,
                     )
                     return LLMResponse(role="assistant", completion_text="")
         effective_session_id, bridge = self._turn_identity(
@@ -448,6 +477,7 @@ class AgyCliProvider(Provider):
                 prompt=prompt,
                 session_id=effective_session_id,
                 conversation_id=conversation_id,
+                caption_source=caption_source,
                 image_urls=image_urls,
                 audio_urls=audio_urls,
                 attachment_sources=source_binding.sources if source_binding else (),

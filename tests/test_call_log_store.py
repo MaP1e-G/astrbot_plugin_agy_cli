@@ -4,6 +4,7 @@ import json
 import sqlite3
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -136,6 +137,32 @@ def test_call_log_record_from_mapping_defaults_and_coercion() -> None:
     assert rec.stderr_lines == ("err1",)
     assert rec.raw_contexts == {"system_prompt": "sys", "messages": []}
     assert rec.recorded_flags == {"prompt": True, "raw_contexts": False}
+
+
+def test_caption_source_summary_keeps_event_data_in_detail(tmp_path: Path) -> None:
+    store = CallLogStore(tmp_path / "calls.db")
+    try:
+        store.append({"id": "legacy"})
+        store.append({"id": "bad-json"})
+        with closing(sqlite3.connect(store.db_path, autocommit=True)) as conn:
+            conn.execute("UPDATE call_logs SET recorded_flags_json = '{' WHERE id = 'bad-json'")
+        for label in ("group", "request", "quote", "other"):
+            data = {"caption_source": label, "event_ref": "123456abcdef", "event_age_ms": 80}
+            store.append({"id": label, "diagnostics": data})
+            assert store.get_call(label)["diagnostics"] == data
+        items = {r["id"]: r for r in store.list_calls()["items"]}
+        for key in ("group", "request", "quote"):
+            assert items[key]["caption_source"] == key
+            assert "event_ref" not in str(items[key])
+        assert "caption_source" not in items["legacy"]
+        assert "caption_source" not in items["other"]
+        assert store.list_calls(q="123456ABCDEF")["total"] == 4
+        assert store.list_calls(q="123456abcde")["total"] == 0
+        assert store.list_calls(q="event_age_ms")["total"] == 0
+        assert store.list_calls(q="123456abcdef", status="blocked")["total"] == 0
+        assert store.list_calls(q="bad-json")["total"] == 1
+    finally:
+        store.close()
 
 
 def test_append_and_get_call_round_trip(tmp_path: Path) -> None:
