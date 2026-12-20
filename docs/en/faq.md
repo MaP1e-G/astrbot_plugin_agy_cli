@@ -201,7 +201,9 @@ Follow these steps to turn off chat content recording while keeping permissions,
 <a id="caption-calls"></a>
 ### How many calls did one image trigger, and where did the time go?
 
-Event references and caption sources were added after v1.4.0. On a build that includes these fields, [enable the local viewer](#logs) and send a test message.
+With v1.4.1 or later, [enable the local viewer](#logs) and send a test message.
+
+**Do I need to patch AstrBot Core?** No. The plugin uses the active AstrBot message event and known captioning entry points to label calls that reach AGY. AstrBot controls when to generate captions, wait for earlier ones, skip duplicates or queue image messages. This update adds no Core settings. Some labels or references may be missing if your host version or another plugin changes how calls reach AGY.
 
 Open the main chat call. Under **Processes & timing → Event reference (searchable)**, copy all 12 characters, for example `a1b2c3d4e5f6`. Clear any model, provider or status filters and paste the reference into the search box. Search ignores case and also matches ordinary text. Check the reference in each result to confirm which AGY calls came from the same AstrBot message event.
 

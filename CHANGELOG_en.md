@@ -10,6 +10,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ---
 
+## [1.4.1] - 2026-12-21
+
+### Added
+
+- The local viewer labels group, chat fallback and quote captions. Search for a full 12-character event reference to find calls triggered by the same message.
+- Processes & timing shows elapsed time from the start of the message event to provider entry and the wake flag at the start of group captioning. Blocked calls omit the reference, wake flag and event timing.
+
+### Documentation
+
+- Added [examples for tracing captions and chat calls](docs/en/faq.md#caption-calls). No AstrBot Core patch is required. Captioning, steering and queue behavior stay unchanged.
+
 ## [1.4.0] - 2026-12-19
 
 ### Documentation
