@@ -1258,6 +1258,15 @@
       input_allow: "通过检查",
       input_skipped: "未编码",
       diag_title: "进程与耗时",
+      diag_caption: "图说来源",
+      diag_caption_group: "群聊图说",
+      diag_caption_request: "主聊替代图说",
+      diag_caption_quote: "引用图说",
+      diag_event_ref: "消息关联码（可搜索）",
+      diag_wake: "图说开始时的唤醒标记",
+      diag_wake_yes: "已标记",
+      diag_wake_no: "未标记",
+      diag_event_age: "消息事件开始到本次调用",
       diag_order: "从请求开始计时",
       diag_first: "首次工具事件",
       badge_checkpoint: "agy 压缩",
@@ -1359,7 +1368,7 @@
       pool_session_turns: "轮次:{turns}",
       pool_session_idle: "空闲:{idle}s",
       filters_aria: "日志筛选",
-      filter_q_placeholder: "搜索 Prompt、回复、错误、会话或调用 ID...",
+      filter_q_placeholder: "搜索消息关联码、Prompt、回复、错误、会话或调用 ID...",
       filter_q_aria: "搜索日志",
       filter_q_clear_title: "清空搜索",
       filter_status_aria: "按状态筛选",
@@ -1546,6 +1555,15 @@
       input_allow: "Size check passed",
       input_skipped: "Not encoded",
       diag_title: "Processes & timing",
+      diag_caption: "Caption source",
+      diag_caption_group: "Group caption",
+      diag_caption_request: "Chat fallback caption",
+      diag_caption_quote: "Quote caption",
+      diag_event_ref: "Event reference (searchable)",
+      diag_wake: "Wake flag at caption start",
+      diag_wake_yes: "Set",
+      diag_wake_no: "Unset",
+      diag_event_age: "Event start to this call",
       diag_order: "Elapsed since request start",
       diag_first: "First tool event",
       badge_checkpoint: "agy checkpoint",
@@ -1647,7 +1665,7 @@
       pool_session_turns: "turns:{turns}",
       pool_session_idle: "idle:{idle}s",
       filters_aria: "Activity filters",
-      filter_q_placeholder: "Search prompt, response, error, session, call ID...",
+      filter_q_placeholder: "Search event reference, prompt, response, error, session, call ID...",
       filter_q_aria: "Search logs",
       filter_q_clear_title: "Clear search",
       filter_status_aria: "Filter by status",
@@ -2474,7 +2492,13 @@
           text: item.is_stream ? t("badge_stream") : t("badge_sync"),
         });
         const modeExtras = [];
-        if (!blocked && !debounced && !isWarm && !prewarmed && item.cold_reason) {
+        const captionKey = "diag_caption_" + item.caption_source;
+        const hasCaption = Object.hasOwn(I18N.en, captionKey);
+        if (hasCaption) {
+          modeExtras.push(h("span", { className: "badge badge-accent", text: t(captionKey) }));
+        }
+        if (!blocked && !debounced && !isWarm && !prewarmed && item.cold_reason &&
+            !(hasCaption && item.cold_reason === "stateless")) {
           modeExtras.push(
             h("span", {
               className: "sub-text mono",
@@ -2646,6 +2670,10 @@
     }));
     const grid = h("div", { className: "meta-grid" });
     const item = (key, text) => grid.appendChild(makeMetaItem(t("diag_" + key), text));
+    if (d.caption_source) item("caption", label("caption", d.caption_source));
+    if (typeof d.wake_detected === "boolean") item("wake", label("wake", d.wake_detected ? "yes" : "no"));
+    if (d.event_ref) item("event_ref", d.event_ref);
+    if (Number.isFinite(d.event_age_ms)) item("event_age", formatMs(d.event_age_ms));
     if (d.debounce_ms != null) item("debounce", formatMs(d.debounce_ms));
     if (d.session_ms != null) item("session", formatMs(d.session_ms));
     if (d.queue_ms != null) item("queue", formatMs(d.queue_ms));

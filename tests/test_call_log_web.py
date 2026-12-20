@@ -1447,6 +1447,7 @@ const flushMicrotasks = async () => {
         warm_hit: false,
         cold_reason: "prefix_mismatch",
         checkpoint_count: 1,
+        caption_source: "group",
         is_stream: true,
         is_stateless: true,
         input_tokens: 100,
@@ -1506,6 +1507,7 @@ const flushMicrotasks = async () => {
       image_count: 0,
       latency_ms: 420,
       diagnostics: {
+        caption_source: "group", event_ref: "ab12345678ef", event_age_ms: 525, wake_detected: false,
         checkpoints: [{state: "DONE", elapsed_ms: 83, duration_ms: 65}],
         prompt_writes: [
           {body_bytes: 150000, wire_bytes: 150050, action: "warn", written: true},
@@ -1560,6 +1562,9 @@ const flushMicrotasks = async () => {
   assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("Starting for 245ms"));
   assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("Body near limit"));
   assert.ok(collectAllText(enBoot.byId.get("calls-tbody")).includes("agy checkpoint"));
+  assert.ok(collectAllText(firstRow).includes("Group caption"));
+  assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("ab12345678ef"));
+  assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("525ms"));
   assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("First checkpoint result"));
   assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("DONE / 65ms"));
   assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("0 B / 0 B"));
@@ -1595,6 +1600,10 @@ const flushMicrotasks = async () => {
   const drawerZhText = collectAllText(enBoot.byId.get("drawer-body"));
   assert.ok(drawerZhText.includes("元数据"));
   assert.ok(drawerZhText.includes("进程与耗时"));
+  assert.ok(drawerZhText.includes("群聊图说"));
+  assert.ok(drawerZhText.includes("消息关联码"));
+  assert.ok(drawerZhText.includes("未标记"));
+  assert.ok(collectAllText(enBoot.byId.get("calls-tbody")).includes("群聊图说"));
   assert.ok(drawerZhText.includes("首次压缩结果"));
   assert.ok(drawerZhText.includes("agy 压缩 #1"));
   assert.ok(drawerZhText.includes("正文超限，已拦截"));

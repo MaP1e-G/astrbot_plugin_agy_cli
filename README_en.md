@@ -31,7 +31,8 @@
 
 `astrbot_plugin_agy_cli` bridges the official Antigravity CLI (`agy`) headless `stream-json` protocol into a native AstrBot Chat Provider (`agy_cli_chat_completion`). It reuses your locally authenticated `agy` session directly with zero reverse proxies and zero extra third-party runtime dependencies, supporting AstrBot `4.24.0` through `4.30+` (verified on AstrBot `4.30.3`).
 
-> **Current release v1.4.0**<br>
+> **Current release v1.4.1**<br>
+> The local viewer now shows [caption sources and event references](docs/en/faq.md#caption-calls) so you can trace calls from a single message. No AstrBot Core patch is required. Captioning and queue settings stay unchanged.<br>
 > Manage [permission policies](docs/en/configuration.md#session-permissions), [standby prewarming](docs/en/usage.md#standby), and [chat debounce](docs/en/usage.md#warm) independently under **Extensions → AGY CLI**, and inspect startup reasons, wait times, and `agy` context checkpoints in the call logs.<br>
 > **Upgrade notes**: Standby prewarming and debounce are off by default. New installs keep idle warm sessions for 2 hours (upgrades preserve your saved timeout). Background CLI auto-updates are disabled by default — run `agy update` manually from time to time.<br>
 > **Support scope**: Currently **Windows-only** and **QQBot-only** (official QQ Bot adapter); not tested on Linux or other messaging platforms.<br>
@@ -45,6 +46,7 @@
 | Keep public groups text-only, allow images in a friends group, and use a fallback for private chats | [Map, bind, and preview policies](docs/en/usage.md#bind) |
 | Allow both vision and search, or expose only specific tools | [Choose and customize a template](docs/en/usage.md#choose) |
 | Reduce cold-start latency or limit memory usage | [Tune warm sessions](docs/en/usage.md#warm) |
+| Trace multiple calls from one image message and see where the time went | [Match captions to chat calls by event reference](docs/en/faq.md#caption-calls) |
 | Fix a missing dashboard page, blocked chats after disabling search, or unreadable logs | [Troubleshooting and FAQ](docs/en/faq.md) |
 
 ## Highlights

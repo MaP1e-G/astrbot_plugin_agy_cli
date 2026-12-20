@@ -146,8 +146,9 @@ Because AstrBot replaces part of the history with a summary while the old warm p
 
 ### How do I read Processes & timing?
 
-**Processes & timing** breaks down into three parts:
+Use **Processes & timing** to separate time spent in AstrBot from time spent on an individual provider call.
 
+- **Event start to this call** shows how long AstrBot had been processing the message when it called AGY. This interval can include earlier plugin work, captioning and time in AstrBot's queue. If one message triggered several calls, [match them by event reference](#caption-calls).
 - **agy checkpoint badge**: Shown in the call list when the CLI reports a terminal checkpoint state. Inside the details, “First checkpoint result 8.29s” means the plugin received that result ~8.29s after the request started, while `DONE / 8.13s` means the CLI reported the step succeeded in ~8.13s — **do not add these numbers** (`—` means no duration was reported; check the step state on failure or cancellation). This records only state and timing (available even with tool traces off), does not add to tool counts, and uses the final CLI token usage. An AstrBot summary prompt or history change alone does not add this badge, and older logs or events without a terminal state are not backfilled.
 - **Timeline bars, TTFT, and tool duration**: Measured from when the plugin received the provider request, including session-lock and concurrency waits. Each bar shows **cumulative elapsed time from the start — do not add them together**. TTFT marks the first response text (thinking and tool events do not count). Tool duration covers only paired start/end events, counting overlaps once, and is omitted when tool traces are off.
 - **Warm session, standby pool, and refill**: **Warm session** explains whether the previous process could continue, while **Standby pool** shows whether a compatible blank process was claimed — so a prefix mismatch and a standby claim can appear together. Refill status reflects scheduling only; check **Processes** for live readiness. Older logs do not backfill these fields.
@@ -189,13 +190,34 @@ See [troubleshooting details](getting-started.md#6-known-limitations-and-trouble
 
 ### How can I verify effective permissions while recording as little chat content as possible?
 
-Follow this order so only permission metadata and counts are saved:
+Follow these steps to turn off chat content recording while keeping permissions, counts and diagnostics.
 
 1. On the machine running AstrBot, open the plugin settings (gear icon) under **Local Call Log & Viewer**. **Turn off** prompt, response & pre-tool progress, tool & stderr, model thinking, and raw context snapshot recording **first**, then enable the master switch and save (the master switch defaults to off, but several content checkboxes start checked).
 2. Run `/agy status` to see the `call_log` address and open [127.0.0.1:18765](http://127.0.0.1:18765/) locally if using the default port. If it reports `web failed`, check for port conflicts; if it reports `store failed`, check plugin data directory permissions and storage errors.
 3. Send a non-sensitive test message and inspect **Permissions & capabilities** on the latest entry to verify the policy, revision, and image counts. With tool recording off, only counts are kept — turn it on temporarily only when debugging a specific tool call, then turn it back off.
 
 > **Privacy note**: Logs can still contain policy names and diagnostics. Never expose the viewer to the public internet. When reporting issues, share versions, timestamps, error reasons, and redacted settings instead of full databases or raw chat logs.
+
+<a id="caption-calls"></a>
+### How many calls did one image trigger, and where did the time go?
+
+With v1.4.1 or later, [enable the local viewer](#logs) and send a test message.
+
+**Do I need to patch AstrBot Core?** No. The plugin uses the active AstrBot message event and known captioning entry points to label calls that reach AGY. AstrBot controls when to generate captions, wait for earlier ones, skip duplicates or queue image messages. This update adds no Core settings. Some labels or references may be missing if your host version or another plugin changes how calls reach AGY.
+
+Open the main chat call. Under **Processes & timing → Event reference (searchable)**, copy all 12 characters, for example `a1b2c3d4e5f6`. Clear any model, provider or status filters and paste the reference into the search box. Search ignores case and also matches ordinary text. Check the reference in each result to confirm which AGY calls came from the same AstrBot message event.
+
+| List badge | What AstrBot uses the description for |
+| --- | --- |
+| Group caption | Adds an image description to group history. An ordinary group image can trigger this even without a direct question. |
+| Chat fallback caption | Converts images in the current request to text for the chat model. |
+| Quote caption | Describes an image in a quoted message. |
+
+Suppose a group caption took 10 seconds, **Event start to this call** on the main chat call shows 12 seconds, and its TTFT is 4 seconds. The first response text appeared about **12 + 4 = 16 seconds** after the event started. If the caption finished within the first 12 seconds, adding its duration again would double-count it. Delivery to the chat app takes additional time.
+
+- **Unset** describes the wake flag when group captioning started. AstrBot may still decide to reply proactively later.
+- A shared reference identifies the event. To check whether both calls read the same image, use a non-sensitive test image and enable tool recording. Compare the `read_file` filenames and completion states under **Tools & MCP Trace** for both calls.
+- If a call is missing, check that both requests went through this plugin. Blocked calls omit the reference. Older entries and calls without a valid AstrBot event may also lack it. Only recognized caption sources get badges. Older entries are never backfilled.
 
 ### How do I recover damaged permission records?
 

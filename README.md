@@ -31,7 +31,8 @@
 
 `astrbot_plugin_agy_cli` 将官方 Antigravity CLI（`agy`）的 headless `stream-json` 协议桥接为 AstrBot 原生 Chat Provider（`agy_cli_chat_completion`）。它复用本地已登录的 `agy` 身份与多模型能力，无需中转反代，零额外第三方运行时依赖，兼容 AstrBot `4.24.0` 至 `4.30+`（含 AstrBot 4.30.3 实测验证）。
 
-> **当前版本 v1.4.0**<br>
+> **当前版本 v1.4.1**<br>
+> 本地调用日志新增[图说来源与消息关联码](docs/faq.md#caption-calls)，方便核对同一条消息触发的多次调用。无需修改 AstrBot Core，升级后沿用现有图说与排队设置。<br>
 > 现在可以在「扩展功能 → AGY CLI」里分别管理[权限策略](docs/configuration.md#session-permissions)、[进程预热](docs/usage.md#standby)和[会话防抖](docs/usage.md#warm)；调用日志也能查看每次启动原因、等待耗时以及 `agy` 上下文压缩事件。<br>
 > **升级提醒**：进程预热和会话防抖默认关闭；新装暖会话空闲超时默认为 2 小时（升级会保留你已保存的值）。插件默认禁用 `agy` CLI 后台自动更新，请记得定期在终端执行 `agy update`。<br>
 > **支持范围**：当前仅支持 **Windows** 环境与 **QQBot**（官方 QQ 机器人适配器），尚未在 Linux 或其他消息平台上测试。<br>
@@ -45,6 +46,7 @@
 | 让公共群只聊文字、朋友群能看图、私聊走兜底策略 | [跟着示例完成映射、绑定和预览](docs/usage.md#bind) |
 | 需要同时看图和联网，或只放开指定的几个工具 | [选择模板并微调权限](docs/usage.md#choose) |
 | 减少冷启动等待，或控制常驻进程的内存占用 | [按使用频率调整暖会话](docs/usage.md#warm) |
+| 发一张图却出现多次调用，想知道时间花在哪里 | [用消息关联码核对图说和主聊](docs/faq.md#caption-calls) |
 | 找不到管理页面、禁搜后不回复，或看不懂调用日志 | [常见问题与排查步骤](docs/faq.md) |
 
 ## 核心亮点

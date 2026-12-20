@@ -4,7 +4,7 @@
 
 # Configuration Reference
 
-The tables below show **v1.4.0** defaults (upgrades preserve your saved settings). If you are looking for recommended setups or troubleshooting steps first, start with [setup examples](usage.md) and the [FAQ](faq.md).
+The tables below show **v1.4.1** defaults (upgrades preserve your saved settings). If you are looking for recommended setups or troubleshooting steps first, start with [setup examples](usage.md) and the [FAQ](faq.md).
 
 Plugin-level settings combined with per-model overrides set the **upper bound** of available capabilities (saving plugin settings triggers a hot reload). On top of that, independent [session permissions](#session-permissions) let you tighten capabilities per AstrBot configuration profile, taking effect from the next request after saving.
 
@@ -126,6 +126,7 @@ Host tools with the `admin` policy are blocked for every member in group chats. 
 
 Open any new call entry and check **Permissions & capabilities** to see its policy name, source, revision, and effective media/web/search/attachment permissions; search-restricted calls also display startup verification or warm-process recheck results. The native MCP allowlist, Bridge candidates, and Agent allowlist show what the plugin configured for that turn (the CLI itself does not expose final tool definitions) — check **Tool events** below to confirm which tools actually ran and what they returned.
 
+- **Event references and caption sources** follow the call log master switch. When AstrBot supplies a valid message trace ID, the plugin uses the first 12 hex characters of its SHA-256 hash as the event reference. You can [find calls from the same event](faq.md#caption-calls) even with content recording off. Blocked calls can show the caption source but omit the event reference, wake flag, and elapsed time before the call.
 - **Image counts**: Covers direct and quoted images, replayed history images, deduplicated QQ forwards, and Bridge-returned images, with `received = allowed + blocked`. Here **allowed** means the plugin permitted loading — failed loads are still counted as allowed (and listed separately as failures), and counts alone cannot prove the model read an image. Group captions and main replies are separate requests and counted independently.
 - **Tool-name redaction & limits**: Local logs always keep the policy name. Turning `call_log_record_tools` off — or blocking a request before input — omits tool names from the snapshot. Each list stores up to 64 names of up to 128 characters each.
 - **Older records**: Pre-upgrade entries retain their original pre-render image-part count; the viewer never backfills past permission decisions from your current policy.

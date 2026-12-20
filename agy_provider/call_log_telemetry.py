@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import re
 import threading
 import time
 import uuid
@@ -198,6 +199,7 @@ class TurnTelemetryCollector:
         is_stateless: bool,
         pool_recorder: CallLogRecorder | None = None,
         attempt_state: PromptAttemptState | None = None,
+        caption_source: str | None = None,
     ) -> None:
         self._clock = clock
         self.turn_started_at = clock() if turn_started_at is None else turn_started_at
@@ -246,8 +248,36 @@ class TurnTelemetryCollector:
         self.capabilities: dict[str, Any] | None = None
         self.image_stats: ImageStats | None = None
         self.diagnostics: dict[str, Any] = {}
+        if self.should_record:
+            if caption_source in ("group", "request", "quote"):
+                self.diagnostics["caption_source"] = caption_source
+            self._capture_event()
         self._checkpoint_steps: dict[str, dict[str, Any]] = {}
         self._waiting: tuple[str, float] | None = None
+
+    def _capture_event(self) -> None:
+        """Correlate calls within a live AstrBot event, never across a whole session."""
+        try:
+            from astrbot.core.platform.astr_message_event import current_message_event
+
+            event = current_message_event.get()
+            if not getattr(event, "_execution_active", False):
+                return
+            wake = getattr(event, "is_at_or_wake_command", None)
+            if self.diagnostics.get("caption_source") == "group" and isinstance(wake, bool):
+                self.diagnostics["wake_detected"] = wake
+            trace = event.trace
+            key = trace.trace_id
+            if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{32}", key):
+                return
+            self.diagnostics["event_ref"] = hashlib.sha256(key.encode("ascii")).hexdigest()[:12]
+            # Host and plugin both use wall time here. Ignore backward jumps.
+            elapsed = self.created_at - trace.started_at
+            if 0 <= elapsed < 86400:
+                self.diagnostics["event_age_ms"] = round(elapsed * 1000)
+        except Exception:
+            # Optional host metadata must never break an otherwise valid turn.
+            return
 
     def begin_wait(self, key: str) -> None:
         if self.should_record:
@@ -548,6 +578,9 @@ class TurnTelemetryCollector:
         if self.terminal_status == "blocked":
             # Even when raw logging is enabled, never serialize the assembled
             # payload, session IDs, stderr or tool details of a rejected request.
+            # Keep just the source label, without a link to other calls.
+            if "caption_source" in self.diagnostics:
+                metadata["diagnostics"] = {"caption_source": self.diagnostics["caption_source"]}
             return asdict(CallLogRecord(**metadata))
 
         self.snapshot_handle()
