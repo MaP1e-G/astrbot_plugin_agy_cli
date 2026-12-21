@@ -198,6 +198,29 @@ Follow these steps to turn off chat content recording while keeping permissions,
 
 > **Privacy note**: Logs can still contain policy names and diagnostics. Never expose the viewer to the public internet. When reporting issues, share versions, timestamps, error reasons, and redacted settings instead of full databases or raw chat logs.
 
+<a id="session-observatory"></a>
+### Why did my conversation switch processes?
+
+Enable **Local Call Logs & Viewer** in the plugin settings and open [AGY Observatory](http://127.0.0.1:18765/) on the AstrBot host. You can turn off every content recording option before enabling logging to investigate retirements. If logging is already on, go straight to the viewer. Saving plugin settings reloads the plugin and rebuilds the warm pool.
+
+| Question | Where to look |
+| --- | --- |
+| Why did this call need another process? | In **Calls**, open the call and find **Warm Session Trace**. Check the previous retirement, the reuse decision for this turn, and the standby result separately. Choose **View Session** to locate the event. |
+| Which processes are available now? | **Processes** shows the latest snapshot of warm sessions, standby capacity, and circuit breakers. A dash means the value is unknown. To change prewarming settings, use **Extensions → AGY CLI → Process Management** in AstrBot. |
+| When did the previous process leave the pool? | In **Sessions**, filter by provider and search by session suffix or reference. Events appear newest first. Choose **Back to latest** to resume tracking after reading history. An event links to a call only while that call is available. |
+
+Suppose a warm process handled a call at noon, timed out at 2 pm, and a new standby process handled the next call at 4 pm. **The retirement is visible at 2 pm**, even before the next request. The timeline shows three events and the log counts two calls. A retirement adds no calls or tokens. For an unexpected exit, the timestamp shows when the plugin detected it.
+
+### Why is a call or a previous retirement missing?
+
+- **Check the session.** A conversation stays on one timeline across process changes within a provider. Different providers have separate timelines. Session suffixes can overlap and PIDs can be reused, so follow the link from the call when possible. Stateless captions and requests blocked by policy before sending create no warm session events.
+- **Check for gaps.** A call may still be running. Refresh after it finishes. Older calls are never backfilled. Disabled logging, unexpected shutdowns, write failures, queue overload, and pruning can all leave gaps. “No verifiable retirement record” means there is too little evidence to identify a previous retirement. The session may still have been used before.
+- **Check retention.** The defaults are 14 days, 2,000 calls, and 4,000 events. Each table is pruned independently by age and count. Setting retention days to `0` leaves both count limits in place. See [log settings](configuration.md).
+
+**Redact screenshots before sharing.** The event table uses a stable session reference and a masked suffix of up to six characters. IDs of six characters or fewer are fully masked. The reference can link multiple requests. Call logs can still contain full session IDs, policy names, and any chat content you chose to record. Keep the database private and the viewer off the public internet.
+
+**Upgrades and rollback.** The plugin adds an event table to the existing `logs/call_logs.db`. Disabling logging stops writes and closes the listener while preserving the database. Version 1.4.1 can still read and write calls and ignores the extra table. Events during a rollback are never backfilled. Keep the database in place. For a backup, disable the plugin first and copy the entire `logs/` folder from the plugin data directory.
+
 <a id="caption-calls"></a>
 ### How many calls did one image trigger, and where did the time go?
 

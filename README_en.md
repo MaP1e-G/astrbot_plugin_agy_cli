@@ -46,8 +46,11 @@
 | Keep public groups text-only, allow images in a friends group, and use a fallback for private chats | [Map, bind, and preview policies](docs/en/usage.md#bind) |
 | Allow both vision and search, or expose only specific tools | [Choose and customize a template](docs/en/usage.md#choose) |
 | Reduce cold-start latency or limit memory usage | [Tune warm sessions](docs/en/usage.md#warm) |
+| Find out why a conversation switched processes | [Trace warm session retirements in AGY Observatory](docs/en/faq.md#session-observatory) |
 | Trace multiple calls from one image message and see where the time went | [Match captions to chat calls by event reference](docs/en/faq.md#caption-calls) |
 | Fix a missing dashboard page, blocked chats after disabling search, or unreadable logs | [Troubleshooting and FAQ](docs/en/faq.md) |
+
+**AGY Observatory** is off by default. Review the content recording options under **Local Call Logs & Viewer** in the plugin settings before enabling it. Open the [local viewer](http://127.0.0.1:18765/) on the computer running AstrBot. Use **Calls** for latency and token usage, **Processes** for a snapshot of warm sessions and standby capacity, and **Sessions** to see when and why a warm session ended. All three tabs share one read-only service.
 
 ## Highlights
 

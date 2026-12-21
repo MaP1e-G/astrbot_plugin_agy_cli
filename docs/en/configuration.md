@@ -124,6 +124,8 @@ Host tools with the `admin` policy are blocked for every member in group chats. 
 
 ### Local Call Logs & Viewer (`call_log`)
 
+After enabling logging, open [AGY Observatory](http://127.0.0.1:18765/) on the machine running AstrBot. Run `/agy status` to find a custom port. **Calls**, **Processes**, and **Sessions** share this address. You can [trace retirements](faq.md#session-observatory) with every content recording option turned off.
+
 Open any new call entry and check **Permissions & capabilities** to see its policy name, source, revision, and effective media/web/search/attachment permissions; search-restricted calls also display startup verification or warm-process recheck results. The native MCP allowlist, Bridge candidates, and Agent allowlist show what the plugin configured for that turn (the CLI itself does not expose final tool definitions) — check **Tool events** below to confirm which tools actually ran and what they returned.
 
 - **Event references and caption sources** follow the call log master switch. When AstrBot supplies a valid message trace ID, the plugin uses the first 12 hex characters of its SHA-256 hash as the event reference. You can [find calls from the same event](faq.md#caption-calls) even with content recording off. Blocked calls can show the caption source but omit the event reference, wake flag, and elapsed time before the call.
@@ -133,15 +135,15 @@ Open any new call entry and check **Permissions & capabilities** to see its poli
 
 | Key | Type | Default | Valid Range / Fallback | Description |
 |---|---|---|---|---|
-| `call_log_enabled` | `bool` | `false` | boolean | **Master switch**: when enabled, asynchronously persists `agy` CLI call details to `<plugin_data_dir>/logs/call_logs.db` (SQLite WAL) and starts the local read-only Web viewer. When disabled, **no database file is created/written and no port is bound**, with zero hot-path overhead. |
+| `call_log_enabled` | `bool` | `false` | boolean | Starts the local read-only viewer and writes calls and warm session events asynchronously to `<plugin_data_dir>/logs/call_logs.db` (SQLite WAL). Disabling it stops recording and closes the listener while keeping the database. |
 | `call_log_port` | `int` | `18765` | `1024..65535` (invalid falls back to `18765`) | Listening port for the local Web viewer. Bind address is hardcoded to `127.0.0.1` and never exposed on `0.0.0.0`. |
 | `call_log_record_prompt` | `bool` | `true` | boolean | Sub-toggle (effective when `call_log_enabled=true`): records the exact full `agy stdin` prompt (unredacted) and a single-line preview. When `false`, prompt text is not stored (`stdin_prompt=None`, empty preview), keeping only character counts. |
 | `call_log_record_response` | `bool` | `true` | boolean | Sub-toggle (effective when `call_log_enabled=true`): records the final response text, pre-tool progress segments, and a preview. When `false`, response text is not stored, keeping only character counts. |
 | `call_log_record_tools` | `bool` | `true` | boolean | Sub-toggle (effective when `call_log_enabled=true`): records internal tool/MCP call traces (tool name, MCP server, state, argument/error detail, elapsed time) and `stderr` lines. When `false`, trace details and `stderr` are omitted while lightweight counters (`tool_call_count` / `tool_error_count`) are still kept. |
 | `call_log_record_thinking` | `bool` | `true` | boolean | Sub-toggle (effective when `call_log_enabled=true`): records `thinking` / `reasoning` text emitted in the model stream. When `false`, thinking text is not persisted. |
 | `call_log_record_raw_contexts` | `bool` | `false` | boolean | Sub-toggle (effective when `call_log_enabled=true`): additionally stores the normalized AstrBot `system_prompt` and full `messages` snapshot (images stored as metadata/truncated URL summaries without multi-MB base64 blobs). Disabled by default to save disk space. |
-| `call_log_max_records` | `int` | `2000` | `>= 50` (invalid falls back to `2000`) | Maximum number of call log records retained in SQLite; oldest records are pruned automatically once exceeded. |
-| `call_log_retention_days` | `int` | `14` | `>= 0` (invalid falls back to `14`; `0` disables age-based expiry) | Maximum retention age in days before old records are pruned automatically; `0` prunes strictly by `call_log_max_records`. |
+| `call_log_max_records` | `int` | `2000` | `>= 50` (invalid falls back to `2000`) | Maximum number of calls. Warm session events have a separate limit of twice this value (4,000 by default). Each table drops its oldest records first. |
+| `call_log_retention_days` | `int` | `14` | `>= 0` (invalid falls back to `14`) | Age limit in days for calls and events. Set to `0` to disable age-based expiry. Both count limits still apply. |
 
 Filter by **Blocked** in the viewer to inspect requests stopped before sending and group captions skipped by policy. Search `search_init` to locate search-guard startup failures, or `revision=3` to filter by policy revision. Even with raw context logging enabled, blocked entries keep only diagnostic metadata (model, provider, reason, policy revision, and timing) while omitting session IDs, chat content, and CLI output. Blocked calls count toward total requests but are excluded from success rates, warm/cold ratios, and average latency; requests that reach the model and return a normal reply follow regular logging rules.
 

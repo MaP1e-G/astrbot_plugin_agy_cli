@@ -11,12 +11,28 @@ from typing import Any
 
 from astrbot.api import logger
 
-from .call_log_store import CallLogRecord, CallLogStore
+from .call_log_store import CallLogRecord, CallLogStore, SessionEvent
 from .call_log_web import CallLogWebServer
 from .config import PluginRuntimeConfig
 from .runner import get_shared_call_log_recorder, set_shared_call_log_recorder
 
 _STOP_SENTINEL = object()
+_Write = CallLogRecord | Mapping[str, Any] | SessionEvent
+
+
+class _LogQueue(asyncio.Queue):
+    """FIFO writes with preferential eviction of events under backpressure."""
+
+    def discard_for_call(self) -> bool:
+        # Only called by the loop thread on a full queue, with no waiting producers.
+        for index, pending in enumerate(self._queue):
+            if isinstance(pending, SessionEvent):
+                del self._queue[index]
+                self.task_done()
+                return True
+        self.get_nowait()
+        self.task_done()
+        return False
 
 
 def call_log_config_dict(cfg: PluginRuntimeConfig) -> dict[str, Any]:
@@ -52,7 +68,9 @@ class CallLogService:
         self._enabled = False
         self._store: CallLogStore | None = None
         self._web: CallLogWebServer | None = None
-        self._queue: asyncio.Queue[Any] | None = None
+        self._queue: _LogQueue | None = None
+        self.dropped_session_events = 0
+        self.session_epoch = object()
         self._writer_task: asyncio.Task[None] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._loop_thread_id: int | None = None
@@ -147,7 +165,9 @@ class CallLogService:
                     exc,
                 )
 
-            queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=self._queue_maxsize)
+            queue = _LogQueue(maxsize=self._queue_maxsize)
+            self.dropped_session_events = 0
+            self.session_epoch = object()
             self._queue = queue
             self._loop = asyncio.get_running_loop()
             self._loop_thread_id = threading.get_ident()
@@ -156,7 +176,7 @@ class CallLogService:
                 self._writer_loop(queue, store),
                 name="agy-call-log-writer",
             )
-            set_shared_call_log_recorder(self.enqueue)
+            set_shared_call_log_recorder(self)
 
             effective_config_getter = (
                 config_getter
@@ -182,7 +202,14 @@ class CallLogService:
             else:
                 logger.info("AGY Call Logs Viewer started: %s (db=%s)", web_server.url, db_path)
 
-    def enqueue(self, record: CallLogRecord | Mapping[str, Any]) -> None:
+    def __call__(self, record: dict[str, Any]) -> None:
+        """Keep the shared recorder callable for integrations using the original hook."""
+        self.enqueue(record)
+
+    def record_session_event(self, event: SessionEvent) -> None:
+        self.enqueue(event)
+
+    def enqueue(self, record: _Write) -> None:
         """Non-blocking hot-path hook to enqueue a call log record for background persistence."""
         try:
             if not self._accepting:
@@ -201,28 +228,18 @@ class CallLogService:
 
     def _enqueue_on_loop(
         self,
-        queue: asyncio.Queue[Any],
-        record: CallLogRecord | Mapping[str, Any],
+        queue: _LogQueue,
+        record: _Write,
     ) -> None:
         if not self._accepting or self._queue is not queue:
             return
-        try:
-            queue.put_nowait(record)
-        except asyncio.QueueFull:
-            with contextlib.suppress(asyncio.QueueEmpty):
-                queue.get_nowait()
-                queue.task_done()
-            try:
-                queue.put_nowait(record)
-                logger.debug(
-                    "CallLogService queue full (maxsize=%d); dropped oldest record",
-                    self._queue_maxsize,
-                )
-            except asyncio.QueueFull:
-                logger.debug(
-                    "CallLogService queue full (maxsize=%d); dropped incoming record",
-                    self._queue_maxsize,
-                )
+        if queue.full():
+            if isinstance(record, SessionEvent):
+                self.dropped_session_events += 1
+                return
+            if queue.discard_for_call():
+                self.dropped_session_events += 1
+        queue.put_nowait(record)
 
     @staticmethod
     async def _writer_loop(queue: asyncio.Queue[Any], store: CallLogStore) -> None:
@@ -231,7 +248,10 @@ class CallLogService:
             try:
                 if item is _STOP_SENTINEL:
                     return
-                await asyncio.to_thread(store.append, item)
+                write = (
+                    store.append_session_event if isinstance(item, SessionEvent) else store.append
+                )
+                await asyncio.to_thread(write, item)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -255,7 +275,7 @@ class CallLogService:
 
     async def _stop_locked(self) -> None:
         self._accepting = False
-        if get_shared_call_log_recorder() == self.enqueue:
+        if get_shared_call_log_recorder() is self:
             set_shared_call_log_recorder(None)
 
         queue = self._queue

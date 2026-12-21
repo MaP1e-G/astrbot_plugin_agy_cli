@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import re
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -16,8 +18,8 @@ from typing import Any, Protocol
 from astrbot.api import logger
 from astrbot.core.provider.entities import TokenUsage
 
-from .call_log_store import CallLogRecord
-from .config import PluginRuntimeConfig, ResolvedCliModelEffort
+from .call_log_store import CallLogRecord, SessionEvent
+from .config import PluginRuntimeConfig, ResolvedCliModelEffort, RuntimeConfigStore
 from .context_sync import ContextSyncPayload, ContextSyncPlan
 from .media import ImageStats
 from .permissions import PermissionDecision, Profile
@@ -27,6 +29,7 @@ from .turn_stream import PromptAttemptState, PromptFrame, PromptTooLarge, Reques
 __all__ = [
     "CallLogRecorder",
     "CallLogRecorderProtocol",
+    "SessionTracker",
     "TurnTelemetryCollector",
     "get_shared_call_log_recorder",
     "set_shared_call_log_recorder",
@@ -56,6 +59,80 @@ def get_shared_call_log_recorder() -> CallLogRecorder | None:
     """Return the currently registered process-wide shared call log recorder, if any."""
     with _SHARED_CALL_LOG_RECORDER_LOCK:
         return _SHARED_CALL_LOG_RECORDER
+
+
+class SessionTracker:
+    """Pool-local event order. Missing writes must break, never invent, a causal link."""
+
+    def __init__(self, config: RuntimeConfigStore, recorder: CallLogRecorder | None) -> None:
+        self._config = config
+        self._recorder = recorder
+        self._epoch = None
+        self._orders: OrderedDict[str, tuple[str, int, float]] = OrderedDict()
+
+    def record(
+        self,
+        handle: Any,
+        *,
+        kind: str = "retired",
+        reason: str | None = None,
+        warm_reason: str | None = None,
+        standby: str | None = None,
+        idle_seconds: float | None = None,
+        call_id: str | None = None,
+        initial_use: bool = True,
+    ) -> None:
+        try:
+            if kind == "retired" and not handle.trace_generation:
+                return
+            recorder = self._recorder
+            if recorder is None:
+                recorder = get_shared_call_log_recorder()
+            emit = getattr(recorder, "record_session_event", None)
+            if not callable(emit) or not self._config.get().call_log_enabled:
+                self._orders.clear()
+                return
+            epoch = getattr(recorder, "session_epoch", recorder)
+            if self._epoch is not epoch:
+                self._epoch = epoch
+                self._orders.clear()
+
+            provider, session = handle.key
+            key = json.dumps([provider, session], separators=(",", ":"))
+            ref = hashlib.sha256(key.encode("ascii")).hexdigest()[:32]
+            now = time.monotonic()
+            previous = self._orders.pop(ref, None)
+            if previous is None or now - previous[2] > 86400:
+                pool_ref, order = uuid.uuid4().hex, 1
+            else:
+                pool_ref, order = previous[0], previous[1] + 1
+            self._orders[ref] = pool_ref, order, now
+            if len(self._orders) > 1024:
+                self._orders.popitem(last=False)
+            if not handle.trace_generation:
+                handle.trace_generation = uuid.uuid4().hex
+            emit(
+                SessionEvent(
+                    created_at=time.time(),
+                    provider_id=provider,
+                    session_ref=ref,
+                    session_tail="***" + session[-6:] if len(session) > 6 else "***",
+                    generation=handle.trace_generation,
+                    pool_epoch_ref=pool_ref,
+                    session_order=order,
+                    kind=kind,
+                    reason=reason,
+                    warm_reason=warm_reason,
+                    standby=standby,
+                    idle_seconds=idle_seconds,
+                    pid=getattr(handle.proc, "pid", None) or None,
+                    turns=handle.num_turns,
+                    call_id=call_id,
+                    initial_use=initial_use,
+                )
+            )
+        except Exception:
+            logger.debug("Could not record warm session event", exc_info=True)
 
 
 def _make_preview(text: str | None, max_len: int = 160) -> str:
@@ -216,6 +293,11 @@ class TurnTelemetryCollector:
         call_log_enabled = bool(getattr(runtime_cfg, "call_log_enabled", False))
         self._recorder = recorder
         self.should_record = call_log_enabled and recorder is not None
+        self.call_id = uuid.uuid4().hex if self.should_record else None
+        self._tracker: SessionTracker | None = None
+        self._standby: str | None = None
+        self._first_use = True
+        self.attempt_written = False
         self.record_prompt = bool(getattr(runtime_cfg, "call_log_record_prompt", True))
         self.record_response = bool(getattr(runtime_cfg, "call_log_record_response", True))
         self.record_tools = bool(getattr(runtime_cfg, "call_log_record_tools", True))
@@ -342,10 +424,20 @@ class TurnTelemetryCollector:
     def capture_tools(self) -> bool:
         return self.should_record and self.record_tools
 
-    def bind_handle(self, handle: Any, plan: ContextSyncPlan) -> None:
+    def bind_handle(
+        self,
+        handle: Any,
+        plan: ContextSyncPlan,
+        *,
+        tracker: SessionTracker | None = None,
+        standby: str | None = None,
+    ) -> None:
         """Attach the current attempt's handle and sync plan, capturing initial warm/cold state."""
         self.active_handle = handle
         self.plan = plan
+        self._tracker = tracker
+        self._standby = standby
+        self.attempt_written = False
         self.turn_stderr_start_seq = handle.stderr_seq
         if self.initial_warm_hit is None:
             self.initial_warm_hit = plan.warm_hit
@@ -451,6 +543,19 @@ class TurnTelemetryCollector:
         """Record the rendered user prompt once it has been written to CLI stdin."""
         if self.should_record:
             self.diagnostics["prompt_writes"][-1]["written"] = True
+        if not self.attempt_written:
+            self.attempt_written = True
+            if self._tracker and self.plan and self.should_record:
+                kind = "prewarmed" if self.active_handle.from_standby else "cold_start"
+                self._tracker.record(
+                    self.active_handle,
+                    kind="warm_hit" if self.plan.warm_hit else kind,
+                    warm_reason=self.plan.cold_reason or None,
+                    standby=self._standby,
+                    call_id=self.call_id,
+                    initial_use=self._first_use,
+                )
+            self._first_use = False
         if self.empty_retry_used:
             return
         self.rendered_prompt = frame.text
@@ -558,7 +663,7 @@ class TurnTelemetryCollector:
         )
 
         metadata = {
-            "id": uuid.uuid4().hex,
+            "id": self.call_id,
             "created_at": self.created_at,
             "created_at_iso": created_at_iso,
             "provider_id": str(self.provider_id or ""),
