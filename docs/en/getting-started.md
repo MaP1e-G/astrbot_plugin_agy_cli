@@ -13,8 +13,8 @@ This guide walks you through installing `astrbot_plugin_agy_cli`, configuring th
 | Requirement | Minimum | Notes |
 |---|---|---|
 | **Operating System** | Windows 10 / 11 | **Windows-only for now**; not tested on Linux or macOS |
-| **Messaging Platform** | QQBot (`qq_official`) | **QQBot-only for now** (official QQ Bot adapter); other platforms are untested |
-| **AstrBot** | `4.24.0` – `4.30+` | Verified on AstrBot Desktop `4.30.3`; `4.30+` additionally enables lossless static original-image restoration from host `temp` |
+| **Messaging platform** | Official QQ Bot or [OneBot v11](#onebot11) | Supports `qq_official`, `qq_official_webhook` and `aiocqhttp`. OneBot group chats were tested with LLBot |
+| **AstrBot** | `4.24.0` – `4.30+` | Tested on AstrBot Desktop `4.30.3` and `4.30.5`. OneBot v11 group chats were tested with LLBot on `4.30.5`. Version `4.30+` supports restoring original tall static images from the host `temp` directory. |
 | **Python** | `3.12+` | Reuses AstrBot's bundled Python runtime with **zero extra third-party runtime dependencies** |
 | **Antigravity CLI (`agy`)** | Headless `stream-json` support | Must be installed and signed in on the host |
 
@@ -28,6 +28,15 @@ agy models
 If `agy models` prints available models, your CLI installation and authentication are ready.
 
 ---
+
+<a id="onebot11"></a>
+### Connect QQ through OneBot v11
+
+1. In AstrBot, add or enable a OneBot v11 bot (`aiocqhttp`). Point the reverse WebSocket connection in LLBot at the address for that instance. Match the tokens if configured and select array messages. Skip this step if AstrBot already receives events.
+2. Check that the target group or private chat maps to an AstrBot profile using an AGY model. After switching bot instances, check both the session mapping and the policy binding under AGY CLI. In shared group sessions, members share a warm process and tool authorization is checked for the current sender.
+3. Mention the bot in a test group and ask a simple question. Then quote an image you sent and mention the bot again. See [quoted images and voice messages](faq.md#onebot-media) to test proactive replies.
+
+The plugin uses the host connection. Enter the OneBot address and token only in the platform settings. We tested LLBot group chats, quoted images, files and voice messages on AstrBot Desktop 4.30.5 for Windows. Other implementations may supply different media fields. Some voice formats require FFmpeg on the AstrBot backend’s PATH.
 
 ## 2. Install the Plugin
 
@@ -105,7 +114,7 @@ Open **Plugins → Antigravity CLI Provider → Configuration**. Settings are or
 
 ## 6. Known Limitations and Troubleshooting
 
-- **Support scope**: This release is developed and verified exclusively for **Windows + QQBot**; it has not been tested on Linux or other messaging adapters.
+- **Platform coverage** — Windows testing covers the official QQ Bot adapter and OneBot v11 group chats with LLBot. NapCat, Linux and other platforms remain untested.
 - **Windows console flashes or steals focus on cold starts**:
   - Allowing `agy` CLI background auto-updates can trigger its updater on cold starts, briefly flashing a console window and stealing focus. The plugin enables `disable_auto_update` under **Runtime & Model Defaults** by default.
   - This toggle only applies to `agy` subprocesses launched by the plugin and does not affect running `agy` in your own terminal. If you only use `agy` through this plugin, run `agy update` manually in a terminal from time to time.

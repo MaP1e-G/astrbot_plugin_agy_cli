@@ -59,6 +59,20 @@ Switching **Web search** back to **Inherit** re-enables native search, so only d
 
 In AstrBot 4.30.3, if you send another image while the bot is still generating a reply, the main chat may receive only a text placeholder like `[图片]`, while the separate group caption request still gets the original image. Check **Permissions & capabilities** on the main chat call — if it shows 0 received and 0 blocked, simply wait for the bot to finish and resend the image (the plugin also instructs the model to explain the missing image rather than guess file paths).
 
+<a id="onebot-media"></a>
+### How do I test quoted images and voice messages in proactive OneBot v11 group replies?
+
+Mention the bot once in a test group to establish an active conversation. With proactive replies enabled, send a picture or voice message containing a short code. **Quote your own message and add a plain question** such as “What was the code?” Leave out mentions and wake words. Quoting the bot itself may wake it directly.
+
+| Symptom | What to check |
+| --- | --- |
+| No main chat call | AstrBot 4.30.5 checks proactive eligibility only for messages containing a top-level text, image or JSON segment. A voice clip, video or bare quote alone will not trigger this check. Check the probability, allowlist and the sender’s active conversation. |
+| Only `[Image]` in the main chat | Compare current and historical image counts in Permissions & capabilities. Look for a `read_file` event for the current file. The plugin can restore a first-level quoted image only if the host prepared it in its temporary directory. Try quoting a new picture and mentioning the bot for comparison. |
+| `Voice unavailable` | Check the AstrBot backend log. If it reports `ffmpeg not found`, run `ffmpeg -version` in a fresh terminal. After installing FFmpeg or updating PATH, exit AstrBot Desktop from the system tray and reopen it. Restarting only the backend can preserve the old PATH. |
+| No attachment copy | Check whether the platform supplied a usable file or download URL. Expired links, bare filenames and audio conversion failures can all cause this. Keep the QQ data directory outside the bot’s read permissions. |
+
+Restored images count toward the current turn’s image limit and follow its permissions. The plugin adds them only to the current AGY input. Quote the original again if a new session needs it.
+
 <a id="proactive-attachments"></a>
 ### How can I ask about a file without mentioning the bot?
 

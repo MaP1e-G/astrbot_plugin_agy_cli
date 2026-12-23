@@ -13,3 +13,4 @@ views:
 support_platforms:
   - qq_official
   - qq_official_webhook
+  - aiocqhttp

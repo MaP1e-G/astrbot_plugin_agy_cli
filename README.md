@@ -22,7 +22,7 @@
   <img src="https://img.shields.io/badge/Python-3.12%2B-3776ab?style=flat-square" alt="Python 3.12+">
   <img src="https://img.shields.io/badge/AstrBot-4.24.0%20~%204.30%2B-52675c?style=flat-square" alt="AstrBot 4.24.0 to 4.30+">
   <img src="https://img.shields.io/badge/Platform-Windows%20Only-0078d4?style=flat-square" alt="Windows Only">
-  <img src="https://img.shields.io/badge/Adapter-QQBot%20Only-12b7f5?style=flat-square" alt="QQBot Only">
+  <img src="https://img.shields.io/badge/Adapter-QQBot%20%2B%20OneBot%20v11-12b7f5?style=flat-square" alt="QQBot + OneBot v11">
   <img src="https://img.shields.io/badge/Dependencies-Zero%20Extra-2e7d32?style=flat-square" alt="Zero Extra Dependencies">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-52675c?style=flat-square" alt="MIT License"></a>
 </p>
@@ -35,7 +35,7 @@
 > 本地调用日志新增[图说来源与消息关联码](docs/faq.md#caption-calls)，方便核对同一条消息触发的多次调用。无需修改 AstrBot Core，升级后沿用现有图说与排队设置。<br>
 > 现在可以在「扩展功能 → AGY CLI」里分别管理[权限策略](docs/configuration.md#session-permissions)、[进程预热](docs/usage.md#standby)和[会话防抖](docs/usage.md#warm)；调用日志也能查看每次启动原因、等待耗时以及 `agy` 上下文压缩事件。<br>
 > **升级提醒**：进程预热和会话防抖默认关闭；新装暖会话空闲超时默认为 2 小时（升级会保留你已保存的值）。插件默认禁用 `agy` CLI 后台自动更新，请记得定期在终端执行 `agy update`。<br>
-> **支持范围**：当前仅支持 **Windows** 环境与 **QQBot**（官方 QQ 机器人适配器），尚未在 Linux 或其他消息平台上测试。<br>
+> **Windows** 支持 QQ 官方机器人和 [OneBot v11](docs/getting-started.md#onebot11)。已用 LLBot 在 AstrBot Desktop 4.30.5 上验证群聊。<br>
 > [快速开始](docs/getting-started.md) · [更新记录](CHANGELOG.md) · [MCP 扩展指南](mcp_servers/README.md)
 
 ## 我该怎么配？
@@ -87,7 +87,7 @@
 
 ## 使用须知与已知限制
 
-- **平台与环境范围**：目前仅支持 **Windows** 环境与 **QQBot**（官方 QQ 机器人适配器），尚未在 Linux 或其他消息平台上测试验证。
+- **平台与环境**　OneBot v11 沿用 AstrBot 的 `aiocqhttp` 适配器。NapCat、Linux 和其他平台尚未实测。遇到引用图片或语音问题，请查看[媒体排查指南](docs/faq.md#onebot-media)。
 - **建议关闭流式输出**：建议在 AstrBot 中关闭「流式输出（`streaming_response`）」使用，以完整启用工具前过渡句推送（涉及图片或附件的轮次即使开启流式也会自动缓冲并完成整段内部路径脱敏后再交付）。
 - **Windows 冷启动黑框**：允许 `agy` CLI 后台自动更新时，冷启动可能会弹出黑色命令行窗口并抢占焦点。插件默认开启「禁止 agy CLI 后台自动更新」开关，详见[更新设置与排错说明](docs/getting-started.md#6-已知限制与排错说明)。
 

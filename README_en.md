@@ -22,7 +22,7 @@
   <img src="https://img.shields.io/badge/Python-3.12%2B-3776ab?style=flat-square" alt="Python 3.12+">
   <img src="https://img.shields.io/badge/AstrBot-4.24.0%20~%204.30%2B-52675c?style=flat-square" alt="AstrBot 4.24.0 to 4.30+">
   <img src="https://img.shields.io/badge/Platform-Windows%20Only-0078d4?style=flat-square" alt="Windows Only">
-  <img src="https://img.shields.io/badge/Adapter-QQBot%20Only-12b7f5?style=flat-square" alt="QQBot Only">
+  <img src="https://img.shields.io/badge/Adapter-QQBot%20%2B%20OneBot%20v11-12b7f5?style=flat-square" alt="QQBot + OneBot v11">
   <img src="https://img.shields.io/badge/Dependencies-Zero%20Extra-2e7d32?style=flat-square" alt="Zero Extra Dependencies">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-52675c?style=flat-square" alt="MIT License"></a>
 </p>
@@ -35,7 +35,7 @@
 > The local viewer now shows [caption sources and event references](docs/en/faq.md#caption-calls) so you can trace calls from a single message. No AstrBot Core patch is required. Captioning and queue settings stay unchanged.<br>
 > Manage [permission policies](docs/en/configuration.md#session-permissions), [standby prewarming](docs/en/usage.md#standby), and [chat debounce](docs/en/usage.md#warm) independently under **Extensions → AGY CLI**, and inspect startup reasons, wait times, and `agy` context checkpoints in the call logs.<br>
 > **Upgrade notes**: Standby prewarming and debounce are off by default. New installs keep idle warm sessions for 2 hours (upgrades preserve your saved timeout). Background CLI auto-updates are disabled by default — run `agy update` manually from time to time.<br>
-> **Support scope**: Currently **Windows-only** and **QQBot-only** (official QQ Bot adapter); not tested on Linux or other messaging platforms.<br>
+> **Windows** supports the official QQ Bot adapter and [OneBot v11](docs/en/getting-started.md#onebot11). Group chat was tested with LLBot on AstrBot Desktop 4.30.5.<br>
 > [Quick Start](docs/en/getting-started.md) · [Changelog](CHANGELOG_en.md) · [MCP Servers Guide](mcp_servers/README.md)
 
 ## Where to start
@@ -87,7 +87,7 @@ See [Quick Start](docs/en/getting-started.md) for full setup, effort-tier overri
 
 ## Scope & Known Limitations
 
-- **Supported environment**: Currently **Windows-only** and **QQBot-only** (official QQ Bot adapter); not tested on Linux or other messaging platforms.
+- **Platform coverage** — OneBot v11 uses AstrBot’s `aiocqhttp` adapter. NapCat, Linux and other platforms remain untested. See [media troubleshooting](docs/en/faq.md#onebot-media) for quoted images and voice messages.
 - **Disable streaming recommended**: Keep AstrBot streaming (`streaming_response`) turned off so immediate pre-tool progress messages stay active (turns involving images or attachments automatically buffer and sanitize full replies even when streaming is enabled).
 - **Windows console flashes**: Allowing `agy` CLI background auto-updates can briefly pop up a console window and steal focus during cold starts. By default, the plugin disables background auto-updates for plugin-managed `agy` processes. See [update settings and troubleshooting](docs/en/getting-started.md#6-known-limitations-and-troubleshooting).
 

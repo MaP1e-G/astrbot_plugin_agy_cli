@@ -13,8 +13,8 @@
 | 依赖项 | 最低要求 | 说明 |
 |---|---|---|
 | **操作系统** | Windows 10 / 11 | **目前仅支持 Windows 环境**，尚未在 Linux / macOS 上测试 |
-| **消息平台** | QQBot（`qq_official`） | **目前仅支持 QQBot**（官方 QQ 机器人适配器），其他消息平台未做适配与验证 |
-| **AstrBot** | `4.24.0` ～ `4.30+` | 已在 AstrBot Desktop `4.30.3` 实测通过；`4.30+` 额外支持从宿主 `temp` 还原超长静态原图 |
+| **消息平台** | QQ 官方机器人或 [OneBot v11](#onebot11) | 支持 `qq_official`、`qq_official_webhook` 与 `aiocqhttp`。OneBot 群聊实测使用 LLBot |
+| **AstrBot** | `4.24.0` ～ `4.30+` | 已在 AstrBot Desktop `4.30.3` 和 `4.30.5` 上实测。OneBot v11 群聊使用 `4.30.5` 和 LLBot 验证。`4.30+` 支持从宿主 `temp` 还原超长静态原图 |
 | **Python** | `3.12+` | 直接复用 AstrBot 内置 Python 环境，**无需安装任何额外第三方运行时依赖** |
 | **Antigravity CLI (`agy`)** | 支持 headless `stream-json` | 需已在宿主机完成登录（建议验证 `agy --version` 与 `agy models`） |
 
@@ -28,6 +28,15 @@ agy models
 如果 `agy models` 能正常列出可用模型列表，说明 CLI 路径与登录态已准备完毕。
 
 ---
+
+<a id="onebot11"></a>
+### 使用 OneBot v11 接入 QQ
+
+1. 在 AstrBot 的「机器人」里添加或启用 OneBot v11（`aiocqhttp`）。在 LLBot 设置反向 WebSocket，填入该实例的连接地址，按需配置一致的令牌。消息上报格式选择数组。若已能在 AstrBot 收到消息，可直接进入下一步。
+2. 确认要测试的群聊或私聊映射到了使用 AGY 模型的配置文件。切换平台实例后请重新核对会话映射和「AGY CLI → 权限策略 → 配置绑定」。默认共享会话时，同群成员共享暖会话，工具权限按当前发送者重新核验。
+3. 在测试群 @ 机器人问一道算术题，再引用自己发的图片并 @ 提问。需要测试主动回复时，参照[引用图片和语音排查](faq.md#onebot-media)。
+
+插件沿用宿主连接，无需再填一份 OneBot 地址或令牌。我们在 Windows 的 AstrBot Desktop 4.30.5 上用 LLBot 验证了群聊、引用图片、文件与语音。其他实现提供的媒体字段可能不同。部分语音格式需要 AstrBot 后端能从 PATH 启动 FFmpeg。
 
 ## 2. 安装插件
 
@@ -105,7 +114,7 @@ mklink /J "%USERPROFILE%\.astrbot\data\plugins\astrbot_plugin_agy_cli" "%CD%"
 
 ## 6. 已知限制与排错说明
 
-- **支持范围**：当前版本仅针对 **Windows + QQBot** 环境开发并实测验证，未在 Linux 或其他消息平台上测试。
+- **支持范围**　Windows 下已验证 QQ 官方机器人及 OneBot v11 的 LLBot 群聊。NapCat、Linux 和其他平台尚未实测。
 - **Windows 冷启动弹出黑框或抢占焦点**：
   - 允许 `agy` CLI 后台自动更新时，冷启动可能会触发更新器，导致短暂弹出黑框并抢占焦点。「运行环境与模型默认」中的「禁止 agy CLI 后台自动更新」默认开启。
   - 该开关只影响插件启动的 `agy` 进程，不影响你在终端里手动运行 `agy`；如果你平时只通过插件使用，请记得定期在终端执行一次 `agy update`。
