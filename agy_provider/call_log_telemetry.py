@@ -714,6 +714,9 @@ class TurnTelemetryCollector:
                 else 0
             )
             img_count = sum(1 for msg in sent_msgs for part in msg.parts if part.kind == "image")
+            img_count += sum(
+                item.kind == "Image" for msg in sent_msgs for item in msg.proactive_attachments
+            )
         else:
             context_msg_count = 0
             sent_msg_count = 0

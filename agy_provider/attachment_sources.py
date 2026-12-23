@@ -253,6 +253,33 @@ def _collect_components(
             continue
         name = getattr(component, "name", "") or ""
         missing.setdefault((kind, key), ProactiveAttachment(kind, source, name, depth == 1))
+    if proactive:
+        # The built-in proactive request only carries top-level images. Never
+        # resolve arbitrary URLs or paths from the quoted text or a nested reply.
+        present = {
+            os.path.normcase(ref)
+            for ref in getattr(request, "image_urls", None) or ()
+            if isinstance(ref, str) and Path(ref).is_absolute()
+        }
+        chain = getattr(getattr(event, "message_obj", None), "message", None) or ()
+        for reply in chain:
+            if not isinstance(reply, Comp.Reply):
+                continue
+            for image in getattr(reply, "chain", None) or ():
+                if not isinstance(image, Comp.Image):
+                    continue
+                # PreProcessStage aligns all three fields after normalization.
+                path = getattr(image, "path", None)
+                if (
+                    isinstance(path, str)
+                    and path == getattr(image, "file", None) == getattr(image, "url", None)
+                    and Path(path).is_absolute()
+                    and os.path.normcase(path) not in present
+                ):
+                    missing.setdefault(
+                        ("Image", os.path.normcase(path)),
+                        ProactiveAttachment("Image", path, "", True),
+                    )
     return tuple(missing.values())
 
 

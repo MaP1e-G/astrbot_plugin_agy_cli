@@ -25,7 +25,11 @@ from .attachment_notices import (
     notice_block_digest,
     notice_pattern,
 )
-from .attachments import ProactiveAttachment, TurnAttachmentManager
+from .attachments import (
+    ProactiveAttachment,
+    TurnAttachmentManager,
+    resolve_safe_temp_attachment_path,
+)
 from .media import (
     CachedMedia,
     ImageBudget,
@@ -1401,6 +1405,28 @@ async def _render_message_text(
     # Render-only metadata stays out of host history and warm fingerprints.
     if is_current_user_turn and attachment_manager is not None:
         for item in msg.proactive_attachments:
+            if item.kind == "Image":
+                img_idx_box[0] += 1
+                if not budget.take(f"quoted:{img_idx_box[0]}"):
+                    if budget.stats is not None:
+                        budget.stats.observe("current", allowed=False)
+                    pieces.append("[引用消息] " + budget.notice)
+                    continue
+                local = await asyncio.to_thread(
+                    resolve_safe_temp_attachment_path, item.source, attachment_manager.allowed_root
+                )
+                cached = await media_cache.ingest(str(local), proxy=proxy) if local else None
+                if budget.stats is not None:
+                    budget.stats.observe("current", allowed=True, failed=cached is None)
+                hint = (
+                    format_media_prompt_hint(
+                        img_idx_box[0], cached.relative_path, read_path=cached.read_path or None
+                    )
+                    if cached
+                    else "[引用图片未加载，请重新引用并 @ 机器人]"
+                )
+                pieces.append("[引用消息] " + hint)
+                continue
             hint = await attachment_manager.render_proactive(item)
             pieces.append(("[引用消息] " if item.quoted else "") + hint)
         # Text-only outlines can explain missing data, never authorize a read.
