@@ -222,15 +222,32 @@ def _collect_components(
             break
         if not proactive or depth > 1:
             continue
-        # An existing notice or audio input already goes through the normal
-        # renderer. A remote media component may have a randomized cache path.
+        # OneBot Record/Video can carry a bare file ID alongside the download
+        # URL. Never promote a secondary local path to a trusted source.
+        if not source and kind in ("Audio", "Video"):
+            file_id = getattr(component, "file", None)
+            url = getattr(component, "url", None)
+            if (
+                isinstance(file_id, str)
+                and file_id.strip() not in ("", ".", "..")
+                and not any(char in file_id for char in ("/", "\\", ":"))
+                and isinstance(url, str)
+                and url.startswith(("https://", "http://"))
+            ):
+                source = url
+        # The materialization observer above provides the actual local path
+        # even for random cache names. A sibling's notice cannot cover this item.
         remote = source.startswith(("https://", "http://"))
         key = source if remote else os.path.normcase(source)
         if kind == "Audio" and source in (getattr(request, "audio_urls", None) or ()):
             continue
-        if any(
+        if source and any(
             notice.startswith(f"[{kind} Attachment")
-            and (remote or os.path.normcase(notice).endswith(f"path {key}]"))
+            and (
+                notice.endswith((f"path {source}]", f"ref {source}]"))
+                if remote
+                else os.path.normcase(notice).endswith(f"path {key}]")
+            )
             for notice in notices
         ):
             continue
