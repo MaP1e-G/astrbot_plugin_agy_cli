@@ -139,7 +139,7 @@
 | `call_log_record_response` | `bool` | `true` | boolean | 子开关（仅总开关开启时生效）：记录模型最终回复正文、工具前过渡句及摘要预览。关闭时不落盘回复文本，仅保留字数统计。 |
 | `call_log_record_tools` | `bool` | `true` | boolean | 子开关（仅总开关开启时生效）：记录内部工具/MCP 调用轨迹（工具名、MCP server、状态、参数/报错摘要、耗时）与本轮 `stderr` 日志行。关闭时不落盘轨迹详情与 `stderr`，但仍保留轻量计数（工具调用次数与错误数）。 |
 | `call_log_record_thinking` | `bool` | `true` | boolean | 子开关（仅总开关开启时生效）：记录模型输出流中的 `thinking` / `reasoning` 文本。关闭时不落盘思考内容。 |
-| `call_log_record_raw_contexts` | `bool` | `false` | boolean | 子开关（仅总开关开启时生效）：额外记录 AstrBot 传入的规范化 `system_prompt` 与完整 `messages` 快照（图片仅存摘要与截断 URL，不存 base64 大对象）。默认关闭以节省磁盘空间。 |
+| `call_log_record_raw_contexts` | `bool` | `false` | boolean | 子开关（仅总开关开启时生效）：额外记录 AstrBot 传入的规范化 `system_prompt` 与完整 `messages` 快照（图片仅存摘要与截断 URL，不存 base64 大对象）。冷重放精简成功时，该快照仍保留含已省略历史在内的完整宿主输入；最终因超限未写入时不会保存。默认关闭以节省磁盘空间。 |
 | `call_log_max_records` | `int` | `2000` | `>= 50`（非法回退 `2000`） | SQLite 日志库最多保留的记录条数，超出后按最新优先自动清理最旧记录。 |
 | `call_log_retention_days` | `int` | `14` | `>= 0`（非法回退 `14`；`0` 表示不按天数过期） | 日志最大保留天数，超出后自动清理过期记录；设为 `0` 时仅按 `call_log_max_records` 条数上限清理。 |
 

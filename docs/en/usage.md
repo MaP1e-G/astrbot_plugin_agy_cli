@@ -117,15 +117,18 @@ Warm hits normally send only incremental messages, whereas cold starts and stand
 
 | Check | Action |
 |---|---|
-| UTF-8 body reaches `150,000 B` | Log a warning and continue if both limits allow it |
+| UTF-8 body reaches `150,000 B` | Log a warning and send as-is if both hard limits allow it |
 | UTF-8 body exceeds `180,000 B` | Skip encoding the oversized body and check whether complete older rounds can be omitted |
-| NDJSON exceeds `184,000 B` | Apply the same check if JSON escaping pushes the frame over budget |
+| NDJSON exceeds `184,000 B` | Even when the body fits, run the same check if JSON escaping pushes the encoded frame over budget |
 
-**Automatic trimming starts only after a hard limit is exceeded.** For a verified main chat with reliable round boundaries, the first request to a cold or standby process can omit complete older rounds. The plugin keeps the system instructions, current input and follow-ups, targeting a body of at most `150,000 B`. If that would leave fewer than four completed rounds, it keeps as many recent rounds as both hard limits permit. Four rounds are not guaranteed. A 170,000 B body that fits the encoded limit is sent unchanged.
+**How automatic cold-replay trimming works**:
+- **Hard-limit trigger only**: Requests below both hard limits are never altered (for example, a `170,000 B` body that fits within the encoded limit is still sent unchanged with a warning).
+- **Drop complete older rounds toward `150,000 B`**: On a cold start or initial standby claim — once the plugin verifies the AstrBot native main chat, session, and round boundaries — it omits complete older rounds from the beginning while keeping system instructions, the current request, and follow-ups intact, aiming for a UTF-8 body of at most `150,000 B`. If that would leave fewer than four completed rounds, it relaxes the target and keeps as many recent complete rounds as both hard limits allow (four rounds is a best-effort floor, not a guarantee).
+- **Boundaries and host history**: Trimming affects only the history handed to `agy` on that cold replay; subsequent warm turns continue from the retained context, while AstrBot independently keeps and manages the full conversation. Warm increments, stateless captions or summaries, and calls without verified main-chat provenance (including older hosts lacking native turn metadata) are never trimmed. If the protected input itself still exceeds either limit, the plugin returns `prompt_too_large` without splitting the request or cutting the current message.
 
-Warm follow-ups use the retained context. AstrBot independently manages the full conversation. Warm increments, stateless captions or summaries and calls without verified main-chat provenance (including older hosts lacking native turn information) are never trimmed. If the protected input still exceeds either limit, the plugin returns `prompt_too_large` without splitting the request or cutting the current message.
-
-Open **Input size** in call details to compare original size, omitted rounds, section sizes and bytes written. Written bytes confirm only that local stdin accepted the payload. A rejected oversized input retains size diagnostics only. After successful trimming, the prompt log contains only the submitted text. The separate opt-in raw AstrBot snapshot still includes omitted history. Images may have been loaded before trimming, so loading does not prove that the model received or read them.
+**Reading Input size and log records**:
+- Open **Input size** in call details to compare original size (including the original NDJSON size when escaping caused the overflow), omitted rounds, section breakdowns, and written bytes. Remember that written bytes only confirm local CLI stdin accepted the payload — they cannot prove the model read every byte.
+- **Snapshots and images**: A rejected oversized input keeps size and reason diagnostics only (no prompt text or raw snapshot). After successful trimming, the prompt log contains only what was submitted to CLI stdin, whereas the separate opt-in raw AstrBot context snapshot still keeps the full host input including omitted history. Because historical images may be loaded before trimming, a loaded count alone does not prove an image was sent to or read by the model.
 
 > **Check your fallback provider**: If AstrBot has a fallback model configured, it may route a `prompt_too_large` failure to another provider. For restricted groups, review that fallback provider's data access and tool permissions separately — AGY policies apply only to this plugin.
 

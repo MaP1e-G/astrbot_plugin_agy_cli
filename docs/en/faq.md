@@ -126,11 +126,12 @@ AstrBot attaches temporary instructions to follow-up messages for that turn only
 <a id="input-limit"></a>
 ### How do I recover from oversized input and preserve my chat?
 
-Starting with v1.4.2, check **Input size** in call details first. If the log shows omitted rounds and a successful write, [automatic cold replay trimming](usage.md#long-chat) worked. You can keep chatting. AstrBot still has the omitted history, though the current agy process did not receive it.
+Starting with **v1.4.2**, check **Input size** in call details first:
 
-If the write was blocked, check the reason. Warm increments, captions and summaries are never shortened automatically. The plugin also stops if the host lacks native main-chat information, round boundaries cannot be verified or the protected content alone exceeds the limit.
+- **Recovered automatically**: If it shows omitted rounds and a successful write, [automatic cold-replay trimming](usage.md#long-chat) already handled the overflow — you can keep chatting without clearing history (AstrBot still holds the omitted turns; only the current `agy` process didn't receive them).
+- **Still blocked (`prompt_too_large`)**: Check the block reason and section sizes shown there. Warm increments, captions, and summaries are never shortened automatically; the plugin also stops if an older host lacks native main-chat metadata, round boundaries cannot be verified, or the protected system and current-turn content alone exceeds the limit.
 
-When you see `prompt_too_large`, compare the current message size against the conversation history. Shorten any oversized paste, forwarded thread or injected block first. If short messages also fail repeatedly, check for a long history replay (including after a standby claim) and oversized persona, group context or knowledge-base injections.
+When manual recovery is needed, compare the current-turn size against the history breakdown: shorten any oversized paste, forwarded thread, or injected block first. If short messages still fail repeatedly, check for a long history replay (including after a standby claim) and oversized persona, group context, or knowledge-base injections, then pick the path that fits:
 
 - **The session still works while warm**: Before shrinking the context window, ask the bot for a short handover memo (keeping speaker names, key agreements, corrections, and open questions). Save and review it, switch with `/new`, and paste the handover into the new chat.
 - **The warm process is gone, and you want to keep the old chat**: Switch with `/new` and bring over the essentials manually — avoid running `/reset` on the old chat. In a group chat, confirm who shares that session before switching.

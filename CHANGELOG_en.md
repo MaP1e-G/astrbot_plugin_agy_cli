@@ -14,12 +14,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ### Fixed
 
-- Long chats could repeatedly fail with `prompt_too_large` after a restart or warm session eviction. On cold replay overflow, the plugin can now omit complete older rounds for verified main chats with reliable round boundaries. It keeps system instructions, the current request and follow-ups intact. AstrBot retains its history and later messages can reuse the warm session.
-- Sent message and image counts now reflect the retained input. Both are zero if the plugin blocks the write.
+- **Automatic cold-replay trimming**: Fixed long conversations repeatedly hitting `prompt_too_large` after a restart or warm-session eviction. Once main-chat provenance and round boundaries are verified, the plugin trims only complete older rounds when a cold replay exceeds the hard write limits — preserving system instructions, the current request, and follow-ups. AstrBot's stored history stays untouched, and subsequent messages can continue reusing the warm session.
+- **Accurate message and image counts**: Fixed sent message and image counts after trimming or rejection so they reflect what was actually written (`0` for both when a write is blocked).
 
 ### Improved
 
-- **Input size** shows the original and retained byte counts, section sizes and omitted rounds. When JSON escaping causes an overflow, it also shows the original NDJSON size. See [long chats](docs/en/usage.md#long-chat) and [recovery](docs/en/faq.md#input-limit).
+- **Detailed Input size diagnostics**: Call log details now show original vs. retained byte sizes, section breakdowns (system, history, current turn, and omission note), and omitted round counts — plus the original NDJSON size when JSON escaping caused the overflow. See [long chats](docs/en/usage.md#long-chat) and [oversized-input recovery](docs/en/faq.md#input-limit).
 
 ## [1.4.1] - 2026-12-21
 
