@@ -30,6 +30,7 @@ from .protocol import (
     sanitize_internal_media_paths,
     strip_sent_progress_prefix,
 )
+from .replay import PromptLayout
 from .search_guard import DENIAL as SEARCH_DENIAL
 
 EMPTY_REPLY_FOLLOWUP_PROMPT = (
@@ -65,6 +66,26 @@ class PromptTooLarge(AgyProviderError):
 
 class PromptFrame:
     """Check before binding tools and write exactly the bytes checked here."""
+
+    @classmethod
+    def for_layout(
+        cls, text: str, layout: PromptLayout, previous_drop: int, record: bool
+    ) -> PromptFrame:
+        try:
+            return cls(text)
+        except PromptTooLarge as original:
+            layout.report.details.update(
+                original_body_bytes=original.body_bytes, original_wire_bytes=original.wire_bytes
+            )
+            shorter = layout.shorten(
+                soft=PROMPT_WARN_BYTES, hard=PROMPT_MAX_BYTES, wire_limit=NDJSON_MAX_BYTES
+            )
+            if shorter is None:
+                raise
+            return cls(shorter)
+        finally:
+            if record:
+                layout.diagnostics(previous_drop)
 
     def __init__(self, text: str):
         self.text = text
@@ -633,6 +654,7 @@ def finalize_turn_success(
     turn_result: ParsedStreamEvent,
     final_text: str,
     incoming_fps: tuple[str, ...],
+    dropped_prefix_count: int | None = None,
     clock: Callable[[], float],
     prior_usage: TokenUsage | None = None,
     on_usage: Callable[[TokenUsage], None] | None = None,
@@ -653,6 +675,8 @@ def finalize_turn_success(
         turn_result.num_turns if turn_result.num_turns is not None else active_handle.num_turns + 1
     )
     active_handle.committed_fps = incoming_fps + (compute_assistant_turn_fp(final_text),)
+    if dropped_prefix_count is not None:
+        active_handle.dropped_prefix_count = dropped_prefix_count
     active_handle.last_used_at = clock()
     response = LLMResponse(
         role="assistant",
@@ -737,6 +761,7 @@ def evaluate_turn_result(
     active_handle: Any,
     attempt_state: PromptAttemptState,
     incoming_fps: tuple[str, ...],
+    dropped_prefix_count: int | None = None,
     runtime_cfg: PluginRuntimeConfig,
     is_stateless: bool,
     effort_retried: bool,
@@ -807,6 +832,7 @@ def evaluate_turn_result(
             turn_result=turn_result,
             final_text=final_text,
             incoming_fps=incoming_fps,
+            dropped_prefix_count=dropped_prefix_count,
             clock=clock,
             prior_usage=attempt_state.prior_usage,
             on_usage=on_usage,
@@ -841,6 +867,7 @@ def evaluate_turn_result(
             turn_result=turn_result,
             final_text="" if already_sent else "当前会话未开放此功能，暂时无法完成该请求。",
             incoming_fps=incoming_fps,
+            dropped_prefix_count=dropped_prefix_count,
             clock=clock,
             prior_usage=attempt_state.prior_usage,
             on_usage=on_usage,
@@ -869,6 +896,7 @@ def evaluate_turn_result(
             turn_result=turn_result,
             final_text="（已完成工具查询，但未生成进一步回复）",
             incoming_fps=incoming_fps,
+            dropped_prefix_count=dropped_prefix_count,
             clock=clock,
             prior_usage=attempt_state.prior_usage,
             on_usage=on_usage,
