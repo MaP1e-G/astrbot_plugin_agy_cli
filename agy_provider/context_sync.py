@@ -34,6 +34,7 @@ from .media import (
     format_media_prompt_hint,
 )
 from .protocol import sanitize_internal_media_paths
+from .replay import Block, PromptLayout
 
 try:
     from astrbot.core.agent.message import (
@@ -169,6 +170,7 @@ class WarmSessionSnapshot:
     committed_fps: tuple[str, ...]
     num_turns: int
     alive: bool = True
+    dropped_prefix_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -1436,14 +1438,6 @@ async def _render_message_text(
     return body
 
 
-def _role_label(role: str) -> str:
-    if role == "user":
-        return "User"
-    if role == "assistant":
-        return "Assistant"
-    return role.capitalize()
-
-
 async def render_prompt_for_agy(
     plan: ContextSyncPlan,
     media_cache: MediaCacheManager,
@@ -1453,15 +1447,18 @@ async def render_prompt_for_agy(
     allowed_original_image_dir: Path | None = None,
     attachment_manager: TurnAttachmentManager | None = None,
     image_budget: ImageBudget | None = None,
+    layout: PromptLayout | None = None,
 ) -> str:
-    """Render messages_to_send into agy stdin prompt text, ingesting images only for sent turns."""
-    rendered_turns: list[tuple[str, str]] = []
+    """Render each planned block once. A cold overflow may later omit older blocks."""
+    layout = layout or PromptLayout(plan)
+    stats = image_budget.stats if image_budget else None
     known_notices = notice_pattern(
         text for msg in plan.messages_to_send for text in msg.attachment_notices
     )
     last_idx = len(plan.messages_to_send) - 1
     for idx, msg in enumerate(plan.messages_to_send):
         is_current_user_turn = (idx == last_idx or msg.steered_source) and msg.role == "user"
+        loaded_before = stats.allowed - stats.failed if stats else 0
         body = await _render_message_text(
             msg,
             media_cache,
@@ -1477,25 +1474,13 @@ async def render_prompt_for_agy(
             allowed_original_image_dir=(allowed_original_image_dir if msg.role == "user" else None),
         )
         if body:
-            rendered_turns.append((msg.role, body))
-
-    if plan.warm_hit:
-        if len(rendered_turns) == 1:
-            return rendered_turns[0][1]
-        return "\n\n".join(f"{_role_label(role)}: {body}" for role, body in rendered_turns)
-
-    sections: list[str] = []
-    if plan.system_text.strip():
-        sections.append(f"[System Instructions]\n{plan.system_text.strip()}")
-
-    if len(rendered_turns) > 1:
-        history_lines = [f"{_role_label(role)}: {body}" for role, body in rendered_turns[:-1]]
-        sections.append("[Conversation History]\n" + "\n\n".join(history_lines))
-        sections.append(f"[Current Message]\n{rendered_turns[-1][1]}")
-    elif len(rendered_turns) == 1:
-        if sections:
-            sections.append(f"[Current Message]\n{rendered_turns[0][1]}")
-        else:
-            return rendered_turns[0][1]
-
-    return "\n\n".join(sections)
+            layout.blocks.append(
+                Block(
+                    idx,
+                    msg.role,
+                    body,
+                    sum(part.kind == "image" for part in msg.parts),
+                    stats.allowed - stats.failed - loaded_before if stats else 0,
+                )
+            )
+    return layout.compose()

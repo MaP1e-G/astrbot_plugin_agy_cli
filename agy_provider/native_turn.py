@@ -15,7 +15,14 @@ from typing import Any
 from astrbot.api import logger
 
 from .bridge_context import BridgeContext, event_identity
+from .context_sync import _is_checkpoint_message
+from .replay import ReplayRounds
 from .scheduling import TurnWindow
+
+try:
+    from astrbot.core.provider.modalities import sanitize_contexts_by_modalities
+except ImportError:  # Older hosts can only prove an unchanged sequence.
+    sanitize_contexts_by_modalities = None
 
 _current: ContextVar[NativeTurn | None] = ContextVar("agy_native_turn", default=None)
 
@@ -192,6 +199,100 @@ def preserve_for_steering(provider, sid, cid, signal, binding, progress):
             scope.retry = (provider, source, progress)
     except Exception:
         logger.debug("No pending native steering restart", exc_info=True)
+
+
+def _verified_projection(live, contexts, modalities):
+    """Yield live messages paired with their exact provider role, or None if dropped."""
+    cursor = 0
+    for msg in live:
+        if modalities and sanitize_contexts_by_modalities is not None:
+            # The host converter is per-message. Never map by matching text or
+            # interpret a tool result converted to 'user' as a new round.
+            projected, _ = sanitize_contexts_by_modalities([msg], modalities)
+            if not projected and msg.role == "assistant":
+                if msg.content and not (isinstance(msg.content, str) and not msg.content.strip()):
+                    raise ValueError("Unexpected removal of nonempty assistant")
+                yield msg, None
+                continue
+            (expected,) = projected
+        else:
+            expected = (
+                msg if cursor < len(contexts) and msg is contexts[cursor] else msg.model_dump()
+            )
+        if cursor >= len(contexts) or expected != contexts[cursor]:
+            raise ValueError("Mismatched provider context")
+        cursor += 1
+        role = expected["role"] if isinstance(expected, dict) else expected.role
+        if role != msg.role and (msg.role, role) != ("tool", "user"):
+            raise ValueError("Unsupported host role conversion")
+        if not _is_checkpoint_message(expected):
+            yield msg, role
+    if cursor != len(contexts):
+        raise ValueError("Extra provider messages")
+
+
+def replay_rounds(provider, sid, cid, signal, contexts) -> ReplayRounds | None:
+    """Trust only the live main runner. A matching session ID alone proves nothing."""
+    scope = _current.get()
+    if not scope or not cid or not contexts:
+        return None
+    try:
+        if not scope.matches(provider, sid, cid, signal):
+            return None
+        modalities = getattr(provider, "provider_config", {}).get("modalities")
+        roles, cuts = [], []
+        pending: set[str] = set()
+        closed = False
+        current = 0
+        barrier = ""
+        tail_rounds = 0
+        role = None
+        for msg, sent_role in _verified_projection(scope.run.messages, contexts, modalities):
+            role = msg.role
+            if role == "system" and not roles:
+                continue
+            if role == "system":
+                # Keep the preceding round too: an injected system message
+                # can rely on it. Count later rounds without adding cuts.
+                barrier = "middle_system_message"
+            elif role == "user":
+                if pending:
+                    return None
+                if not msg._turn_continuation and not msg._no_save:
+                    # Consecutive unanswered users stay together (including
+                    # the input immediately preceding a failed cold replay).
+                    if closed:
+                        if barrier:
+                            tail_rounds += 1
+                        else:
+                            cuts.append(len(roles))
+                        current = len(roles)
+                closed = False
+            elif role == "assistant":
+                if not roles or pending:
+                    return None
+                for call in msg.tool_calls or ():
+                    key = call.get("id") if isinstance(call, dict) else call.id
+                    if not key or key in pending:
+                        return None
+                    pending.add(key)
+                closed = not pending and not msg._no_save
+            elif role == "tool":
+                key = msg.tool_call_id
+                if key not in pending:
+                    return None
+                pending.remove(key)
+                closed = False
+            else:
+                return None
+            if sent_role is not None:
+                roles.append(sent_role)
+        if pending or not roles or roles[0] != "user" or role != "user":
+            return None
+        return ReplayRounds(tuple(roles), tuple(cuts), current, barrier, tail_rounds)
+    except Exception:
+        logger.debug("Cold replay boundaries unavailable", exc_info=True)
+        return None
 
 
 def steering_input(provider, sid, cid, signal, contexts):
