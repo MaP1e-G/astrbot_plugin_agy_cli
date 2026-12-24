@@ -74,6 +74,7 @@ from .permissions import (
 )
 from .prewarm import Launch
 from .protocol import UsageTracker
+from .replay import PromptLayout, ReplayRounds
 from .search_guard import SearchGuard, SearchUnavailable
 from .security import (
     McpDiscoveryRoots,
@@ -137,7 +138,9 @@ class SessionHandle:
     astrbot_conversation_id: str | None
     last_used_at: float
     agy_conversation_id: str = ""
+    # Full host prefix for alignment, including any omitted cold history.
     committed_fps: tuple[str, ...] = ()
+    dropped_prefix_count: int = 0
     num_turns: int = 0
     usage_tracker: UsageTracker = field(default_factory=UsageTracker)
     stderr_lines: deque[tuple[int, str]] = field(default_factory=lambda: deque(maxlen=50))
@@ -168,6 +171,7 @@ class SessionHandle:
             config_sig=self.config_sig,
             system_hash=self.system_hash,
             committed_fps=self.committed_fps,
+            dropped_prefix_count=self.dropped_prefix_count,
             num_turns=self.num_turns,
             alive=self.alive,
         )
@@ -1500,6 +1504,7 @@ class AgyProcessPool:
         conversation_id: str | None = None,
         image_urls: Sequence[str] | None = None,
         audio_urls: Sequence[str] | None = None,
+        replay_rounds: ReplayRounds | None = None,
         attachment_offset: int = 0,
         attachment_sources: Sequence[tuple[str, str]] = (),
         proactive_attachments: tuple[ProactiveAttachment, ...] = (),
@@ -1875,12 +1880,17 @@ class AgyProcessPool:
                                     # counts, while the permission budget itself stays shared.
                                     if collector.should_record:
                                         budget.stats = ImageStats()
+                                    layout = PromptLayout(
+                                        plan, replay_rounds if conversation_id else None
+                                    )
+                                    collector.replay = layout.report
                                     rendered_prompt = await await_io(
                                         render_prompt_for_agy(
                                             plan,
                                             media_cache,
                                             attachment_manager=attachment_manager,
                                             image_budget=budget,
+                                            layout=layout,
                                             proxy=opts.proxy,
                                             max_forward_images=(
                                                 MAX_FORWARD_IMAGES_PER_TURN if supports_image else 0
@@ -1917,7 +1927,12 @@ class AgyProcessPool:
                                         raise RequestAbortedError("agy 请求已中止")
 
                                     try:
-                                        frame = PromptFrame(rendered_prompt)
+                                        frame = PromptFrame.for_layout(
+                                            rendered_prompt,
+                                            layout,
+                                            active_handle.dropped_prefix_count,
+                                            collector.should_record,
+                                        )
                                     except PromptTooLarge:
                                         # No Bridge binding or write yet. A clean reused
                                         # session still has exactly its previous history.
@@ -1927,6 +1942,8 @@ class AgyProcessPool:
                                             collector.release_handle()
                                             active_handle = None
                                         raise
+                                    drop = layout.report.dropped if not plan.warm_hit else None
+                                    del layout, rendered_prompt
                                     active_handle.last_used_at = self._clock()
                                     slot = active_handle.bridge_slot
                                     binding = None
@@ -2017,6 +2034,7 @@ class AgyProcessPool:
                                             active_handle=active_handle,
                                             attempt_state=attempt_state,
                                             incoming_fps=payload.incoming_fps,
+                                            dropped_prefix_count=drop,
                                             runtime_cfg=runtime_cfg,
                                             is_stateless=is_stateless,
                                             effort_retried=collector.effort_retried,
@@ -2183,6 +2201,7 @@ class AgyProcessPool:
         conversation_id: str | None = None,
         image_urls: Sequence[str] | None = None,
         audio_urls: Sequence[str] | None = None,
+        replay_rounds: ReplayRounds | None = None,
         attachment_offset: int = 0,
         attachment_sources: Sequence[tuple[str, str]] = (),
         proactive_attachments: tuple[ProactiveAttachment, ...] = (),
@@ -2214,6 +2233,7 @@ class AgyProcessPool:
                 conversation_id=conversation_id,
                 image_urls=image_urls,
                 audio_urls=audio_urls,
+                replay_rounds=replay_rounds,
                 attachment_offset=attachment_offset,
                 attachment_sources=attachment_sources,
                 proactive_attachments=proactive_attachments,

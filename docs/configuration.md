@@ -4,7 +4,7 @@
 
 # 配置参考
 
-下表列出 **v1.4.1** 的默认值。升级时会保留你已保存的配置。如果想先看场景推荐或排障思路，建议先读[按场景配置](usage.md)和[常见问题](faq.md)。
+下表列出 **v1.4.2** 的默认值。升级时会保留你已保存的配置。如果想先看场景推荐或排障思路，建议先读[按场景配置](usage.md)和[常见问题](faq.md)。
 
 插件面板里的全局配置，配合模型卡片里的单模型覆盖，共同决定了插件的**能力上限**（保存插件配置会触发热重载）。在此基础上，独立的[会话权限策略](#session-permissions)可以按 AstrBot 配置文件进一步收紧权限，保存后从下一次请求开始生效。
 
@@ -141,7 +141,7 @@
 | `call_log_record_response` | `bool` | `true` | boolean | 子开关（仅总开关开启时生效）：记录模型最终回复正文、工具前过渡句及摘要预览。关闭时不落盘回复文本，仅保留字数统计。 |
 | `call_log_record_tools` | `bool` | `true` | boolean | 子开关（仅总开关开启时生效）：记录内部工具/MCP 调用轨迹（工具名、MCP server、状态、参数/报错摘要、耗时）与本轮 `stderr` 日志行。关闭时不落盘轨迹详情与 `stderr`，但仍保留轻量计数（工具调用次数与错误数）。 |
 | `call_log_record_thinking` | `bool` | `true` | boolean | 子开关（仅总开关开启时生效）：记录模型输出流中的 `thinking` / `reasoning` 文本。关闭时不落盘思考内容。 |
-| `call_log_record_raw_contexts` | `bool` | `false` | boolean | 子开关（仅总开关开启时生效）：额外记录 AstrBot 传入的规范化 `system_prompt` 与完整 `messages` 快照（图片仅存摘要与截断 URL，不存 base64 大对象）。默认关闭以节省磁盘空间。 |
+| `call_log_record_raw_contexts` | `bool` | `false` | boolean | 子开关（仅总开关开启时生效）：额外记录 AstrBot 传入的规范化 `system_prompt` 与完整 `messages` 快照（图片仅存摘要与截断 URL，不存 base64 大对象）。冷重放精简成功时，该快照仍保留含已省略历史在内的完整宿主输入；最终因超限未写入时不会保存。默认关闭以节省磁盘空间。 |
 | `call_log_max_records` | `int` | `2000` | `>= 50`（非法回退 `2000`） | 调用记录的条数上限。暖会话事件单独保留至该值的两倍（默认 4,000 条）。清理时两张表分别删除最旧记录。 |
 | `call_log_retention_days` | `int` | `14` | `>= 0`（非法回退 `14`） | 调用和事件共用的保留天数。设为 `0` 只关闭按天过期，两张表的条数上限仍生效。 |
 

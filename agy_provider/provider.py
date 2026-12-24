@@ -455,7 +455,12 @@ class AgyCliProvider(Provider):
         )
 
         offset, resumed, progress = 0, None, None
+        rounds = None
         if persist and prompt is None:
+            if not image_urls and not audio_urls:
+                rounds = native_turn.replay_rounds(
+                    self, session_id, conversation_id, abort_signal, contexts
+                )
             contexts, offset, resumed, progress = native_turn.steering_input(
                 self, session_id, conversation_id, abort_signal, contexts
             )
@@ -497,6 +502,7 @@ class AgyCliProvider(Provider):
                     source_binding.conversation_id if source_binding else conversation_id
                 ),
                 contexts=contexts,
+                replay_rounds=rounds,
                 attachment_offset=offset if source_binding and resumed else 0,
                 system_prompt=system_prompt,
                 model=effective_model,
@@ -564,7 +570,12 @@ class AgyCliProvider(Provider):
         effective_model = (model or "").strip() or self.get_model()
 
         offset, resumed, progress = 0, None, None
+        rounds = None
         if persist and prompt is None:
+            if not image_urls and not audio_urls:
+                rounds = native_turn.replay_rounds(
+                    self, session_id, conversation_id, abort_signal, contexts
+                )
             contexts, offset, resumed, progress = native_turn.steering_input(
                 self, session_id, conversation_id, abort_signal, contexts
             )
@@ -604,6 +615,7 @@ class AgyCliProvider(Provider):
                         source_binding.conversation_id if source_binding else conversation_id
                     ),
                     contexts=contexts,
+                    replay_rounds=rounds,
                     attachment_offset=offset if source_binding and resumed else 0,
                     system_prompt=system_prompt,
                     model=effective_model,

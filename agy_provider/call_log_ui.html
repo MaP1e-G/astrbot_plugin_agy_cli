@@ -1122,6 +1122,7 @@
     gap: 8px 14px;
   }
   .input-write .badge { white-space: normal; justify-self: start; }
+  .input-summary { grid-column: 1 / -1; overflow-wrap: anywhere; }
   .input-write + .input-write { border-top: 1px solid var(--border); padding-top: 10px; }
   .cap-counts {
     display: grid;
@@ -2080,6 +2081,18 @@
     zh: {
       page_title: "AGY 观测台 — 本机只读监控",
       input_title: "输入大小",
+      input_trim: "冷重放原正文 {before} · 省略最早 {rounds} 轮（{messages} 条消息）",
+      input_trim_wire: "冷重放原正文 {before} · 原 NDJSON {wire} 超限 · 省略最早 {rounds} 轮（{messages} 条消息）",
+      input_parts: "系统 {system} · 历史 {history} · 本轮 {current}",
+      input_notice: "省略说明 {bytes}",
+      input_images_omitted: "已加载但随旧轮省略的图片 {count} 张",
+      input_warm_prefix: "此暖会话建立时省略了 {count} 条早期消息",
+      input_protected: "系统及必须保留的消息仍超限",
+      input_unverified: "无法确认主聊天来源，未裁剪",
+      input_nocut: "没有可安全省略的完整旧轮",
+      input_middle: "历史中有受保护的系统消息",
+      input_increment: "暖会话增量不裁剪",
+      input_stateless: "无状态调用不裁剪",
       input_note: "按每次写入检查。正文按 UTF-8 计，NDJSON 包含转义和换行。写入量仅表示已交给本机 CLI 输入流。",
       input_planned: "拟发送 · 正文 / NDJSON",
       input_written: "已写入 · 正文 / NDJSON",
@@ -2484,6 +2497,18 @@
     en: {
       page_title: "AGY Observatory — Local Read-Only Monitor",
       input_title: "Input size",
+      input_trim: "Cold replay originally {before} · Omitted the first {rounds} rounds ({messages} messages)",
+      input_trim_wire: "Original body {before} · NDJSON exceeded the limit at {wire} · Omitted the first {rounds} rounds ({messages} messages)",
+      input_parts: "System {system} · History {history} · Current {current}",
+      input_notice: "Omission note {bytes}",
+      input_images_omitted: "Images loaded but omitted with older rounds: {count}",
+      input_warm_prefix: "This warm session started without the first {count} messages",
+      input_protected: "System and protected messages still exceed the limit",
+      input_unverified: "Unverified chat source. No history omitted.",
+      input_nocut: "No complete older rounds can be safely omitted",
+      input_middle: "Protected system message in history",
+      input_increment: "Warm increments are never shortened",
+      input_stateless: "Stateless inputs are never shortened",
       input_note: "Each write is checked separately. UTF-8 body size excludes NDJSON framing and escapes. Written bytes measure submission to local CLI stdin only.",
       input_planned: "Planned · Body / NDJSON",
       input_written: "Written · Body / NDJSON",
@@ -4066,14 +4091,38 @@
 
   function inputSizeBlock(writes, open = true) {
     const bytes = n => Number.isFinite(n) ? formatInt(n) + " B" : t("input_skipped");
+    const reasons = {
+      unverified_source: "input_unverified", protected_input_too_large: "input_protected",
+      middle_system_message: "input_middle", no_complete_round: "input_nocut",
+      warm_increment: "input_increment", stateless: "input_stateless"
+    };
     const rows = writes.map((w, index) => {
       const planned = bytes(w.body_bytes) + " / " + bytes(w.wire_bytes);
       const color = w.action === "warn" ? "amber" : w.action === "allow" ? "neutral" : "red";
+      const notes = [];
+      if (w.trimmed) {
+        notes.push(t(Number.isFinite(w.original_wire_bytes) ? "input_trim_wire" : "input_trim", {
+          before: bytes(w.original_body_bytes), wire: bytes(w.original_wire_bytes),
+          rounds: formatInt(w.omitted_rounds), messages: formatInt(w.messages?.omitted)}));
+        if (w.images?.loaded_omitted) notes.push(t("input_images_omitted", {count: w.images.loaded_omitted}));
+      } else if (Object.hasOwn(reasons, w.trim_reason)) {
+        notes.push(t(reasons[w.trim_reason]));
+      }
+      if (w.mode === "warm" && w.dropped_prefix_count) {
+        notes.push(t("input_warm_prefix", {count: formatInt(w.dropped_prefix_count)}));
+      }
+      const s = w.sections;
+      if (s) {
+        notes.push(t("input_parts", {system: bytes(s.system_bytes),
+          history: bytes(s.history_bytes), current: bytes(s.current_bytes)})
+          + (s.notice_bytes ? " · " + t("input_notice", {bytes: bytes(s.notice_bytes)}) : ""));
+      }
       return h("div", { className: "input-write" },
         makeMetaItem(t("input_planned"), planned),
         makeMetaItem(t("input_written"), w.written ? planned : "0 B / 0 B"),
         h("span", { className: "badge badge-" + color,
-          text: (writes.length > 1 ? "#" + (index + 1) + " · " : "") + t("input_" + w.action) }));
+          text: (writes.length > 1 ? "#" + (index + 1) + " · " : "") + t("input_" + w.action) }),
+        notes.map(text => h("div", {className:"sub-text input-summary", text})));
     });
     return makeCollapsibleBlock({
       section: "input_size",

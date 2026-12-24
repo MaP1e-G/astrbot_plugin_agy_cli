@@ -84,6 +84,115 @@ async def _proactive_request(event, component, quoted):
 
 
 class TestHostExecutor(unittest.IsolatedAsyncioTestCase):
+    async def test_cold_replay_after_host_modality_conversion(self):
+        from astrbot.core.agent.hooks import BaseAgentRunHooks
+        from astrbot.core.agent.run_context import ContextWrapper
+        from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
+        from astrbot.core.agent.runtime import AgentInput, AgentPermissions, AgentTurn
+        from astrbot.core.agent.tool_executor import BaseFunctionToolExecutor
+        from astrbot.core.astr_agent_runtime.session import NativeAgentSession
+        from astrbot.core.provider.entities import ProviderRequest
+
+        from agy_provider import native_turn
+        from tests.test_host_compat_rag import _build_host_provider, _HostFakeProc
+
+        def reply(proc, line):
+            proc.stdout.feed_json({"event": "assistant", "delta": "ok"})
+            proc.stdout.feed_json(
+                {"event": "result", "result": {"status": "SUCCESS", "response": "ok"}}
+            )
+
+        class Hooks(BaseAgentRunHooks):
+            async def on_agent_begin(self, run):
+                native_turn.begin(run.context.event, run, None, lambda obj: obj is self.provider)
+
+            async def on_agent_done(self, run, resp):
+                native_turn.end(run)
+
+        for case in ("control", "image", "audio", "empty", "tool"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                provider, procs, _ = _build_host_provider(
+                    Path(tmp),
+                    lambda i: _HostFakeProc(8600 + i, reply),
+                    modalities=["text"] if case == "image" else ["text", "image"],
+                )
+                self.addAsyncCleanup(provider.terminate)
+                provider._config_store.update(
+                    replace(provider._config_store.get(), call_log_enabled=True)
+                )
+                records = []
+                provider.pool._call_log_recorder = records.append
+                origin = "qq:GroupMessage:42"
+                event = SimpleNamespace(
+                    unified_msg_origin=origin,
+                    _execution_active=True,
+                    plugins_name=[],
+                    message_obj=SimpleNamespace(message=[]),
+                    get_self_id=lambda: "bot",
+                    get_extra=lambda *_: None,
+                    get_message_str=lambda: "now",
+                    get_message_type=lambda: MessageType.GROUP_MESSAGE,
+                    get_sender_id=lambda: "a",
+                    is_private_chat=lambda: False,
+                    get_platform_id=lambda: "qq",
+                )
+                perms = AgentPermissions.from_event(event)
+                session = NativeAgentSession(SimpleNamespace(), "s", origin)
+                turn = AgentTurn(session, AgentInput(event, perms))
+                session.active_turn = turn
+                runner = session._runner = ToolLoopAgentRunner()
+                context = ContextWrapper(
+                    context=SimpleNamespace(event=event, permissions=perms, _output_turn=turn)
+                )
+
+                hooks = Hooks()
+                hooks.provider = provider
+                first = [{"type": "text", "text": "OLD-" + "a" * 95000}]
+                if case in ("image", "audio"):
+                    key = case + "_url"
+                    first.append({"type": key, key: {"url": "https://example.invalid/never-read"}})
+                history = [{"role": "user", "content": first}]
+                if case == "tool":
+                    history += [
+                        {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": "call-1",
+                                    "type": "function",
+                                    "function": {"name": "lookup", "arguments": "{}"},
+                                }
+                            ],
+                        },
+                        {"role": "tool", "tool_call_id": "call-1", "content": "PRIVATE-RESULT"},
+                    ]
+                history += [
+                    {"role": "assistant", "content": "" if case == "empty" else "old answer"},
+                    {"role": "user", "content": "RECENT-" + "b" * 95000},
+                    {"role": "assistant", "content": "recent answer"},
+                ]
+                req = ProviderRequest(prompt="now", session_id="42", contexts=history)
+                req.conversation = SimpleNamespace(cid="chat", token_usage=0)
+                await runner.reset(
+                    provider=provider,
+                    request=req,
+                    run_context=context,
+                    streaming=case == "tool",
+                    tool_executor=BaseFunctionToolExecutor(),
+                    agent_hooks=hooks,
+                )
+                async with asyncio.timeout(5):
+                    async for _ in runner.step():
+                        pass
+                (check,) = records[0]["diagnostics"]["prompt_writes"]
+                self.assertTrue(check["trimmed"], check)
+                self.assertEqual(check["messages"]["omitted"], {"empty": 1, "tool": 3}.get(case, 2))
+                self.assertEqual(check["omitted_rounds"], 1)
+                body = json.loads(procs[0].stdin_lines[0])["message"]["content"]
+                self.assertTrue("RECENT-" in body and body.endswith("now"))
+                self.assertFalse("PRIVATE-RESULT" in body or "OLD-" in body)
+
     async def test_debounce_steering_only_submits_combined_prompt(self):
         import struct
         import wave
@@ -131,7 +240,7 @@ class TestHostExecutor(unittest.IsolatedAsyncioTestCase):
         pushing = False
 
         async def exercise(
-            streaming, *, file=False, same=True, count=1, progress=False, proactive=None
+            streaming, *, file=False, same=True, count=1, progress=False, proactive=None, long=False
         ):
             nonlocal pushing
             pushing = progress
@@ -239,6 +348,16 @@ class TestHostExecutor(unittest.IsolatedAsyncioTestCase):
                             event.message_obj.message = [component]
                             req.extra_user_content_parts.append(TextPart(text=notice))
                         bind_attachment_sources(event, req)
+                    if long:
+                        req.conversation = SimpleNamespace(cid="replay-test", token_usage=0)
+                        req.contexts = [
+                            msg
+                            for i in range(10)
+                            for msg in (
+                                {"role": "user", "content": f"old-{i} " + "群" * 6400},
+                                {"role": "assistant", "content": "done"},
+                            )
+                        ]
                     event.send = AsyncMock()
                     if progress:
                         bind_active_llm_event([origin, "42"], event)
@@ -262,6 +381,12 @@ class TestHostExecutor(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(processes), 1)
                     self.assertEqual(len(processes[0].stdin_lines), 1)
                     expected = ["first", "temp-rag"]
+                    if long:
+                        self.assertNotIn("old-0 ", processes[0].stdin_lines[0])
+                        self.assertIn("old-9 ", processes[0].stdin_lines[0])
+                        check = records[-1]["diagnostics"]["prompt_writes"][0]
+                        self.assertTrue(check["trimmed"])
+                        self.assertLessEqual(check["body_bytes"], 150000)
                     if count:
                         expected.extend(["second", "This is a steer"])
                     for text in expected:
@@ -306,6 +431,8 @@ class TestHostExecutor(unittest.IsolatedAsyncioTestCase):
         await exercise(False)
         await exercise(True)
         await exercise(False, progress=True)
+        await exercise(False, long=True)
+        await exercise(True, long=True, file="txt")
         for streaming in (False, True):
             for ext in ("txt", "pdf", "wav", "mp4"):
                 await exercise(streaming, file=ext, progress=True, count=2)

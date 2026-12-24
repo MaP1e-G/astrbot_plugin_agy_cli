@@ -16,6 +16,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 - Proactive group replies can restore first-level quoted images and count them toward image limits and logs. Fixed missing audio and video when only the URL field holds a download link, and incorrect deduplication of attachments of the same type.
 - Added download limits, redirect checks and temporary file cleanup on cancellation for remote media restored during proactive replies. See [voice and image troubleshooting](docs/en/faq.md#onebot-media).
 
+## [1.4.2] - 2026-12-24
+
+### Fixed
+
+- **Automatic cold-replay trimming**: Fixed long conversations repeatedly hitting `prompt_too_large` after a restart or warm-session eviction. Once main-chat provenance and round boundaries are verified, the plugin trims only complete older rounds when a cold replay exceeds the hard write limits — preserving system instructions, the current request, and follow-ups. AstrBot's stored history stays untouched, and subsequent messages can continue reusing the warm session.
+- **Accurate message and image counts**: Fixed sent message and image counts after trimming or rejection so they reflect what was actually written (`0` for both when a write is blocked).
+
+### Improved
+
+- **Detailed Input size diagnostics**: Call log details now show original vs. retained byte sizes, section breakdowns (system, history, current turn, and omission note), and omitted round counts — plus the original NDJSON size when JSON escaping caused the overflow. See [long chats](docs/en/usage.md#long-chat) and [oversized-input recovery](docs/en/faq.md#input-limit).
+
 ## [1.4.1] - 2026-12-21
 
 ### Added

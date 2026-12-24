@@ -24,6 +24,7 @@ from .context_sync import ContextSyncPayload, ContextSyncPlan
 from .media import ImageStats
 from .permissions import PermissionDecision, Profile
 from .protocol import CliErrorKind, ParsedStreamEvent, classify_cli_error
+from .replay import ReplayReport
 from .turn_stream import PromptAttemptState, PromptFrame, PromptTooLarge, RequestAbortedError
 
 __all__ = [
@@ -310,6 +311,8 @@ class TurnTelemetryCollector:
         self.initial_warm_hit: bool | None = None
         self.initial_cold_reason: str | None = None
         self.rendered_prompt: str | None = None
+        self.replay = ReplayReport()
+        self.written_counts = (0, 0)
         self.active_handle: Any = None
         self.turn_stderr_start_seq = 0
         self.captured_pid = 0
@@ -501,6 +504,7 @@ class TurnTelemetryCollector:
         if self.should_record:
             self.diagnostics.setdefault("prompt_writes", []).append(
                 {
+                    **(self.replay.details if not self.empty_retry_used else {}),
                     "body_bytes": frame.body_bytes,
                     "wire_bytes": len(frame.wire),
                     "action": "warn" if frame.warn else "allow",
@@ -559,6 +563,12 @@ class TurnTelemetryCollector:
         if self.empty_retry_used:
             return
         self.rendered_prompt = frame.text
+        self.written_counts = (self.replay.sent_count, self.replay.image_count)
+        if self.should_record:
+            check = self.diagnostics["prompt_writes"][-1]
+            if "messages" in check:
+                check["messages"]["written"] = self.replay.sent_count
+                check["images"]["written"] = self.replay.image_count
         if self.should_record and "stdin_ms" not in self.diagnostics:
             self.diagnostics["stdin_ms"] = max(
                 0, round(1000 * (self._clock() - self.turn_started_at))
@@ -634,6 +644,7 @@ class TurnTelemetryCollector:
                 self.terminal_error_kind = "prompt_too_large"
                 self.diagnostics.setdefault("prompt_writes", []).append(
                     {
+                        **self.replay.details,
                         "body_bytes": exc.body_bytes,
                         "wire_bytes": exc.wire_bytes,
                         "action": "body_limit" if exc.wire_bytes is None else "wire_limit",
@@ -705,18 +716,7 @@ class TurnTelemetryCollector:
 
         if self.payload is not None:
             context_msg_count = len(self.payload.messages)
-            sent_msgs = (
-                self.plan.messages_to_send if self.plan is not None else self.payload.messages
-            )
-            sent_msg_count = (
-                len(self.plan.messages_to_send)
-                if self.plan is not None and self.rendered_prompt is not None
-                else 0
-            )
-            img_count = sum(1 for msg in sent_msgs for part in msg.parts if part.kind == "image")
-            img_count += sum(
-                item.kind == "Image" for msg in sent_msgs for item in msg.proactive_attachments
-            )
+            sent_msg_count, img_count = self.written_counts
         else:
             context_msg_count = 0
             sent_msg_count = 0

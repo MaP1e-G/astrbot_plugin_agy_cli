@@ -1518,7 +1518,14 @@ const flushMicrotasks = async () => {
         checkpoints: [{state: "DONE", elapsed_ms: 83, duration_ms: 65}],
         prompt_writes: [
           {body_bytes: 150000, wire_bytes: 150050, action: "warn", written: true},
-          {body_bytes: 180001, wire_bytes: null, action: "body_limit", written: false}
+          {body_bytes: 180001, wire_bytes: null, action: "body_limit", written: false},
+          {body_bytes: 149000, wire_bytes: 149999, action: "allow", written: true,
+           trimmed: true, trim_reason: "soft_target", original_body_bytes: 180308,
+           omitted_rounds: 26, messages: {omitted: 65}, images: {loaded_omitted: 3},
+           sections: {system_bytes: 10000, history_bytes: 137000, current_bytes: 2000}},
+          {body_bytes: 610, wire_bytes: 680, action: "allow", written: true,
+           trimmed: true, original_body_bytes: 94072, original_wire_bytes: 188190,
+           omitted_rounds: 1, messages: {omitted: 4}}
         ],
         warm_reason: "prefix_mismatch", matched: 1, committed: 4, incoming: 2,
         standby: "starting", source: "claim", starting_ms: 245, refill: "pending",
@@ -1568,6 +1575,10 @@ const flushMicrotasks = async () => {
   assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("Metadata"));
   assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("Starting for 245ms"));
   assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("Body near limit"));
+  assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("26 rounds"));
+  assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("65 messages"));
+  const drawerText = collectAllText(enBoot.byId.get("drawer-body"));
+  assert.ok(drawerText.replaceAll(",", "").includes("188190 B"));
   assert.ok(collectAllText(enBoot.byId.get("calls-tbody")).includes("agy checkpoint"));
   assert.ok(collectAllText(firstRow).includes("Group caption"));
   assert.ok(collectAllText(enBoot.byId.get("drawer-body")).includes("ab12345678ef"));
