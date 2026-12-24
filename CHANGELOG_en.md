@@ -10,6 +10,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ---
 
+## [1.4.2] - 2026-12-24
+
+### Fixed
+
+- Long chats could repeatedly fail with `prompt_too_large` after a restart or warm session eviction. On cold replay overflow, the plugin can now omit complete older rounds for verified main chats with reliable round boundaries. It keeps system instructions, the current request and follow-ups intact. AstrBot retains its history and later messages can reuse the warm session.
+- Sent message and image counts now reflect the retained input. Both are zero if the plugin blocks the write.
+
+### Improved
+
+- **Input size** shows the original and retained byte counts, section sizes and omitted rounds. When JSON escaping causes an overflow, it also shows the original NDJSON size. See [long chats](docs/en/usage.md#long-chat) and [recovery](docs/en/faq.md#input-limit).
+
 ## [1.4.1] - 2026-12-21
 
 ### Added

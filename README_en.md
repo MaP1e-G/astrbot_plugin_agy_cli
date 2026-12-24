@@ -31,8 +31,8 @@
 
 `astrbot_plugin_agy_cli` bridges the official Antigravity CLI (`agy`) headless `stream-json` protocol into a native AstrBot Chat Provider (`agy_cli_chat_completion`). It reuses your locally authenticated `agy` session directly with zero reverse proxies and zero extra third-party runtime dependencies, supporting AstrBot `4.24.0` through `4.30+` (verified on AstrBot `4.30.3`).
 
-> **Current release v1.4.1**<br>
-> The local viewer now shows [caption sources and event references](docs/en/faq.md#caption-calls) so you can trace calls from a single message. No AstrBot Core patch is required. Captioning and queue settings stay unchanged.<br>
+> **Current release v1.4.2**<br>
+> After a restart, even a short message can exceed the [cold replay limit](docs/en/usage.md#long-chat) in a long conversation. When the plugin can verify the main chat and round boundaries, it now omits complete older rounds on overflow. It preserves the current input and leaves AstrBot history intact. See **Input size** in call details for the number of omitted rounds. No new settings or AstrBot Core patch are required.<br>
 > Manage [permission policies](docs/en/configuration.md#session-permissions), [standby prewarming](docs/en/usage.md#standby), and [chat debounce](docs/en/usage.md#warm) independently under **Extensions → AGY CLI**, and inspect startup reasons, wait times, and `agy` context checkpoints in the call logs.<br>
 > **Upgrade notes**: Standby prewarming and debounce are off by default. New installs keep idle warm sessions for 2 hours (upgrades preserve your saved timeout). Background CLI auto-updates are disabled by default — run `agy update` manually from time to time.<br>
 > **Support scope**: Currently **Windows-only** and **QQBot-only** (official QQ Bot adapter); not tested on Linux or other messaging platforms.<br>

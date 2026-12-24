@@ -118,10 +118,14 @@ Warm hits normally send only incremental messages, whereas cold starts and stand
 | Check | Action |
 |---|---|
 | UTF-8 body reaches `150,000 B` | Log a warning and continue if both limits allow it |
-| UTF-8 body exceeds `180,000 B` | Reject before NDJSON encoding |
-| NDJSON exceeds `184,000 B` | Reject excessive escape expansion (conservative safety budget) |
+| UTF-8 body exceeds `180,000 B` | Skip encoding the oversized body and check whether complete older rounds can be omitted |
+| NDJSON exceeds `184,000 B` | Apply the same check if JSON escaping pushes the frame over budget |
 
-Open **Input size** in call details to compare planned vs. written bytes for both the body and NDJSON. Remember that written bytes only confirm local stdin accepted the payload — they cannot prove the model read every byte. Oversized inputs raise `prompt_too_large` without automatic trimming or splitting.
+**Automatic trimming starts only after a hard limit is exceeded.** For a verified main chat with reliable round boundaries, the first request to a cold or standby process can omit complete older rounds. The plugin keeps the system instructions, current input and follow-ups, targeting a body of at most `150,000 B`. If that would leave fewer than four completed rounds, it keeps as many recent rounds as both hard limits permit. Four rounds are not guaranteed. A 170,000 B body that fits the encoded limit is sent unchanged.
+
+Warm follow-ups use the retained context. AstrBot independently manages the full conversation. Warm increments, stateless captions or summaries and calls without verified main-chat provenance (including older hosts lacking native turn information) are never trimmed. If the protected input still exceeds either limit, the plugin returns `prompt_too_large` without splitting the request or cutting the current message.
+
+Open **Input size** in call details to compare original size, omitted rounds, section sizes and bytes written. Written bytes confirm only that local stdin accepted the payload. A rejected oversized input retains size diagnostics only. After successful trimming, the prompt log contains only the submitted text. The separate opt-in raw AstrBot snapshot still includes omitted history. Images may have been loaded before trimming, so loading does not prove that the model received or read them.
 
 > **Check your fallback provider**: If AstrBot has a fallback model configured, it may route a `prompt_too_large` failure to another provider. For restricted groups, review that fallback provider's data access and tool permissions separately — AGY policies apply only to this plugin.
 
