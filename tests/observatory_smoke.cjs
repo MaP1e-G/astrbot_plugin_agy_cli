@@ -123,6 +123,35 @@ assert.equal(new URL(url).hostname, "127.0.0.1");
     await el("article").first().waitFor();
     await shot("mobile-detail");
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+
+    // Use real polling and layout. Keep the focused row offscreen as new calls arrive.
+    let newest = 50;
+    await page.route("**/api/calls?*", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      const offset = Number(new URL(route.request().url()).searchParams.get("offset"));
+      const total = newest++;
+      const items = Array.from({ length: Math.min(50, total - offset) }, (_, i) => ({
+        ...data.items[0], id: "poll-" + (total - offset - i),
+      }));
+      await route.fulfill({ response, json: { ...data, items, total } });
+    });
+    await click("#tab-calls");
+    const row = (id) => el(`#calls-tbody tr[data-call-id="poll-${id}"]`);
+    await row(50).waitFor();
+    for (const [width, next] of [[1536, 51], [390, 52]]) {
+      await page.setViewportSize({ width, height: 860 });
+      await page.selectOption("#refresh-select", "3000");
+      await row(48).focus();
+      await page.evaluate(() => window.scrollTo(0, 1450));
+      await row(next).waitFor({ timeout: 6500 });
+      assert.equal(await page.evaluate(() => window.scrollY), 1450);
+      assert(await row(48).evaluate((node) => node === document.activeElement));
+      await page.selectOption("#refresh-select", "0");
+    }
+    await click("#next-page");
+    await row(1).waitFor();
+    assert.equal(await el("#calls-tbody tr").count(), 3);
     assert(requests.every((r) => !r || r.startsWith("api/")));
     assert.deepEqual(errors, []);
   } finally {

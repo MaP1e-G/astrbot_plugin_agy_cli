@@ -1055,7 +1055,6 @@ const flushMicrotasks = async () => {
     assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
 
 
-
 class _UiHtmlExtractor(HTMLParser):
     """Extract elements with id / data-i18n* / data-window / option tags for Node vm tests."""
 
@@ -1082,10 +1081,7 @@ class _UiHtmlExtractor(HTMLParser):
         is_interesting = bool(
             record["id"]
             or tag.lower() == "option"
-            or any(
-                k.startswith("data-i18n") or k in ("data-window", "data-tab")
-                for k in attr_map
-            )
+            or any(k.startswith("data-i18n") or k in ("data-window", "data-tab") for k in attr_map)
         )
         if is_interesting:
             self.nodes.append(record)
@@ -1772,7 +1768,6 @@ const flushMicrotasks = async () => {
     assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
 
 
-
 def _run_observatory_ui_node_test(test_body: str) -> None:
     node = shutil.which("node")
     if node is None:
@@ -2090,12 +2085,7 @@ function createEnv({ navigatorLanguage = "en-US", initialStorage = {} } = {}) {
   };
 }
 """
-    footer = (
-        "\n})().catch((err) => {\n"
-        "  console.error(err);\n"
-        "  process.exit(1);\n"
-        "});\n"
-    )
+    footer = "\n})().catch((err) => {\n  console.error(err);\n  process.exit(1);\n});\n"
     full_script = shared_harness + "\n(async () => {\n" + test_body + footer
     proc = subprocess.run(
         [node, "-e", full_script],

@@ -3847,6 +3847,8 @@
     );
 
     const focusedRow = document.activeElement?.dataset?.callId;
+    const scrollY = focusedRow ? window.scrollY : 0;
+    let rowToFocus = null;
     clearNode(dom.callsTbody);
     if (items.length === 0) {
       dom.tableEmpty.hidden = false;
@@ -4023,8 +4025,14 @@
         );
 
         dom.callsTbody.appendChild(tr);
-        if (focusedRow === item.id) tr.focus?.({ preventScroll: true });
+        if (focusedRow === item.id) rowToFocus = tr;
       }
+    }
+
+    // Focusing a partial table forces layout and can clamp the page scroll offset.
+    if (rowToFocus) {
+      rowToFocus.focus?.({ preventScroll: true });
+      if (window.scrollY !== scrollY) window.scrollTo(window.scrollX, scrollY);
     }
 
     // Pagination UI

@@ -12,6 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ## [Unreleased]
 
+- Fixed a jump to the top of AGY Observatory when the call list refreshed with a row focused. Keyboard focus stays on the same call if it remains on the page.
 - Added [OneBot v11 setup instructions](docs/en/getting-started.md#onebot11) for Windows and declared support for `aiocqhttp`. Group chats were tested with LLBot on AstrBot Desktop 4.30.5.
 - Proactive group replies can restore first-level quoted images and count them toward image limits and logs. Fixed missing audio and video when only the URL field holds a download link, and incorrect deduplication of attachments of the same type.
 - Added download limits, redirect checks and temporary file cleanup on cancellation for remote media restored during proactive replies. See [voice and image troubleshooting](docs/en/faq.md#onebot-media).
