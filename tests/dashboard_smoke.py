@@ -43,6 +43,10 @@ window.addEventListener("message", ({data:m, source})=>{
   const send = payload => source.postMessage({channel:m.channel,session:"test",...payload},'*');
   if(m.kind==='ready'){
     states.set(width,structuredClone(empty));
+    if(width===1024||width===768)
+      states.get(width).search_support={tested_version:'1.6.4',windows:false};
+    if(width===1440)
+      states.get(width).search_support={tested_version:'',windows:false};
     if(width===768) Object.assign(states.get(width),{health:'blocked',repair_token:'test-repair'});
     send({kind:'context',context:{target:'plugin_page',isDark:width===320||width===1024,
         locale:width===768?'en':'zh-CN'}});
@@ -81,7 +85,7 @@ window.addEventListener("message", ({data:m, source})=>{
       max_video_seconds:120,enable_audio_read:true,max_audio_mb:10,max_audio_seconds:90,
       enable_file_read:true,max_file_mb:25,allowed_file_extensions:['pdf'],max_attachments_per_turn:5},
     profile:m.body.draft.fallback_id,restricted:['read_url'],
-    model:{read_url:true},blocked:false,search_status:'check_on_start'
+    model:{read_url:true},blocked:width===1440,search_status:width===1440?'platform':'check_on_start'
   };
   else if(m.endpoint==='permissions/save' && !state.document.revision){
     if (state.health==='blocked' && m.body.repair_token!=='test-repair') error="unconfirmed";
@@ -113,7 +117,7 @@ async function until(fn){
     if(fn())return;
     await new Promise(r=>setTimeout(r,5));
   }
-  throw Error("Timed out: "+fn);
+  throw Error("Timed out: "+fn+" status="+find('#status')?.textContent);
 }
 function fits(){
   assert(document.documentElement.scrollWidth<=innerWidth,'overflow');
@@ -129,6 +133,7 @@ function backdropClick(startInside=false){
   dialog.dispatchEvent(new PointerEvent('click',outside));
 }
 try {
+  assert(window.AstrBotPluginView || window.AstrBotPluginPage, "Bridge SDK failed to load");
   if (!window.AstrBotPluginView && window.AstrBotPluginPage) {
     await until(()=>innerWidth && find('#app').getAttribute('aria-busy')==='false');
     assert(/升级|Upgrade/.test(find('#app').textContent),'missing compatibility notice');
@@ -143,7 +148,8 @@ try {
   click('new');
   assert(find('#name').autofocus,'name focus target');
   find('[value="image"]').click();
-  assert(/仅告警|only trigger a warning/.test(find('#notice').textContent),'version warning');
+  const notice=innerWidth===1440?/当前平台尚未通过禁搜验证/:/仅告警|only trigger a warning/;
+  assert(notice.test(find('#notice').textContent),'version warning');
   find('#name').value='<Test>';
   fits(); submit(); fits();
   assert(!find('main test'),'unescaped name');
@@ -199,8 +205,14 @@ try {
   fits();submit();
   click('preview');
   await until(()=>find('#result .warn'));
-  assert(find('#result .warn').textContent.includes('1.5.30'),'missing tested version');
-  assert(/静态检查通过|Static checks passed/.test(find('#result .warn').textContent),'preview');
+  const warning=find('#result .warn').textContent;
+  if(innerWidth===1440){
+    assert(notice.test(warning)&&warning.includes('暂停聊天'),'unsupported platform');
+  }else{
+    const tested=innerWidth===1024||innerWidth===768?'1.6.4':'1.5.30';
+    assert(warning.includes(tested),'missing tested version');
+    assert(/静态检查通过|Static checks passed/.test(warning),'preview');
+  }
   fits();
   const popup=find('dialog'), header=find('dialog header');
   const close=find('dialog [data-action=close]');
@@ -268,6 +280,11 @@ function findAll(s){return document.querySelectorAll(s).length}
 """
 
 
+class FixtureServer(ThreadingHTTPServer):
+    # Four sandboxed frames fetch their SDK and ES modules concurrently.
+    request_queue_size = 64
+
+
 class Fixture(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -321,7 +338,7 @@ class Fixture(BaseHTTPRequestHandler):
 
 def check(chrome, sdk, expected="pass"):
     with (
-        ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server,
+        FixtureServer(("127.0.0.1", 0), Fixture) as server,
         tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp,
     ):
         server.sdk = Path(sdk).read_text(encoding="utf8")

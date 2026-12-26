@@ -23,7 +23,7 @@ from agy_provider.cli_exec import (
     build_subprocess_env,
     kill_process_tree,
     resolve_agy_command,
-    windows_no_window_kwargs,
+    spawn_managed_process,
 )
 from agy_provider.protocol import encode_user_message, parse_ndjson_line, parse_stream_event
 from agy_provider.security import (
@@ -110,7 +110,7 @@ async def _run(
     for key in ("AGY_BRIDGE_URL", "AGY_BRIDGE_BOOTSTRAP_TOKEN"):
         env.pop(key, None)
     env.update(bridge_env or {})
-    proc = await asyncio.create_subprocess_exec(
+    proc = await spawn_managed_process(
         *args,
         cwd=paths.workspace_dir,
         env=env,
@@ -118,7 +118,6 @@ async def _run(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
         limit=16 * 1024 * 1024,
-        **windows_no_window_kwargs(),
     )
     init = None
     results = []

@@ -1,6 +1,10 @@
 """Offline admission and lifecycle tests for native search restrictions."""
 
 import asyncio
+import json
+import shlex
+import subprocess
+import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -216,11 +220,16 @@ async def test_guard_accepts_banner_and_retains_verified_cid(
         "flood",
     ],
 )
+@pytest.mark.parametrize("linux", [False, True], ids=["windows", "linux"])
 async def test_invalid_start_never_writes_user_input(
-    tmp_path, fake_process_factory, monkeypatch, case
+    tmp_path, fake_process_factory, monkeypatch, case, linux
 ):
     factory, spawned = fake_process_factory
     provider, _ = setup(tmp_path, factory, monkeypatch, case=case)
+    if linux:
+        monkeypatch.setattr(guard, "WINDOWS", False)
+        monkeypatch.setattr(guard, "LINUX", True)
+        monkeypatch.setattr(guard, "LINUX_TESTED_VERSION", "test")
     try:
         response = await provider.text_chat(session_id="chat", prompt="sensitive")
         assert "权限" in response.completion_text
@@ -310,6 +319,7 @@ async def test_unverified_combinations_never_launch_chat(
     monkeypatch.setattr(guard, "verified_executable", probe)
     if case == "platform":
         monkeypatch.setattr(guard, "WINDOWS", False)
+        monkeypatch.setattr(guard, "LINUX", False)
     elif case == "sandbox":
         provider._config_store.update({"sandbox": True, "workspace_dir": str(tmp_path / "ws")})
     elif case == "local_hooks":
@@ -355,6 +365,7 @@ async def test_new_cli_warns_but_still_checks_init(
 
 
 def test_version_probe_is_advisory_and_cached_by_binary(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(guard, "WINDOWS", True)
     binary = tmp_path / "agy.exe"
     binary.write_bytes(b"stub")
     monkeypatch.setattr(guard.shutil, "which", lambda _: str(binary))
@@ -383,3 +394,53 @@ def test_version_probe_is_advisory_and_cached_by_binary(tmp_path, monkeypatch, c
     assert caplog.text.count("1.5.31") == 1
     assert "PRIVATE DATA" not in caplog.text
     assert len(caplog.records) == 4
+
+
+def test_linux_hook_argv_roundtrip_and_denial(monkeypatch):
+    interpreter = sys.executable
+    monkeypatch.setattr(guard, "WINDOWS", False)
+    python = "/tmp/带 空格/it's $HOME (dev)/python"
+    monkeypatch.setattr(sys, "executable", python)
+    hook = json.loads(guard.hook_bytes())["agy-search-guard"]["PreToolUse"][0]
+    assert hook["matcher"] == "^search_web$"
+    argv = shlex.split(hook["hooks"][0]["command"])
+    assert argv[:4] == [python, "-I", "-S", "-c"]
+    assert len(argv) == 5
+    output = subprocess.check_output([interpreter, *argv[1:]], timeout=5)
+    assert json.loads(output) == {"decision": "deny", "reason": guard.DENIAL}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux executable permissions and symlinks")
+def test_linux_executable_and_hook_paths(tmp_path, monkeypatch):
+    import os
+
+    folder = tmp_path / "it's $HOME (测试)"
+    folder.mkdir()
+    python = folder / "python 3"
+    python.symlink_to(sys.executable)
+    monkeypatch.setattr(sys, "executable", str(python))
+    hook = json.loads(guard.hook_bytes())["agy-search-guard"]["PreToolUse"][0]
+    command = hook["hooks"][0]["command"]
+    output = subprocess.check_output(["/bin/sh", "-c", command], timeout=5)
+    assert json.loads(output) == {"decision": "deny", "reason": guard.DENIAL}
+    cli = folder / "agy"
+    target = folder / "agy-bin"
+    cli.symlink_to(target)
+    probes = []
+    monkeypatch.setattr(guard, "_report_version", lambda *args: probes.append(args[0]))
+    assert guard.verified_executable(str(cli)) is None
+    target.write_bytes(b"#!/bin/sh\nexit 0\n")
+    target.chmod(0o700)
+    assert guard.verified_executable(str(cli)) is None
+    target.write_bytes(Path(sys.executable).read_bytes())
+    target.chmod(0o600)
+    assert guard.verified_executable(str(cli)) is None
+    target.chmod(0o111)
+    if not os.access(target, os.R_OK):
+        assert guard.verified_executable(str(cli)) is None
+    assert not probes
+    target.chmod(0o700)
+    assert guard.verified_executable(str(cli)) == str(target)
+    assert probes == [str(target)]
+    python.unlink()
+    assert guard.verified_executable(str(cli)) is None

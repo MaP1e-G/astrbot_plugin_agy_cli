@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import json
 import os
+import sys
 import uuid
 from pathlib import Path
 from typing import Any
@@ -276,6 +277,28 @@ async def test_cancel_while_replacing_warm_process(tmp_path, fake_process_factor
         await pool.close_all(shutdown=True)
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux user installation")
+def test_linux_auto_discovery_prefers_path_then_executable_user_install(tmp_path, monkeypatch):
+    home = tmp_path / "home with spaces"
+    user_cli = home / ".local" / "bin" / "agy"
+    user_cli.parent.mkdir(parents=True)
+    path_cli = tmp_path / "agy"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    user_cli.mkdir()
+    with pytest.raises(AgyProviderError):
+        resolve_agy_command()
+    user_cli.rmdir()
+    user_cli.touch(mode=0o600)
+    with pytest.raises(AgyProviderError):
+        resolve_agy_command()
+    user_cli.chmod(0o700)
+    assert resolve_agy_command() == [str(user_cli)]
+    path_cli.touch(mode=0o700)
+    assert resolve_agy_command() == [str(path_cli)]
+    assert resolve_agy_command("/opt/custom/agy") == ["/opt/custom/agy"]
+
+
 def test_resolve_agy_command_and_env_args(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fake_exe = tmp_path / "agy.exe"
     fake_exe.write_bytes(b"")
@@ -287,9 +310,9 @@ def test_resolve_agy_command_and_env_args(tmp_path: Path, monkeypatch: pytest.Mo
 
     monkeypatch.setattr("agy_provider.cli_exec.shutil.which", lambda _name: None)
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "missing_localappdata"))
-    if resolve_agy_command.__code__:
-        with pytest.raises(AgyProviderError):
-            resolve_agy_command("auto")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    with pytest.raises(AgyProviderError):
+        resolve_agy_command("auto")
 
     env = build_subprocess_env("http://127.0.0.1:7890")
     assert env["PYTHONIOENCODING"] == "utf-8"

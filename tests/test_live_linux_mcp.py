@@ -103,6 +103,16 @@ async def test_real_mcp_lifetime(tmp_path, case):
             await pool._evict_idle_and_excess(pool._config_store.get())
         await _until(lambda: _resources_free(tmp_path), timeout=3)
         assert handle.proc.returncode is not None
+        if case == "cancel":
+            followup = await pool.run_turn(
+                provider_id="p",
+                provider_config={"id": "p"},
+                session_id="probe",
+                model=os.getenv("AGY_TEST_MODEL", "gemini-4-hydrogen-low"),
+                prompt="Reply with only the digits of 13 times 7. Do not use tools.",
+            )
+            assert "91" in followup.completion_text
+            assert pool._warm_pool["p", "probe"].proc is not handle.proc
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)

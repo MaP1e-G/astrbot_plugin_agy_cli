@@ -247,18 +247,21 @@ async def test_copied_configuration_stays_unbound(api):
     "model",
     ["gemini-4-neon-low", "gemini-4-hydrogen-high", "gemini-4-hydrogen-medium", "future-chat"],
 )
-async def test_search_preview_never_launches_cli(api, monkeypatch, model):
+@pytest.mark.parametrize("linux", [False, True], ids=["windows", "linux"])
+async def test_search_preview_never_launches_cli(api, monkeypatch, model, linux):
     from agy_provider import search_guard
     from agy_provider.permissions import template_rules
 
-    monkeypatch.setattr(search_guard, "WINDOWS", True)
+    monkeypatch.setattr(search_guard, "WINDOWS", not linux)
+    monkeypatch.setattr(search_guard, "LINUX", linux)
+    monkeypatch.setattr(search_guard, "LINUX_TESTED_VERSION", "test")
     monkeypatch.setattr(
         search_guard, "verified_executable", lambda *a, **kw: pytest.fail("CLI started")
     )
     api.providers()[0].provider_config["model"] = model
     _, state = await api.handle("state", "owner")
     assert "models" not in state["search_support"]
-    assert state["search_support"]["tested_version"] == "1.5.30"
+    assert state["search_support"]["tested_version"] == ("test" if linux else "1.5.30")
     doc = document(template_rules("text"))
     doc["revision"] = 0
     request = json.dumps({"draft": doc, "provider": "p", "group": True, "config": "club"})

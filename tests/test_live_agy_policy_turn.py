@@ -1,5 +1,6 @@
 """Opt-in real process matrix. Only disposable workspaces and synthetic samples."""
 
+import json
 import os
 import secrets
 import time
@@ -28,7 +29,9 @@ async def test_real_warm_policy_boundaries(monkeypatch):
 
     monkeypatch.setattr(turn_stream, "parse_stream_event", observe)
     with _isolated_live_env() as env:
-        provider = _make_live_provider(env)
+        provider = _make_live_provider(
+            env, model=os.getenv("AGY_TEST_MODEL", "gemini-4-hydrogen-low")
+        )
         store = PermissionStore(env.data_dir)
         provider._config_store.permissions = PermissionRuntime(store, SimpleNamespace())
         session = "test"
@@ -86,6 +89,54 @@ async def test_real_warm_policy_boundaries(monkeypatch):
             fourth, answer = await ask("What was the first color? Reply in English from memory.")
             assert fourth.proc.pid != third.proc.pid and "red" in answer.lower()
             assert fourth.media_cache_dir not in (first.media_cache_dir, third.media_cache_dir)
+        finally:
+            await provider.terminate()
+
+
+async def test_real_init_mismatch_blocks_all_stdin(monkeypatch):
+    """Alter only the actual startup identity. Keep the write boundary observable."""
+    from agy_provider import cli_exec
+    from agy_provider.permissions import template_rules
+    from agy_provider.search_guard import SearchGuard
+
+    launch = cli_exec.spawn_managed_process
+    verify = SearchGuard.verify_init
+    writes = []
+    checked = []
+    monitored = []
+
+    def reject(data):
+        writes.append(len(data))
+        raise AssertionError("unexpected write before agent verification")
+
+    async def observe(*args, **kwargs):
+        proc = await launch(*args, **kwargs)
+        if proc.stdin is not None:
+            monkeypatch.setattr(proc.stdin, "write", reject)
+            monitored.append(proc)
+        return proc
+
+    def mismatch(self, raw, workspace, model):
+        verify(self, raw, workspace, model)
+        event = json.loads(raw)
+        event["init"]["agent"] = "unexpected-test-agent"
+        checked.append(True)
+        return verify(self, json.dumps(event).encode(), workspace, model)
+
+    monkeypatch.setattr(cli_exec, "spawn_managed_process", observe)
+    monkeypatch.setattr(SearchGuard, "verify_init", mismatch)
+    with _isolated_live_env() as env:
+        provider = _make_live_provider(
+            env, model=os.getenv("AGY_TEST_MODEL", "gemini-4-hydrogen-low")
+        )
+        store = PermissionStore(env.data_dir)
+        provider._config_store.permissions = PermissionRuntime(store, SimpleNamespace())
+        try:
+            update(store, template_rules("text"))
+            result = await provider.text_chat(session_id="probe", prompt="must not be written")
+            assert monitored and checked and not writes and not provider._pool._warm_pool
+            assert all(p.returncode is not None for p in monitored)
+            assert "权限" in result.completion_text
         finally:
             await provider.terminate()
 

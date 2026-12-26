@@ -74,7 +74,7 @@ Administrators can run `/agy tools` to inspect both allowlists and see why any t
 
 Open **Extensions → AGY CLI** to create permission policies, bind them to AstrBot configuration profiles, and preview how they behave in group chats versus private chats before saving. Unbound profiles and calls whose origin cannot be identified automatically fall back to the fallback policy.
 
-The built-in text-only and text+image templates disable native `agy` web search by default. Search denial currently supports Windows and works with newly released models. **A change in your local `agy` CLI version only logs a warning, whereas a failed runtime verification check still pauses chat to prevent bypasses.** Please read [configuration and recovery](docs/en/configuration.md#session-permissions) first.
+The built-in text-only and text+image templates disable native `agy` web search by default. Search denial has been tested on Windows and Arch Linux. New models need no allowlist updates. **A change in your local `agy` CLI version only logs a warning, whereas a failed runtime verification check still pauses chat to prevent bypasses.** Please read [configuration and recovery](docs/en/configuration.md#session-permissions) first.
 
 ## Quick start
 

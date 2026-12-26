@@ -59,6 +59,7 @@ async def test_update_preference_applies_to_models_chat_and_stateless(
 
 
 def test_version_probe_uses_same_updater_policy(tmp_path, monkeypatch):
+    monkeypatch.setattr(search_guard, "WINDOWS", True)
     binary = tmp_path / "agy.exe"
     binary.write_bytes(b"stub")
     monkeypatch.delenv(FLAG, raising=False)

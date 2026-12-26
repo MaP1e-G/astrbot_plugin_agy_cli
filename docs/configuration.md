@@ -20,7 +20,9 @@
 
 > **使用「纯文字聊天」或「图文聊天」模板前请务必了解以下条件与限制**：
 >
-> - **适用条件**：这两个模板默认禁止 `agy` 原生联网搜索。当前必须同时满足：使用 Windows 版 `agy.exe`、明确指定了模型名、同时禁止「网页读取」、未开启 CLI 沙箱，且工作区内没有自定义的 `.agents/hooks.json`（请优先保留你部署中必需的沙箱或自定义 Hook）。新发布的模型无需额外加白名单；该机制已在 `agy 1.5.30` 实测通过，若本机版本不同或无法读取版本号，插件只会在 AstrBot 日志中记录告警。
+> - **适用条件**　两个模板默认禁止原生联网搜索。请明确指定模型，同时禁止「网页读取」，关闭 CLI 沙箱，并确保工作区没有自定义的 `.agents/hooks.json`。如果部署依赖沙箱或现有 Hook，请保留它们，这类组合暂不支持禁搜。
+> - **可执行文件**　Windows 使用 `agy.exe`。在 Linux 上，运行 AstrBot 的账户须能读取并执行 agy 原生 ELF 文件。允许指向它的符号链接，不接受 Shell 包装脚本。运行 AstrBot 的 Python 也须可执行，以便启动拒绝 Hook。
+> - **版本**　Windows 的实测参考版本为 `1.5.30`，Arch Linux 为 `1.6.4`。新模型无需添加白名单。版本不同或无法读取时只记录告警，发送前仍执行运行时校验。
 > - **运行时校验**：页面上的「生效预览」只检查静态配置。冷启动发送聊天内容前，插件会先核对 CLI 报告的内部 Agent、实际模型名（必须与请求指定的型号完全一致）和工作目录；之后每次发送前，也会再次核验 Agent 定义和 Hook 文件。任意一步校验失败都会暂停本轮聊天。但请注意：如果未来新版 CLI 维持了相同的启动协议却改变了内部工具筛选或 Hook 行为，这些校验可能无法察觉，升级 CLI 后建议先在测试会话里复核禁搜效果。
 > - **实现边界**：插件只将必需的原生读取工具加入内部 Agent 白名单，并配合 Hook 拦截 `search_web`。由于 CLI 不提供可独立核实的最终工具清单，实测在 `agy 1.5.30` 搭配 `gemini-4-hydrogen-high` 时，即便白名单为空，模型仍会列出 `manage_task`（插件未单独限制该工具，其实际执行能力也未经验证）。
 > - **其他放行途径**：如果 Hook 进程异常退出，仍可能放行搜索；策略里把搜索设为「继承」则会允许原生搜索。禁止「网页读取」只限制直接读取链接；这两项设置都无法阻止已经获准的第三方工具自行联网。
@@ -66,7 +68,7 @@
 
 | 配置项 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
-| `executable` | `string` | `"auto"` | `agy` 可执行文件路径。填 `"auto"` 时自动搜索 `PATH` 与 Windows 默认安装路径 `%LOCALAPPDATA%\agy\bin\agy.exe`；也可填绝对路径。 |
+| `executable` | `string` | `"auto"` | 可填绝对路径。`"auto"` 先搜索 `PATH`，未命中时，Windows 检查 `%LOCALAPPDATA%\agy\bin\agy.exe`，Linux 检查 `~/.local/bin/agy`。 |
 | `disable_auto_update` | `bool` | `true` | 禁止本插件拉起的 `agy` 进程在后台自动更新。开启后会为聊天、模型列表和版本检查子进程注入 [`AGY_CLI_DISABLE_AUTO_UPDATE=true`](https://antigravity.google/docs/cli/troubleshooting/)，不修改宿主或系统环境变量；关闭时则继承宿主环境。允许自动更新时，Windows 冷启动可能会弹出黑框并抢占焦点。如果平时只通过本插件使用 `agy`，记得定期在终端手动更新。 |
 | `workspace_dir` | `string` | `""` | `agy` 子进程固定工作目录（`cwd`）。留空时默认使用 `<plugin_data_dir>/workspace`。根目录仅允许 `.media_cache` 与 `.agents`，不得指向 AstrBot `data/` 或其他业务目录。 |
 | `default_effort` | `string` | `""` | 全局默认思考强度（`--effort`），可选 `""`（跟随模型默认）、`low`、`medium`、`high`、`xhigh`、`max`。模型名自带后缀或模型不支持 `--effort` 时会自动兼容与回退。 |

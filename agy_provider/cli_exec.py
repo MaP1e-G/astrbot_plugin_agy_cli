@@ -96,6 +96,12 @@ def resolve_agy_command(configured: str = "auto") -> list[str]:
             exe_path = Path(local_app) / "agy" / "bin" / "agy.exe"
             if exe_path.exists():
                 return [str(exe_path)]
+    elif sys.platform == "linux":
+        # Non-interactive shells may omit the per-user install directory.
+        with contextlib.suppress(OSError, RuntimeError):
+            user_cli = Path.home() / ".local" / "bin" / "agy"
+            if user_cli.is_absolute() and user_cli.is_file() and os.access(user_cli, os.X_OK):
+                return [str(user_cli)]
 
     raise AgyProviderError(
         "未找到官方 Antigravity CLI (`agy`)。请先安装官方 CLI 并执行 `agy` 完成登录，"

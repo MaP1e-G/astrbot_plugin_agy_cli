@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 from types import SimpleNamespace as NS
 
 import pytest
@@ -158,6 +159,50 @@ async def test_replay_then_two_warm_hits_and_prefix_edit(turn, harness):
     messages += [answer(), user("check")]
     await run()
     assert len(procs) == 2 and logs[-1]["cold_reason"] == "prefix_mismatch"
+
+
+@pytest.mark.live_agy
+async def test_live_bounded_replay_then_warm_delta(tmp_path, turn):
+    """Use a simulated AstrBot projection and a real CLI. Only synthetic history."""
+    pool, _ = _make_pool(
+        tmp_path,
+        None,
+        runtime_overrides={
+            "executable": "auto",
+            "call_log_enabled": True,
+            "prewarm_enabled": False,
+        },
+    )
+    logs = []
+    pool._call_log_recorder = logs.append
+    messages = history(10, 19000) + [user("Reply with only the digits of 13 times 7. No tools.")]
+
+    async def run():
+        return await pool.run_turn(
+            **OPTS,
+            model=os.getenv("AGY_TEST_MODEL", "gemini-4-hydrogen-low"),
+            contexts=messages,
+            replay_rounds=verify(turn, messages),
+        )
+
+    try:
+        first = await run()
+        assert "91" in first.completion_text
+        handle = pool._warm_pool["p", "42"]
+        (check,) = logs[-1]["diagnostics"]["prompt_writes"]
+        print("replay bytes", check["original_body_bytes"], check["body_bytes"])
+        assert check["trimmed"] and check["original_body_bytes"] > 180000
+        assert check["body_bytes"] <= 150000 and check["messages"]["omitted"] == 6
+        question = "Add 6 to your last result. Reply in digits only. No tools."
+        messages.extend([answer(first.completion_text), user(question)])
+        followup = await run()
+        assert "97" in followup.completion_text
+        assert logs[-1]["warm_hit"] and pool._warm_pool["p", "42"] is handle
+        (delta,) = logs[-1]["diagnostics"]["prompt_writes"]
+        assert delta["body_bytes"] == len(question.encode())
+        print("warm delta bytes", delta["body_bytes"])
+    finally:
+        await pool.close_all(shutdown=True)
 
 
 @pytest.mark.parametrize("size,kept", [(16000, 10), (39000, 4), (52000, 3)])

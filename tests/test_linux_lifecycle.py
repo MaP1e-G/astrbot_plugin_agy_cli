@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from agy_provider import search_guard
 from agy_provider.cli_exec import kill_process_tree, spawn_managed_process
 from agy_provider.security import prune_bridge_workspaces
 from tests.test_process_lifecycle import (
@@ -67,6 +68,64 @@ async def test_descendant_cleanup(tmp_path, monkeypatch, case):
     async with _probe(tmp_path, monkeypatch, "tree") as args:
         await _exercise(*args, case)
         await _verify_release(args[2])
+
+
+@pytest.mark.parametrize(
+    ("size", "exit_code", "expected"), [(127, 0, b"v" * 127), (128, 0, b""), (12, 1, b"")]
+)
+async def test_version_probe_fragmented_output(monkeypatch, size, exit_code, expected):
+    async def launch(command, flag, **kwargs):
+        assert flag == "--version"
+        script = (
+            "import os,sys,time;os.write(1,b'v'*6);time.sleep(0.04);"
+            f"os.write(1,b'v'*{size - 6});sys.exit({exit_code})"
+        )
+        return await spawn_managed_process(command, "-I", "-c", script, **kwargs)
+
+    monkeypatch.setattr(search_guard, "spawn_managed_process", launch)
+    assert await search_guard._linux_version(sys.executable, os.environ.copy()) == expected
+
+
+def test_version_probe_update_policy_and_advisory_timeout(tmp_path, monkeypatch, caplog):
+    binary = tmp_path / "agy"
+    binary.write_bytes(b"\x7fELFstub")
+    binary.chmod(0o700)
+    key = "AGY_CLI_DISABLE_AUTO_UPDATE"
+    monkeypatch.delenv(key, raising=False)
+    probes = []
+
+    async def probe(command, env):
+        assert command == str(binary)
+        probes.append(env.get(key))
+        if key not in env:
+            raise TimeoutError
+        return search_guard.LINUX_TESTED_VERSION.encode() + b"\n"
+
+    monkeypatch.setattr(search_guard, "_linux_version", probe)
+    for disabled in (True, True, False, False):
+        assert search_guard.verified_executable(str(binary), disable_auto_update=disabled) == str(
+            binary
+        )
+    assert probes == ["true", None]
+    assert key not in os.environ
+    assert len(caplog.records) == 1 and "未知" in caplog.text
+
+
+async def test_version_probe_timeout_releases_descendants(tmp_path, monkeypatch):
+    async def launch(command, flag, **kwargs):
+        assert flag == "--version"
+        return await spawn_managed_process(
+            command, "-I", str(_WORKER), str(tmp_path), "tree", flag, **kwargs
+        )
+
+    monkeypatch.setattr(search_guard, "spawn_managed_process", launch)
+    try:
+        with pytest.raises(TimeoutError):
+            await search_guard._linux_version(sys.executable, os.environ.copy(), timeout=1)
+        assert (tmp_path / "started").exists()
+        await _verify_release(tmp_path)
+    finally:
+        (tmp_path / "stop").touch()
 
 
 async def test_neighbor_tree_survives(tmp_path, monkeypatch):

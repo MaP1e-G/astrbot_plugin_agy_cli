@@ -85,7 +85,10 @@ def resolve_safe_temp_attachment_path(raw: str, allowed_root: Path | None) -> Pa
     ):
         return None
     candidate = Path(raw)
-    if not candidate.is_absolute() or ".." in candidate.parts or ":" in raw[len(candidate.drive) :]:
+    if not candidate.is_absolute() or ".." in candidate.parts:
+        return None
+    # A colon after the drive can select an NTFS alternate data stream on Windows.
+    if os.name == "nt" and ":" in raw[len(candidate.drive) :]:
         return None
     try:
         root = allowed_root.absolute()

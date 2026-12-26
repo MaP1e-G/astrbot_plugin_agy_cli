@@ -44,7 +44,7 @@ Check AstrBot logs or filter the local call logs by **Blocked**, then match the 
 
 | Symptom or block reason | Check first |
 | --- | --- |
-| Missing model or unverified executable | Confirm an explicit model is configured and that you are running Windows `agy.exe` |
+| Missing model or unverified executable | Select a model. Use `agy.exe` on Windows. On Linux, select the native ELF binary or a symlink to it and check that the AstrBot account can execute both the binary and Python. |
 | Page access conflict | Under **Web & tools**, deny both **Web search** and **Web page access** |
 | Sandbox or custom hook conflict | Search denial is not supported in this combination. Keep every protection your deployment requires and evaluate compatibility in an isolated test environment |
 | `search_init` or startup verification timeout | Record the CLI version, requested model, and error reason; verify the actual startup model and workspace, then retry in a test chat |
