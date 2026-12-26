@@ -3598,6 +3598,8 @@
     }
     state.lastProvidersRenderSig = renderSig;
     const focusedProvider = document.activeElement?.dataset?.providerToggle;
+    const scrollY = focusedProvider ? window.scrollY : 0;
+    let toggleToFocus = null;
     clearNode(dom.poolGrid);
     if (list.length === 0) {
       dom.procStatProviders.textContent = "0";
@@ -3761,7 +3763,7 @@
 
       const card = h("div", { className: "provider-card" }, cardChildren);
       dom.poolGrid.appendChild(card);
-      if (focusedProvider === pid) card.querySelector?.(".sessions-toggle")?.focus({ preventScroll: true });
+      if (focusedProvider === pid) toggleToFocus = card.querySelector?.(".sessions-toggle");
     }
 
     dom.procStatProviders.textContent = formatInt(list.length);
@@ -3793,6 +3795,12 @@
     dom.poolSummaryNote.textContent = hasStandby
       ? `${baseSummary} · ${standbySummary}`
       : baseSummary;
+
+    // Focusing a partially rebuilt grid can clamp the viewport to its temporary height.
+    if (toggleToFocus) {
+      toggleToFocus.focus?.({ preventScroll: true });
+      if (window.scrollY !== scrollY) window.scrollTo(window.scrollX, scrollY);
+    }
   }
 
   // Rendering: Filter options

@@ -152,6 +152,39 @@ assert.equal(new URL(url).hostname, "127.0.0.1");
     await click("#next-page");
     await row(1).waitFor();
     assert.equal(await el("#calls-tbody tr").count(), 3);
+
+    // Force a real grid rebuild on each poll, with focus above the viewport.
+    let idle = 0;
+    await page.route("**/api/status?*", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      idle++;
+      const providers = Array.from({ length: 24 }, (_, i) => ({
+        id: "pool-" + i,
+        pool: { warm_count: 1, warm_sessions: [{ session_id: "test", idle_seconds: idle }] },
+      }));
+      await route.fulfill({ response, json: { ...data, providers } });
+    });
+    await click("#tab-processes");
+    const toggle = el('[data-provider-toggle="pool-0"]');
+    await toggle.click();
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 860 });
+      await page.selectOption("#refresh-select", "3000");
+      await toggle.focus();
+      const oldToggle = await toggle.elementHandle();
+      const y = await page.evaluate(() => {
+        window.scrollTo(0, document.body.scrollHeight);
+        return window.scrollY;
+      });
+      assert(y > 0);
+      await page.waitForFunction((old) => !old.isConnected, oldToggle, { timeout: 6500 });
+      assert.equal(await page.evaluate(() => window.scrollY), y);
+      assert(await toggle.evaluate((node) => node === document.activeElement));
+      assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+      await page.selectOption("#refresh-select", "0");
+      await oldToggle.dispose();
+    }
     assert(requests.every((r) => !r || r.startsWith("api/")));
     assert.deepEqual(errors, []);
   } finally {
