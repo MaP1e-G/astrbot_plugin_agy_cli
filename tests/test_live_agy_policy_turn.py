@@ -60,31 +60,57 @@ def _log_position(path):
         return None, 0
 
 
+_MODE_HINT = re.compile(
+    r'Print mode: applying agent mode[\s:="\x27]+(auto|default|plan|accept-edits)\b', re.I
+)
+_PERMISSION_HINT = re.compile(r"toolPermission=(request-review|strict|always-proceed)\b")
+
+
+def _log_fragments(stream, remaining):
+    # Retain a short overlap only within a long line so split markers survive.
+    carry = b""
+    while remaining:
+        chunk = stream.readline(min(remaining, 64 * 1024))
+        if not chunk:
+            raise EOFError
+        remaining -= len(chunk)
+        line = carry + chunk
+        yield line.decode(errors="replace")
+        carry = b"" if chunk.endswith(b"\n") else line[-256:]
+
+
 def _log_hints(path, start):
     """Only report known enums from new lines. A shared log cannot establish causality."""
-    hints = {"mode": "unknown", "permission": "unknown", "soft_denial": False}
+    empty = {
+        "mode": "unknown",
+        "permission": "unknown",
+        "soft_denial": False,
+        "log_truncated": False,
+    }
     try:
         with path.open("rb") as stream:
             info = os.fstat(stream.fileno())
             if info.st_ino == start[0] and info.st_size >= start[1]:
                 stream.seek(start[1])
-            lines = stream.read(512 * 1024).decode(errors="replace").splitlines()
+            # Bound the snapshot even when the CLI keeps appending during the scan.
+            size = info.st_size - stream.tell()
+            if size > 8 * 1024 * 1024:
+                return dict(empty, log_truncated=True)
+            hints = empty.copy()
+            for line in _log_fragments(stream, size):
+                match = _MODE_HINT.search(line)
+                if match:
+                    hints["mode"] = match[1].lower()
+                if "CLI settings initialized:" in line:
+                    match = _PERMISSION_HINT.search(line)
+                    if match:
+                        hints["permission"] = match[1]
+                hints["soft_denial"] |= "soft-denying" in line.lower()
+            return hints
+    except EOFError:
+        return dict(empty, log_truncated=True)
     except OSError:
-        return hints
-    for line in lines:
-        match = re.search(
-            r'Print mode: applying agent mode[\s:="\x27]+(auto|default|plan|accept-edits)\b',
-            line,
-            re.I,
-        )
-        if match:
-            hints["mode"] = match[1].lower()
-        if "CLI settings initialized:" in line:
-            match = re.search(r"toolPermission=(request-review|strict|always-proceed)\b", line)
-            if match:
-                hints["permission"] = match[1]
-        hints["soft_denial"] |= "soft-denying" in line.lower()
-    return hints
+        return empty
 
 
 async def _read_probe(launch, args, options, previous, marker, label):

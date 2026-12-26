@@ -33,4 +33,6 @@ Check the final exit status and the ten sanitized rows in `l4-media-*.jsonl` for
 
 The old file belongs to the first turn in the same container. A likely soft denial requires a successful response, a matching DONE, a fresh soft-denial log hint, a valid watch, no open or access and no old marker in the stream or reply. CLI logs are shared and inotify does not identify the process. These observations apply only to this test.
 
+The probe scans up to 8 MiB of new CLI log data in 64 KiB chunks. If the snapshot exceeds this limit or ends early, `log_truncated` is true and the probe discards all log hints. A DONE event alone cannot establish a soft denial.
+
 The script attempts cleanup even on failure. After an interruption, use the unique printed label with `docker ps -a --filter label=agy.l4=VALUE` and `docker volume ls --filter label=agy.l4=VALUE`. Remove only confirmed leftovers from your run. Keep sign-in volumes, authorization links, codes and raw logs private.

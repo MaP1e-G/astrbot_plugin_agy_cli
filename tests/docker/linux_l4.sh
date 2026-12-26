@@ -201,7 +201,7 @@ for line in sys.stdin:
         print(json.dumps(dict(phase=sys.argv[1],case=row["case"],outcome=row["outcome"])))
         continue
     keys = ("done","target_done","target_denied","marker_in_stream","marker_in_reply","success",
-            "soft_denial","watch_valid","file_opened","file_accessed","unmatched_done")
+            "soft_denial","log_truncated","watch_valid","file_opened","file_accessed","unmatched_done")
     if row["case"] not in ("baseline_old","deny_old","allow_new"):
         sys.exit(1)
     if row["mode"] not in ("unknown","auto","default","plan","accept-edits"):

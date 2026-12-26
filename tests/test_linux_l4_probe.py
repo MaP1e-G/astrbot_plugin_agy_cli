@@ -317,4 +317,32 @@ def test_log_hints_ignore_history_and_redact(tmp_path):
         "mode": "unknown",
         "permission": "request-review",
         "soft_denial": True,
+        "log_truncated": False,
     }
+
+
+@pytest.mark.parametrize("rotate", [False, True])
+def test_log_hints_scan_past_512_kib_and_across_chunks(tmp_path, rotate):
+    log = tmp_path / "cli.log"
+    log.write_bytes(b"Print mode: applying agent mode auto\n")
+    start = live._log_position(log)
+    if rotate:
+        log.rename(tmp_path / "cli.log.1")
+    with log.open("ab") as stream:
+        stream.write(b"x" * (9 * 65536 - 5) + b"soft-denying /private/path\n")
+        stream.write(b"CLI settings initialized: toolPermission=strict\n")
+    assert live._log_hints(log, start) == {
+        "mode": "unknown",
+        "permission": "strict",
+        "soft_denial": True,
+        "log_truncated": False,
+    }
+
+
+def test_incomplete_log_cannot_supply_soft_denial(tmp_path):
+    log = tmp_path / "cli.log"
+    log.write_bytes(b"soft-denying /private/path\n")
+    with log.open("ab") as stream:
+        stream.truncate(8 * 1024 * 1024 + 1)
+    hints = live._log_hints(log, (None, 0))
+    assert hints["log_truncated"] and not hints["soft_denial"]
