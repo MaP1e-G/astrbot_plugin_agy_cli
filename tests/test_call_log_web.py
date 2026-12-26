@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -697,6 +696,17 @@ def test_ui_inline_scripts_syntax_and_dom_ids(tmp_path: Path) -> None:
         assert proc.returncode == 0, proc.stderr
 
 
+def _run_ui_harness(node: str, script: str, fixtures: dict[str, Any]) -> None:
+    # The UI exceeds Linux's per-string limit for both argv and environment entries.
+    proc = subprocess.run(
+        [node, "-"],
+        input=f"const fixtures = {json.dumps(fixtures)};\n{script}",
+        capture_output=True,
+        encoding="utf-8",
+    )
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+
+
 def test_ui_auto_refresh_skips_slow_inflight_and_user_refresh_wins() -> None:
     node = shutil.which("node")
     if node is None:
@@ -717,8 +727,7 @@ def test_ui_auto_refresh_skips_slow_inflight_and_user_refresh_wins() -> None:
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
 
-const mainScript = process.env.UI_MAIN_SCRIPT;
-const domIds = JSON.parse(process.env.UI_DOM_IDS);
+const { mainScript, domIds } = fixtures;
 
 class FakeNode {
   constructor(tag) {
@@ -1042,17 +1051,7 @@ const flushMicrotasks = async () => {
 });
 """
 
-    proc = subprocess.run(
-        [node, "-e", harness],
-        capture_output=True,
-        text=True,
-        env={
-            **os.environ,
-            "UI_MAIN_SCRIPT": main_script,
-            "UI_DOM_IDS": json.dumps(dom_ids),
-        },
-    )
-    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+    _run_ui_harness(node, harness, {"mainScript": main_script, "domIds": dom_ids})
 
 
 class _UiHtmlExtractor(HTMLParser):
@@ -1124,10 +1123,7 @@ def test_ui_i18n_dictionary_parity_and_language_toggle() -> None:
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
 
-const headScript = process.env.UI_HEAD_SCRIPT;
-const mainScript = process.env.UI_MAIN_SCRIPT;
-const htmlNodes = JSON.parse(process.env.UI_HTML_NODES);
-const htmlI18nKeys = JSON.parse(process.env.UI_HTML_I18N_KEYS);
+const { headScript, mainScript, htmlNodes, htmlI18nKeys } = fixtures;
 
 class FakeNode {
   constructor(tag) {
@@ -1753,19 +1749,16 @@ const flushMicrotasks = async () => {
 });
 """
 
-    proc = subprocess.run(
-        [node, "-e", harness],
-        capture_output=True,
-        text=True,
-        env={
-            **os.environ,
-            "UI_HEAD_SCRIPT": head_script,
-            "UI_MAIN_SCRIPT": main_script,
-            "UI_HTML_NODES": json.dumps(parser.nodes),
-            "UI_HTML_I18N_KEYS": json.dumps(sorted(html_i18n_keys)),
+    _run_ui_harness(
+        node,
+        harness,
+        {
+            "headScript": head_script,
+            "mainScript": main_script,
+            "htmlNodes": parser.nodes,
+            "htmlI18nKeys": sorted(html_i18n_keys),
         },
     )
-    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
 
 
 def _run_observatory_ui_node_test(test_body: str) -> None:
@@ -1786,9 +1779,7 @@ def _run_observatory_ui_node_test(test_body: str) -> None:
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
 
-const headScript = process.env.UI_HEAD_SCRIPT;
-const mainScript = process.env.UI_MAIN_SCRIPT;
-const htmlNodes = JSON.parse(process.env.UI_HTML_NODES);
+const { headScript, mainScript, htmlNodes } = fixtures;
 
 class FakeNode {
   constructor(tag) {
@@ -2087,18 +2078,11 @@ function createEnv({ navigatorLanguage = "en-US", initialStorage = {} } = {}) {
 """
     footer = "\n})().catch((err) => {\n  console.error(err);\n  process.exit(1);\n});\n"
     full_script = shared_harness + "\n(async () => {\n" + test_body + footer
-    proc = subprocess.run(
-        [node, "-e", full_script],
-        capture_output=True,
-        text=True,
-        env={
-            **os.environ,
-            "UI_HEAD_SCRIPT": head_script,
-            "UI_MAIN_SCRIPT": main_script,
-            "UI_HTML_NODES": json.dumps(parser.nodes),
-        },
+    _run_ui_harness(
+        node,
+        full_script,
+        {"headScript": head_script, "mainScript": main_script, "htmlNodes": parser.nodes},
     )
-    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
 
 
 def test_ui_observatory_tabs_and_processes_f1() -> None:
