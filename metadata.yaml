@@ -1,7 +1,7 @@
 name: astrbot_plugin_agy_cli
 display_name: Antigravity CLI Provider
 desc: 通过官方 agy CLI 接入 AstrBot 原生 Chat Provider，支持暖进程增量续聊、多模态输入、按会话配置权限策略、MCP 工具桥接与本地调用日志。
-version: "1.4.2"
+version: "1.5.0"
 author: MaP1e-G
 repo: https://github.com/MaP1e-G/astrbot_plugin_agy_cli
 category: provider_adapter
