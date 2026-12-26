@@ -13,7 +13,26 @@
 
 ### 终端能列出模型，AstrBot 却找不到 `agy`？
 
-先确认你是在**运行 AstrBot 的同一个 Windows 账户**下执行的 `agy --version` 和 `agy models`。如果该账户下终端可以正常列出模型，打开插件设置（齿轮图标）里的 **运行环境与模型默认**，把 `executable` 改成 `agy.exe` 的绝对路径并保存；重载后发送 `/agy status` 确认目标模型已加载，再发一条文字消息测试。
+先确认你是在**启动 AstrBot 的同一个账户和运行环境**下执行了 `agy --version` 与 `agy models`。如果该终端能正常列出模型，打开插件设置（齿轮图标）里的 **运行环境与模型默认**，把 `executable` 设为程序的绝对路径（Windows PowerShell 可用 `(Get-Command agy.exe).Source` 查询，Linux 可用 `command -v agy` 查询），保存并重载插件后再刷新模型列表。
+
+### Linux 桌面能聊天，SSH 却提示未登录，需要重新授权吗？
+
+**不需要重新授权，也不要为了解决 SSH 提示而退出桌面账号。** 实测发现同一用户在 SSH 与桌面会话下可能看到不同的登录状态。先在桌面终端执行 `agy login --status`，再回到 AstrBot 刷新模型列表并发送一条测试消息；只要桌面端正常即可继续使用（注意：在配置里填写绝对路径只能解决程序查找问题，不能改变会话登录态）。详见 [Linux 桌面验证步骤](getting-started.md#linux)。
+
+<a id="docker"></a>
+### Docker 重建后找不到模型，或提示需要重新登录？
+
+按[同容器部署示例](getting-started.md#docker)启动时，可在宿主机逐项检查。已有实例请替换容器名。
+
+```bash
+docker exec astrbot-agy sh -c 'id -u && echo "$HOME" && command -v agy'
+docker exec astrbot-agy agy login --status
+docker exec astrbot-agy agy models
+```
+
+- 找不到程序时，检查宿主机的二进制路径、执行权限和只读挂载。插件配置使用容器内路径。只用 `docker cp` 复制的程序需要在重建后重新放入。
+- 登录失效时，核对重建前后的 UID、`HOME` 和登录卷挂载位置。若插件配置也消失，优先检查 `/AstrBot/data` 是否仍挂载原数据卷。保留旧卷，避免在排查时丢失数据。
+- 如果只有观测台无法访问，先区分 AstrBot WebUI 的 `6185` 与观测台的 `18765`。后者仅监听容器回环地址。可在聊天中用管理员命令 `/agy status` 查看服务状态，避免公开含聊天内容的日志。
 
 ### 插件设置（齿轮）里为什么找不到权限策略？
 
@@ -44,7 +63,7 @@
 
 | 提示或拦截原因 | 优先排查什么 |
 | --- | --- |
-| 禁搜需要指定模型 / 无法验证可执行文件 | 明确选择一个模型。Windows 使用 `agy.exe`。Linux 请指向原生 ELF 程序或它的符号链接，确认运行 AstrBot 的账户能执行该程序及 Python 解释器。 |
+| 禁搜需要指定模型 / 无法验证可执行文件 | 明确选择一个模型；Windows 使用 `agy.exe`，Linux 需指向原生 ELF 程序或其符号链接，并确认运行 AstrBot 的账户能**读取并执行**该程序及 Python 解释器 |
 | 禁搜需要同时关闭网页读取 | 在策略的 **联网与工具** 里，同时禁止 **联网搜索** 和 **网页读取** |
 | 沙箱或自定义 Hook 冲突 | 当前组合不支持禁搜。请保留部署必需的沙箱或 Hook，先在隔离的测试环境评估兼容性 |
 | `search_init` 或启动校验超时 | 记录本机 CLI 版本、目标模型和失败原因，核对实际启动的模型与工作区后，在测试会话里复查 |

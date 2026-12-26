@@ -21,7 +21,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Python-3.12%2B-3776ab?style=flat-square" alt="Python 3.12+">
   <img src="https://img.shields.io/badge/AstrBot-4.24.0%20~%204.30%2B-52675c?style=flat-square" alt="AstrBot 4.24.0 to 4.30+">
-  <img src="https://img.shields.io/badge/Platform-Windows%20Only-0078d4?style=flat-square" alt="Windows Only">
+  <img src="https://img.shields.io/badge/Platform-Windows%20%2B%20Linux-0078d4?style=flat-square" alt="Windows + Linux">
   <img src="https://img.shields.io/badge/Adapter-QQBot%20%2B%20OneBot%20v11-12b7f5?style=flat-square" alt="QQBot + OneBot v11">
   <img src="https://img.shields.io/badge/Dependencies-Zero%20Extra-2e7d32?style=flat-square" alt="Zero Extra Dependencies">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-52675c?style=flat-square" alt="MIT License"></a>
@@ -35,7 +35,7 @@
 > 针对重启或暖会话回收后长对话「只发一句话也超限」的问题，插件现已在确认主聊天来源与轮次边界的前提下支持[冷重放自动精简](docs/usage.md#long-chat)：仅在触发写入硬上限时按整轮省略最早的历史，完整保留本轮输入且不改动 AstrBot 聊天记录；在调用日志的「输入大小」中即可核对精简前后的字节数与省略轮数，无需新增配置或修改 AstrBot Core。<br>
 > 现在可以在「扩展功能 → AGY CLI」里分别管理[权限策略](docs/configuration.md#session-permissions)、[进程预热](docs/usage.md#standby)和[会话防抖](docs/usage.md#warm)；调用日志也能查看每次启动原因、等待耗时以及 `agy` 上下文压缩事件。<br>
 > **升级提醒**：进程预热和会话防抖默认关闭；新装暖会话空闲超时默认为 2 小时（升级会保留你已保存的值）。插件默认禁用 `agy` CLI 后台自动更新，请记得定期在终端执行 `agy update`。<br>
-> **Windows** 支持 QQ 官方机器人和 [OneBot v11](docs/getting-started.md#onebot11)。已用 LLBot 在 AstrBot Desktop 4.30.5 上验证群聊。<br>
+> **开发分支新增支持**：[Arch Linux 桌面版](docs/getting-started.md#linux)已通过 QQ 官方机器人实测；Windows 已验证 QQ 官方机器人与 [OneBot v11](docs/getting-started.md#onebot11)（LLBot 群聊）。如需体验请使用包含这些改动的插件包。<br>
 > [快速开始](docs/getting-started.md) · [更新记录](CHANGELOG.md) · [MCP 扩展指南](mcp_servers/README.md)
 
 ## 我该怎么配？
@@ -78,7 +78,7 @@
 
 ## 开始使用
 
-1. **准备 `agy` CLI**：确认宿主机已安装官方 `agy` CLI 并完成登录（终端运行 `agy --version` 与 `agy models` 可正常返回）。
+1. **准备 `agy` CLI**。在运行 AstrBot 的账户和环境中登录，确认 `agy --version` 和 `agy models` 正常返回。Linux 用户可直接查看[桌面版步骤](docs/getting-started.md#linux)或 [Docker 部署示例](docs/getting-started.md#docker)。
 2. **安装插件**：通过 AstrBot 安装插件 ZIP 包，或将文件直接放入实体目录 `data/plugins/astrbot_plugin_agy_cli`；完成后重载插件并刷新 WebUI。
 3. **添加模型服务商**：打开 AstrBot WebUI「模型提供商 → 对话模型 → 新增服务商」，选择 **`agy_cli_chat_completion`**（Antigravity CLI），点击拉取或填写模型名（支持自动剥离 `--effort` 思考挡位后缀，如 `-high`），保存并启用。
 4. **验证运行状态**：在聊天窗口发送几轮对话，或由管理员发送 `/agy status` 查看受管 Provider、暖进程池、熔断器与 MCP 白名单状态。
@@ -87,7 +87,7 @@
 
 ## 使用须知与已知限制
 
-- **平台与环境**　OneBot v11 沿用 AstrBot 的 `aiocqhttp` 适配器。NapCat、Linux 和其他平台尚未实测。遇到引用图片或语音问题，请查看[媒体排查指南](docs/faq.md#onebot-media)。
+- **平台与环境**　OneBot v11 沿用 AstrBot 的 `aiocqhttp` 适配器。Linux 下的 OneBot v11 消息投递和 NapCat 尚未实测。[Docker 同容器测试](docs/getting-started.md#docker)已验证重建后免登录、读图、暖会话、权限切换和 Bridge，容器内的真实平台消息投递仍待验证。引用图片或语音问题见[媒体排查指南](docs/faq.md#onebot-media)。
 - **建议关闭流式输出**：建议在 AstrBot 中关闭「流式输出（`streaming_response`）」使用，以完整启用工具前过渡句推送（涉及图片或附件的轮次即使开启流式也会自动缓冲并完成整段内部路径脱敏后再交付）。
 - **Windows 冷启动黑框**：允许 `agy` CLI 后台自动更新时，冷启动可能会弹出黑色命令行窗口并抢占焦点。插件默认开启「禁止 agy CLI 后台自动更新」开关，详见[更新设置与排错说明](docs/getting-started.md#6-已知限制与排错说明)。
 

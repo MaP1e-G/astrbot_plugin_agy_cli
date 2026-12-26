@@ -12,11 +12,11 @@
 
 | 依赖项 | 最低要求 | 说明 |
 |---|---|---|
-| **操作系统** | Windows 10 / 11 | **目前仅支持 Windows 环境**，尚未在 Linux / macOS 上测试 |
+| **操作系统** | Windows 10 / 11 或 Linux | 已测试 [Arch Linux x86_64 桌面版](#linux)和 [Docker 同容器部署](#docker)，macOS 尚未验证 |
 | **消息平台** | QQ 官方机器人或 [OneBot v11](#onebot11) | 支持 `qq_official`、`qq_official_webhook` 与 `aiocqhttp`。OneBot 群聊实测使用 LLBot |
 | **AstrBot** | `4.24.0` ～ `4.30+` | 已在 AstrBot Desktop `4.30.3` 和 `4.30.5` 上实测。OneBot v11 群聊使用 `4.30.5` 和 LLBot 验证。`4.30+` 支持从宿主 `temp` 还原超长静态原图 |
 | **Python** | `3.12+` | 直接复用 AstrBot 内置 Python 环境，**无需安装任何额外第三方运行时依赖** |
-| **Antigravity CLI (`agy`)** | 支持 headless `stream-json` | 需已在宿主机完成登录（建议验证 `agy --version` 与 `agy models`） |
+| **Antigravity CLI (`agy`)** | 支持 headless `stream-json` | 使用运行 AstrBot 的账户登录。Docker 用户请在容器内登录并验证 |
 
 在终端验证 `agy` CLI 已就绪：
 
@@ -25,7 +25,64 @@ agy --version
 agy models
 ```
 
-如果 `agy models` 能正常列出可用模型列表，说明 CLI 路径与登录态已准备完毕。
+命令成功只说明当前终端可用 `agy`。安装插件后，还需要在 AstrBot 的 **模型提供商** 页面刷新模型列表，确认能拉取到多款模型——如果列表里只显示你手动填写的那一个模型，往往说明后台查询失败并回退到了配置值。
+
+<a id="linux"></a>
+### Linux 桌面版验证步骤
+
+实测组合为 **Arch Linux x86_64 + AstrBot Desktop 4.30.5（内置 Python 3.12.12）+ `agy 1.6.4`**。
+
+> **说明**：请使用包含 Linux 适配改动的插件 ZIP 包（已发布的 `v1.4.2` 正式包不含这批改动）。
+
+1. **在桌面账户下验证 CLI**：使用启动 AstrBot 的**同一个桌面账户**打开终端。若 `agy` 安装在默认用户目录，运行以下命令（路径不同请自行替换）：
+
+   ```bash
+   "$HOME/.local/bin/agy" --version
+   "$HOME/.local/bin/agy" login --status
+   "$HOME/.local/bin/agy" models
+   ```
+
+2. **如未登录则先完成授权**：若上一步提示未登录，就在当前桌面终端执行 `"$HOME/.local/bin/agy" login`，完成授权后重新列出模型。实测同一账户在 SSH 与桌面会话中可能看到不同的登录状态，请始终以启动 AstrBot 的环境为准。
+3. **安装插件并核对路径**：按下方步骤安装插件，默认保持 `executable=auto` 即可。如未自动发现程序，可用 `command -v agy` 或 `realpath "$HOME/.local/bin/agy"` 查出展开后的绝对路径并填入插件设置。使用禁搜策略时，运行账户需能读取并执行原生 ELF，详见[禁搜条件](configuration.md#session-permissions)。
+4. **验证对话与重启保活**：选定模型后先问「13 × 7 等于多少」，收到 `91` 后再问「把上次的结果加 6」，预期得到 `97`。最后完全退出并重新打开 AstrBot Desktop，再次刷新模型列表，确认登录态仍然有效。
+
+> 桌面测试覆盖用户登录后的运行环境。无人登录的系统服务仍待验证。
+
+<a id="docker"></a>
+### Docker 同容器部署
+
+在 **Linux x86_64、Docker 29.10.2、`soulter/astrbot:v4.30.5` 默认账户（UID 0）和 agy 1.6.4** 上，首次启动和重建后的自动化测试均通过。测试覆盖插件加载、登录保持、模型枚举、读图、暖会话、权限切换、Bridge 和禁搜。非 root 运行、容器内管理页交互和真实平台消息投递仍待验证。
+
+**已有 AstrBot 容器**请先备份，保留原来的数据挂载、账户和端口。把下面的 CLI 挂载和登录卷合并到原部署配置，登录卷目标应为容器内的 `$HOME/.gemini`。直接改用示例里的新数据卷，会看到一套空白配置。
+
+**新建实例**可用以下示例。先准备好本地镜像、匹配架构的 Linux 原生 `agy` 和包含 Linux 适配的插件 ZIP。请使用空闲的容器名、卷名和端口。示例将 AstrBot 管理端口绑定到宿主机回环地址，CLI 以只读方式挂载。测试时使用的是同一路径下的 CLI 副本。[Docker 挂载说明](https://docs.docker.com/engine/storage/bind-mounts/) · [端口说明](https://docs.docker.com/engine/network/port-publishing/)
+
+```bash
+AGY_BIN="$(realpath "$HOME/.local/bin/agy")"
+docker run -d --name astrbot-agy --pull=never \
+  --security-opt=no-new-privileges:true \
+  -p 127.0.0.1:6185:6185 \
+  -e ASTRBOT_ROOT=/AstrBot -e HOME=/tmp/agy-home \
+  -e AGY_CLI_DISABLE_AUTO_UPDATE=true \
+  --mount "type=bind,src=$AGY_BIN,dst=/usr/local/bin/agy,readonly" \
+  --mount type=volume,src=astrbot-agy-data,dst=/AstrBot/data,volume-nocopy \
+  --mount type=volume,src=astrbot-agy-login,dst=/tmp/agy-home/.gemini,volume-nocopy \
+  soulter/astrbot:v4.30.5
+```
+
+首次登录请在自己的终端完成。确保容器能访问登录和模型服务。登录卷含账号凭据，请为每个实例单独保留，避免挂载整个宿主机主目录或分享授权码。
+
+```bash
+docker exec astrbot-agy agy --version
+docker exec astrbot-agy sh -c 'chmod 700 "$HOME/.gemini"'
+docker exec -it astrbot-agy agy login --no-browser
+docker exec astrbot-agy agy login --status
+docker exec astrbot-agy agy models
+```
+
+1. 在 Docker 所在机器打开 [AstrBot WebUI](http://127.0.0.1:6185/)，按下文安装插件并[配置对话模型](#provider)。`executable` 可保持 `auto`，也可填容器内的 `/usr/local/bin/agy`。先刷新模型列表，再测试两轮对话。
+2. 重建时沿用两个[命名卷](https://docs.docker.com/engine/storage/volumes/)、账户和 `HOME`。数据卷保存 AstrBot 的配置和插件，登录卷保存 agy 状态。重建后只需再运行上面最后两条命令验证登录和模型列表。升级 CLI 时在宿主机更新二进制，再重建容器。
+3. 容器内的 AGY 观测台只监听自身的 `127.0.0.1`。普通桥接网络下，单独映射 `18765` 无法从宿主机打开观测台。排查步骤见 [Docker 常见问题](faq.md#docker)。
 
 ---
 
@@ -51,6 +108,7 @@ agy models
 ```
 
 - **AstrBot Desktop (Windows)** 默认数据目录通常为 `%USERPROFILE%\.astrbot\data\plugins\astrbot_plugin_agy_cli`。
+- **AstrBot Desktop (Linux)** 实测目录为 `~/.astrbot/data/plugins/astrbot_plugin_agy_cli`。自定义数据目录时请使用实际路径。
 
 ### 方式 B：Windows 本地开发目录联接
 
@@ -91,7 +149,7 @@ mklink /J "%USERPROFILE%\.astrbot\data\plugins\astrbot_plugin_agy_cli" "%CD%"
 
 进入 **「插件 → Antigravity CLI Provider → 配置」**。插件在 WebUI 中把设置项按功能分成了 7 组，底部另有 1 个只读指引（完整列表见[配置参考](configuration.md)），初次上手重点关注以下几项即可：
 
-- **`executable`**：默认 `"auto"`，自动探测 `PATH` 与 `%LOCALAPPDATA%\agy\bin\agy.exe`；若安装在非默认路径可填绝对路径。
+- **`executable`**：默认为 `"auto"`，优先探测 `PATH`，未命中时 Windows 回退检查 `%LOCALAPPDATA%\agy\bin\agy.exe`、Linux 回退检查 `~/.local/bin/agy`；也可直接填写绝对路径。
 - **`workspace_dir`**：留空时默认使用 `<plugin_data_dir>/workspace` 作为隔离工作区。**切勿指向 AstrBot `data/` 或业务代码目录**（插件会校验工作区根目录仅允许 `.media_cache` 和 `.agents`，脏目录会拒绝启动）。
 - **`send_pre_tool_progress`**：默认开启（`true`）。**建议在 AstrBot 中保持关闭「流式输出（`streaming_response`）」使用本插件**：关闭流式输出可完整启用模型调用工具前的即时过渡句引用回复（涉及图片或附件的轮次即使开启流式也会自动缓冲并做整段路径脱敏后交付）。
 - **`enabled_mcp_servers`**：默认 `[]`（最小权限，禁用全部 MCP）。如需启用内置的 Google Lens 识图或 MemeWiki 热梗词典，请按 [MCP 扩展指南](../mcp_servers/README.md) 配置 `.agents/mcp_config.json` 后在此白名单中添加 `google_lens`、`memewiki`。
@@ -114,7 +172,14 @@ mklink /J "%USERPROFILE%\.astrbot\data\plugins\astrbot_plugin_agy_cli" "%CD%"
 
 ## 6. 已知限制与排错说明
 
-- **支持范围**　Windows 下已验证 QQ 官方机器人及 OneBot v11 的 LLBot 群聊。NapCat、Linux 和其他平台尚未实测。
+| 实测环境 | 已验证 | 待验证 |
+| --- | --- | --- |
+| Windows · AstrBot Desktop | QQ 官方机器人、OneBot v11 的 LLBot 群聊与引用媒体 | NapCat |
+| Arch Linux x86_64 · AstrBot Desktop | QQ 官方机器人私聊、群聊、主动回复、权限切换、引用图片及附件 | OneBot v11 消息投递、其他发行版 |
+| Docker · AstrBot 与 agy 同容器 | 重建后免登录、读图、暖会话、权限收紧与恢复、Bridge 和禁搜 | 非 root 账户、管理页交互、真实平台消息投递 |
+
+- **升级前备份与回退**：升级前建议先备份当前可用的插件 ZIP、插件配置与插件数据。如新版无法启动，先停用插件，重装上一份在本机验证过的 ZIP（必要时一并恢复对应配置和数据），重载后重新检查模型列表即可。Linux 首次试用尚无旧包时，直接切回原对话服务商并停用插件，**切勿通过删除 CLI 登录目录来排障**。
+
 - **Windows 冷启动弹出黑框或抢占焦点**：
   - 允许 `agy` CLI 后台自动更新时，冷启动可能会触发更新器，导致短暂弹出黑框并抢占焦点。「运行环境与模型默认」中的「禁止 agy CLI 后台自动更新」默认开启。
   - 该开关只影响插件启动的 `agy` 进程，不影响你在终端里手动运行 `agy`；如果你平时只通过插件使用，请记得定期在终端执行一次 `agy update`。

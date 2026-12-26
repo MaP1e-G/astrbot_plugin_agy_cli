@@ -8,7 +8,7 @@
       "executable": {
         "description": "agy 可执行文件路径",
         "type": "string",
-        "hint": "填 \"auto\" 自动探测 PATH 与 Windows 默认安装路径（%LOCALAPPDATA%\\agy\\bin\\agy.exe），或填写绝对路径。",
+        "hint": "填 \"auto\" 优先搜索 PATH，未命中时 Windows 检查 %LOCALAPPDATA%\\agy\\bin\\agy.exe、Linux 检查 ~/.local/bin/agy；也可直接填写绝对路径。",
         "default": "auto"
       },
       "disable_auto_update": {

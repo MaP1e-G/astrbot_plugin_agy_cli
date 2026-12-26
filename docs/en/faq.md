@@ -13,7 +13,26 @@ If this is your first time configuring permissions for shared groups or open pri
 
 ### Why can my terminal list models while AstrBot cannot find `agy`?
 
-First, make sure you run `agy --version` and `agy models` under the **same Windows account that runs AstrBot**. If your terminal lists models there, open the plugin settings (gear icon) under **Runtime & Model Defaults**, set `executable` to the absolute path of `agy.exe`, and save. After reload, run `/agy status` to confirm your target model loaded, then send a test text message.
+First, make sure you run `agy --version` and `agy models` under the **same account and runtime environment that start AstrBot**. If that terminal lists models, open the plugin settings (gear icon) under **Runtime & Model Defaults**, set `executable` to the binary's absolute path (use `(Get-Command agy.exe).Source` in Windows PowerShell or `command -v agy` on Linux), save, reload the plugin, and refresh the model list.
+
+### The Linux desktop can chat, but SSH reports that I am signed out. Should I sign in again?
+
+**No — keep your desktop session signed in and do not sign out to fix an SSH prompt.** In testing, SSH and desktop sessions for the same user can observe different sign-in states. Run `agy login --status` in a desktop terminal, then refresh models and send a test message in AstrBot; as long as the desktop session works, no re-authentication is needed (note that setting an absolute path only resolves executable discovery). See the [Linux desktop checks](getting-started.md#linux).
+
+<a id="docker"></a>
+### Why are models or sign-in missing after recreating the Docker container?
+
+Run these checks on the Docker host for the [single-container example](getting-started.md#docker). Substitute your container name if needed.
+
+```bash
+docker exec astrbot-agy sh -c 'id -u && echo "$HOME" && command -v agy'
+docker exec astrbot-agy agy login --status
+docker exec astrbot-agy agy models
+```
+
+- If the executable is missing, check the host binary path, execute permissions and read-only mount. Use the container path in plugin settings. A binary installed only with `docker cp` needs copying again after recreation.
+- If sign-in is lost, compare the UID, `HOME` and sign-in volume mount with the previous deployment. If plugin settings also disappeared, check that the original data volume is still mounted at `/AstrBot/data`. Keep the old volumes while troubleshooting.
+- If only the Observatory is unreachable, check which port you opened. AstrBot WebUI uses `6185`. The Observatory listens on container loopback at `18765` by default. Administrators can check service status in chat with `/agy status`. Keep logs containing conversations private.
 
 ### Why aren't permission policies in the plugin settings gear?
 
@@ -44,7 +63,7 @@ Check AstrBot logs or filter the local call logs by **Blocked**, then match the 
 
 | Symptom or block reason | Check first |
 | --- | --- |
-| Missing model or unverified executable | Select a model. Use `agy.exe` on Windows. On Linux, select the native ELF binary or a symlink to it and check that the AstrBot account can execute both the binary and Python. |
+| Missing model or unverified executable | Select an explicit model; use `agy.exe` on Windows, or on Linux point to the native ELF binary (or a symlink to it) and confirm the AstrBot account can **read and execute** the binary and execute Python |
 | Page access conflict | Under **Web & tools**, deny both **Web search** and **Web page access** |
 | Sandbox or custom hook conflict | Search denial is not supported in this combination. Keep every protection your deployment requires and evaluate compatibility in an isolated test environment |
 | `search_init` or startup verification timeout | Record the CLI version, requested model, and error reason; verify the actual startup model and workspace, then retry in a test chat |

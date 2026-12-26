@@ -21,7 +21,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Python-3.12%2B-3776ab?style=flat-square" alt="Python 3.12+">
   <img src="https://img.shields.io/badge/AstrBot-4.24.0%20~%204.30%2B-52675c?style=flat-square" alt="AstrBot 4.24.0 to 4.30+">
-  <img src="https://img.shields.io/badge/Platform-Windows%20Only-0078d4?style=flat-square" alt="Windows Only">
+  <img src="https://img.shields.io/badge/Platform-Windows%20%2B%20Linux-0078d4?style=flat-square" alt="Windows + Linux">
   <img src="https://img.shields.io/badge/Adapter-QQBot%20%2B%20OneBot%20v11-12b7f5?style=flat-square" alt="QQBot + OneBot v11">
   <img src="https://img.shields.io/badge/Dependencies-Zero%20Extra-2e7d32?style=flat-square" alt="Zero Extra Dependencies">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-52675c?style=flat-square" alt="MIT License"></a>
@@ -35,7 +35,7 @@
 > To prevent long conversations from failing on a short message after a restart or warm-session eviction, the plugin now supports [automatic cold-replay trimming](docs/en/usage.md#long-chat) when main-chat provenance and round boundaries can be verified: on hard-limit overflow, it omits complete older rounds while keeping the current input intact and leaving AstrBot history untouched. Inspect original vs. retained sizes and omitted rounds under **Input size** in the call logs — no new settings or AstrBot Core patch required.<br>
 > Manage [permission policies](docs/en/configuration.md#session-permissions), [standby prewarming](docs/en/usage.md#standby), and [chat debounce](docs/en/usage.md#warm) independently under **Extensions → AGY CLI**, and inspect startup reasons, wait times, and `agy` context checkpoints in the call logs.<br>
 > **Upgrade notes**: Standby prewarming and debounce are off by default. New installs keep idle warm sessions for 2 hours (upgrades preserve your saved timeout). Background CLI auto-updates are disabled by default — run `agy update` manually from time to time.<br>
-> **Windows** supports the official QQ Bot adapter and [OneBot v11](docs/en/getting-started.md#onebot11). Group chat was tested with LLBot on AstrBot Desktop 4.30.5.<br>
+> **New on this branch**: Verified the official QQ Bot adapter on [Arch Linux Desktop](docs/en/getting-started.md#linux) and Windows, plus [OneBot v11](docs/en/getting-started.md#onebot11) group chats with LLBot on Windows. Use a plugin build that includes these changes.<br>
 > [Quick Start](docs/en/getting-started.md) · [Changelog](CHANGELOG_en.md) · [MCP Servers Guide](mcp_servers/README.md)
 
 ## Where to start
@@ -78,7 +78,7 @@ The built-in text-only and text+image templates disable native `agy` web search 
 
 ## Quick start
 
-1. **Prepare `agy` CLI**: Ensure the official `agy` CLI is installed and signed in on the host (`agy --version` and `agy models` succeed in your terminal).
+1. **Prepare the `agy` CLI**. Sign in under the account and environment running AstrBot. Check that `agy --version` and `agy models` succeed. On Linux, follow the [desktop steps](docs/en/getting-started.md#linux) or the [Docker example](docs/en/getting-started.md#docker).
 2. **Install the plugin**: Install the plugin ZIP through AstrBot, or copy the files into a regular `data/plugins/astrbot_plugin_agy_cli` directory. Reload the plugin and refresh the WebUI.
 3. **Add the Chat Provider**: In AstrBot WebUI go to **Model Providers → Chat Completion → Add Provider**, select **`agy_cli_chat_completion`** (Antigravity CLI), fetch or enter a model slug (effort suffixes like `-high` are parsed automatically), save, and enable it.
 4. **Verify**: Send a few chat turns, or run `/agy status` as an admin to inspect managed providers, warm processes, circuit breaker state, and the MCP allowlist.
@@ -87,7 +87,7 @@ See [Quick Start](docs/en/getting-started.md) for full setup, effort-tier overri
 
 ## Scope & Known Limitations
 
-- **Platform coverage** — OneBot v11 uses AstrBot’s `aiocqhttp` adapter. NapCat, Linux and other platforms remain untested. See [media troubleshooting](docs/en/faq.md#onebot-media) for quoted images and voice messages.
+- **Platform coverage** — OneBot v11 uses AstrBot's `aiocqhttp` adapter. OneBot v11 delivery on Linux and NapCat remain untested. [Docker tests](docs/en/getting-started.md#docker) verified sign-in persistence, image reading, warm sessions, policy changes and Bridge after container recreation. Real messaging platform delivery in Docker still needs testing. See [media troubleshooting](docs/en/faq.md#onebot-media) for quoted images and voice messages.
 - **Disable streaming recommended**: Keep AstrBot streaming (`streaming_response`) turned off so immediate pre-tool progress messages stay active (turns involving images or attachments automatically buffer and sanitize full replies even when streaming is enabled).
 - **Windows console flashes**: Allowing `agy` CLI background auto-updates can briefly pop up a console window and steal focus during cold starts. By default, the plugin disables background auto-updates for plugin-managed `agy` processes. See [update settings and troubleshooting](docs/en/getting-started.md#6-known-limitations-and-troubleshooting).
 
