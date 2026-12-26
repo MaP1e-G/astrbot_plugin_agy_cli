@@ -519,6 +519,7 @@ async def test_provider_binds_active_event_for_pre_tool_progress_and_skips_state
     store = FreshConfigStore(
         FreshRuntimeConfig.from_mapping(
             {
+                "executable": "agy",
                 "workspace_dir": str(tmp_path / "ws"),
                 "send_pre_tool_progress": True,
                 "max_concurrent_requests": 3,
@@ -603,7 +604,13 @@ async def test_provider_binds_active_event_for_pre_tool_progress_and_skips_state
     clear_active_llm_event()
 
     # 3. Disabled switch skips event push completely
-    store.update({"workspace_dir": str(tmp_path / "ws"), "send_pre_tool_progress": False})
+    store.update(
+        {
+            "executable": "agy",
+            "workspace_dir": str(tmp_path / "ws"),
+            "send_pre_tool_progress": False,
+        }
+    )
     ev.sent_messages.clear()
     bind_active_llm_event((ev.unified_msg_origin,), ev, reply_with_quote=True)
     off_resp = await provider.text_chat(prompt="go2", session_id=ev.unified_msg_origin)

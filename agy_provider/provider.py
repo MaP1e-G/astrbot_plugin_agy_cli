@@ -16,14 +16,13 @@ from astrbot.api import logger
 from astrbot.api.provider import LLMResponse, Provider
 from astrbot.core.message.message_event_result import MessageChain
 
-from . import native_turn
+from . import cli_exec, native_turn
 from .attachment_sources import acquire_attachment_sources, release_attachment_sources
 from .bridge_context import BridgeContext, consume_context
 from .cli_exec import (
     build_subprocess_env,
     kill_process_tree,
     resolve_agy_command,
-    windows_no_window_kwargs,
 )
 from .config import (
     AgyProviderError,
@@ -178,12 +177,11 @@ def _default_data_dir() -> Path:
 async def _default_models_runner(
     cmd: list[str], env: dict[str, str], timeout: float
 ) -> tuple[int, str, str]:
-    proc = await asyncio.create_subprocess_exec(
+    proc = await cli_exec.spawn_managed_process(
         *cmd,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         env=env,
-        **windows_no_window_kwargs(),
     )
     try:
         stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)

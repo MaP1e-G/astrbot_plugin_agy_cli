@@ -21,7 +21,7 @@ from astrbot.api import logger
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.provider.entities import LLMResponse
 
-from . import bridge_tools, search_guard
+from . import bridge_tools, cli_exec, search_guard
 from .attachment_notices import NoticeIndex
 from .attachments import ProactiveAttachment, TurnAttachmentManager
 from .bridge_context import BridgeChatIdentity, BridgeContext
@@ -40,7 +40,6 @@ from .cli_exec import (
     build_subprocess_env,
     kill_process_tree,
     resolve_agy_command,
-    windows_no_window_kwargs,
 )
 from .config import (
     DEFAULT_MODEL_EFFORT_SENTINEL,
@@ -414,6 +413,9 @@ class AgyProcessPool:
                 await asyncio.wait_for(asyncio.shield(sp.stderr_task), timeout=timeout)
 
     async def _kill_process_tree(self, proc: Any) -> None:
+        if isinstance(proc, cli_exec.LinuxProcess):
+            await kill_process_tree(proc)
+            return
         if getattr(proc, "returncode", None) is not None:
             return
         if self._kill_process_tree_fn is not None:
@@ -462,6 +464,8 @@ class AgyProcessPool:
             await self._run_shielded(self._terminate_handle(sp))
             raise
         finally:
+            if isinstance(sp.proc, cli_exec.LinuxProcess):
+                sp.proc.close_pipes()
             if sp.stderr_task is not None:
                 sp.stderr_task.cancel()
                 await asyncio.gather(sp.stderr_task, return_exceptions=True)
@@ -902,7 +906,7 @@ class AgyProcessPool:
             )
 
         try:
-            launch = self._process_factory or asyncio.create_subprocess_exec
+            launch = self._process_factory or cli_exec.spawn_managed_process
             subprocess_options = (
                 {}
                 if self._process_factory
@@ -910,7 +914,6 @@ class AgyProcessPool:
                     "stdin": asyncio.subprocess.PIPE,
                     "stdout": asyncio.subprocess.PIPE,
                     "stderr": asyncio.subprocess.PIPE,
-                    **windows_no_window_kwargs(),
                 }
             )
             proc = await launch(

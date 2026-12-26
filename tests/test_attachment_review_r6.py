@@ -131,7 +131,7 @@ async def test_cancel_running_ffprobe_terminates_and_waits_for_process(
     closing = asyncio.Event()
     release_close = asyncio.Event()
     processes = []
-    original_spawn = asyncio.create_subprocess_exec
+    original_spawn = attachments.cli_exec.spawn_managed_process
     original_kill = attachments.kill_process_tree
     monkeypatch.setattr(attachments.shutil, "which", lambda name: "review-ffprobe")
 
@@ -157,7 +157,7 @@ async def test_cancel_running_ffprobe_terminates_and_waits_for_process(
         await release_close.wait()
         await original_kill(proc)
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(attachments.cli_exec, "spawn_managed_process", spawn)
     monkeypatch.setattr(attachments, "kill_process_tree", kill)
 
     async def run():

@@ -1626,6 +1626,7 @@ async def test_concurrent_cold_starts_respect_max_warm_processes_and_ttl_reaps_s
     store = RuntimeConfigStore(
         PluginRuntimeConfig.from_mapping(
             {
+                "executable": "agy",
                 "workspace_dir": str(tmp_path / "ttl_ws"),
                 "idle_ttl_seconds": 10,
                 "max_warm_processes": 4,
@@ -1689,7 +1690,9 @@ async def test_reset_overlapping_terminate_keeps_pool_permanently_closed(
         return proc
 
     store = RuntimeConfigStore(
-        PluginRuntimeConfig.from_mapping({"workspace_dir": str(tmp_path / "ws")})
+        PluginRuntimeConfig.from_mapping(
+            {"executable": "agy", "workspace_dir": str(tmp_path / "ws")}
+        )
     )
     pool = AgyProcessPool(
         store,
@@ -1939,6 +1942,7 @@ async def test_warm_session_settings_files_are_pruned_while_active_sessions_pres
     store = RuntimeConfigStore(
         PluginRuntimeConfig.from_mapping(
             {
+                "executable": "agy",
                 "workspace_dir": str(tmp_path / "ws"),
                 "max_warm_processes": 1,
             }

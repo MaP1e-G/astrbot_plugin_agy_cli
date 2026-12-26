@@ -21,7 +21,8 @@ from urllib.parse import urlsplit
 
 from astrbot.api import logger
 
-from .cli_exec import kill_process_tree, windows_no_window_kwargs
+from . import cli_exec
+from .cli_exec import kill_process_tree
 from .config import MultimodalAttachmentConfig
 from .media import ActiveAttachmentLeases, AttachmentTooLarge, download_attachment
 
@@ -357,7 +358,7 @@ async def _ffprobe_duration(path: Path) -> float | None:
     if not executable:
         return None
     spawn = asyncio.create_task(
-        asyncio.create_subprocess_exec(
+        cli_exec.spawn_managed_process(
             executable,
             "-v",
             "error",
@@ -369,7 +370,6 @@ async def _ffprobe_duration(path: Path) -> float | None:
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
-            **windows_no_window_kwargs(),
         )
     )
 
@@ -379,11 +379,11 @@ async def _ffprobe_duration(path: Path) -> float | None:
             proc = await spawn
         except Exception:
             return
-        if proc.returncode is None:
+        if proc.returncode is None or isinstance(proc, cli_exec.LinuxProcess):
             await kill_process_tree(proc)
             # The shared helper suppresses its exit-wait timeout. A return from
             # it does not prove Windows has released the staged file handle.
-            if proc.returncode is None:
+            if proc.returncode is None and not isinstance(proc, cli_exec.LinuxProcess):
                 await proc.wait()
 
     try:
