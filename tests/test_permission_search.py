@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -386,8 +387,12 @@ def test_version_probe_is_advisory_and_cached_by_binary(tmp_path, monkeypatch, c
     monkeypatch.setattr(guard.subprocess, "run", probe)
     assert guard.verified_executable(str(binary)) == str(binary)
     assert not caplog.text
+    # Rapid same-size rewrites can share a timestamp on Windows. Model distinct upgrades.
+    mtime = binary.stat().st_mtime_ns
     for content in (b"new", b"unknown", b"exit", b"timeout"):
         binary.write_bytes(content)
+        mtime += 2_000_000_000
+        os.utime(binary, ns=(mtime, mtime))
         for _ in range(2):
             assert guard.verified_executable(str(binary)) == str(binary)
     assert len(calls) == 5
