@@ -318,11 +318,34 @@ class _FakeProviderManager:
             self.curr_provider_inst = self.provider_insts[0]
 
 
+@pytest.fixture
+def purge_plugin_modules():
+    """Keep the hot reload local to this test, including when initialization fails."""
+    import sys
+
+    def snapshot():
+        return {
+            name: module
+            for name, module in sys.modules.copy().items()
+            if name in ("main", "agy_provider") or name.startswith("agy_provider.")
+        }
+
+    def purge():
+        for name in snapshot():
+            sys.modules.pop(name, None)
+
+    original = snapshot()
+    try:
+        yield purge
+    finally:
+        purge()
+        sys.modules.update(original)
+
+
 async def test_plugin_cold_start_multi_model_hot_reload_and_disable_enable(
-    tmp_path: Path,
+    tmp_path: Path, purge_plugin_modules
 ) -> None:
     import importlib
-    import sys
 
     from astrbot.api.event import AstrMessageEvent, filter
     from astrbot.api.star import Context
@@ -370,8 +393,7 @@ async def test_plugin_cold_start_multi_model_hot_reload_and_disable_enable(
     assert "agy_cli_chat_completion" not in provider_cls_map
     assert "agy_1" not in pm.inst_map and "agy_2" not in pm.inst_map
 
-    for mod_name in [k for k in list(sys.modules) if k == "main" or k.startswith("agy_provider")]:
-        sys.modules.pop(mod_name, None)
+    purge_plugin_modules()
 
     reloaded_main = importlib.import_module("main")
     new_star = reloaded_main.Main(
