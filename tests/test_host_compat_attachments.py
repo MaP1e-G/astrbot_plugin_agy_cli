@@ -652,7 +652,8 @@ class TestHostAttachments(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(consume_attachment_sources("group"), (("File", path),))
             self.assertEqual(consume_attachment_sources("group"), ())
 
-        await asyncio.gather(request("C:/temp/one.txt"), request("C:/temp/two.txt"))
+        root = Path(_HOST_ROOT.name)
+        await asyncio.gather(request(str(root / "one.txt")), request(str(root / "two.txt")))
 
     async def test_attachment_only_provenance_and_cold_replay(self):
         """Real empty-caption serialization and per-instance remote converter observation."""
