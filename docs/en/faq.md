@@ -22,7 +22,7 @@ First, make sure you run `agy --version` and `agy models` under the **same accou
 <a id="docker"></a>
 ### Why are models or sign-in missing after recreating the Docker container?
 
-Run these checks on the Docker host for the [single-container example](getting-started.md#docker). Substitute your container name if needed.
+Run these checks on the Docker host for the [single-container example](getting-started.md#docker) (substitute your own container name if different):
 
 ```bash
 docker exec astrbot-agy sh -c 'id -u && echo "$HOME" && command -v agy'
@@ -30,9 +30,9 @@ docker exec astrbot-agy agy login --status
 docker exec astrbot-agy agy models
 ```
 
-- If the executable is missing, check the host binary path, execute permissions and read-only mount. Use the container path in plugin settings. A binary installed only with `docker cp` needs copying again after recreation.
-- If sign-in is lost, compare the UID, `HOME` and sign-in volume mount with the previous deployment. If plugin settings also disappeared, check that the original data volume is still mounted at `/AstrBot/data`. Keep the old volumes while troubleshooting.
-- If only the Observatory is unreachable, check which port you opened. AstrBot WebUI uses `6185`. The Observatory listens on container loopback at `18765` by default. Administrators can check service status in chat with `/agy status`. Keep logs containing conversations private.
+- **Executable not found**: Check the host binary path, execute permissions, and read-only mount, and make sure plugin settings use the container path (`/usr/local/bin/agy` or `auto`). A binary placed only with `docker cp` must be copied again after recreation or switched to a read-only bind mount.
+- **Sign-in lost**: Compare the UID, `HOME`, and sign-in volume target before and after recreation. If plugin settings also disappeared, verify that `/AstrBot/data` still mounts the original data volume, and keep old volumes intact while troubleshooting.
+- **Only the Observatory is unreachable**: Separate AstrBot WebUI (`6185`) from AGY Observatory (`18765`) — the Observatory listens only on container loopback by default. Administrators can run `/agy status` in chat to inspect service health, and should never expose conversation logs publicly.
 
 ### Why aren't permission policies in the plugin settings gear?
 
@@ -257,7 +257,7 @@ Suppose a warm process handled a call at noon, timed out at 2 pm, and a new stan
 
 **Redact screenshots before sharing.** The event table uses a stable session reference and a masked suffix of up to six characters. IDs of six characters or fewer are fully masked. The reference can link multiple requests. Call logs can still contain full session IDs, policy names, and any chat content you chose to record. Keep the database private and the viewer off the public internet.
 
-**Upgrades and rollback.** The plugin adds an event table to the existing `logs/call_logs.db`. Disabling logging stops writes and closes the listener while preserving the database. Version 1.4.1 can still read and write calls and ignores the extra table. Events during a rollback are never backfilled. Keep the database in place. For a backup, disable the plugin first and copy the entire `logs/` folder from the plugin data directory.
+**Upgrades and rollback**: The plugin adds an event table inside the existing `logs/call_logs.db`. Disabling logging stops writes and closes the listener while preserving existing data. Rolling back to `v1.4.1` or `v1.4.2` still reads and writes calls normally (older versions ignore the extra table, and events during a rollback are never backfilled) — no need to delete the database. For a backup, disable the plugin first and copy the entire `logs/` folder from the plugin data directory.
 
 <a id="caption-calls"></a>
 ### How many calls did one image trigger, and where did the time go?

@@ -4,7 +4,7 @@
 
 # Configuration Reference
 
-The tables below show **v1.4.2** defaults (upgrades preserve your saved settings). If you are looking for recommended setups or troubleshooting steps first, start with [setup examples](usage.md) and the [FAQ](faq.md).
+The tables below show **v1.5.0** defaults (upgrades preserve your saved settings). If you are looking for recommended setups or troubleshooting steps first, start with [setup examples](usage.md) and the [FAQ](faq.md).
 
 Plugin-level settings combined with per-model overrides set the **upper bound** of available capabilities (saving plugin settings triggers a hot reload). On top of that, independent [session permissions](#session-permissions) let you tighten capabilities per AstrBot configuration profile, taking effect from the next request after saving.
 

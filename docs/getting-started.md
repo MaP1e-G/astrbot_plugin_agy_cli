@@ -32,7 +32,7 @@ agy models
 
 实测组合为 **Arch Linux x86_64 + AstrBot Desktop 4.30.5（内置 Python 3.12.12）+ `agy 1.6.4`**。
 
-> **说明**：请使用包含 Linux 适配改动的插件 ZIP 包（已发布的 `v1.4.2` 正式包不含这批改动）。
+> **版本要求**：Linux 桌面版与 Docker 同容器支持从 **`v1.5.0`** 起提供（更早版本如 `v1.4.2` 不含此能力）。
 
 1. **在桌面账户下验证 CLI**：使用启动 AstrBot 的**同一个桌面账户**打开终端。若 `agy` 安装在默认用户目录，运行以下命令（路径不同请自行替换）：
 
@@ -51,11 +51,10 @@ agy models
 <a id="docker"></a>
 ### Docker 同容器部署
 
-在 **Linux x86_64、Docker 29.10.2、`soulter/astrbot:v4.30.5` 默认账户（UID 0）和 agy 1.6.4** 上，首次启动和重建后的自动化测试均通过。测试覆盖插件加载、登录保持、模型枚举、读图、暖会话、权限切换、Bridge 和禁搜。非 root 运行、容器内管理页交互和真实平台消息投递仍待验证。
+在 **Linux x86_64、Docker 29.10.2、`soulter/astrbot:v4.30.5` 默认账户（UID 0）和 `agy 1.6.4`** 环境下，首次启动与重建后的自动化测试均已通过，覆盖插件加载、登录保持、模型枚举、读图、暖会话、权限切换、Bridge 和禁搜。非 root 运行、容器内管理页交互与真实平台消息投递仍待验证。
 
-**已有 AstrBot 容器**请先备份，保留原来的数据挂载、账户和端口。把下面的 CLI 挂载和登录卷合并到原部署配置，登录卷目标应为容器内的 `$HOME/.gemini`。直接改用示例里的新数据卷，会看到一套空白配置。
-
-**新建实例**可用以下示例。先准备好本地镜像、匹配架构的 Linux 原生 `agy` 和包含 Linux 适配的插件 ZIP。请使用空闲的容器名、卷名和端口。示例将 AstrBot 管理端口绑定到宿主机回环地址，CLI 以只读方式挂载。测试时使用的是同一路径下的 CLI 副本。[Docker 挂载说明](https://docs.docker.com/engine/storage/bind-mounts/) · [端口说明](https://docs.docker.com/engine/network/port-publishing/)
+- **已有 AstrBot 容器**：请先备份，并保留原有的数据挂载、账户与端口，只需把下面的 CLI 挂载和登录卷合并到原配置中（登录卷挂载目标为容器内的 `$HOME/.gemini`）。切勿直接改用示例里的新数据卷，否则会启动出一套空白配置。
+- **新建实例**：先准备好本地镜像（若尚未拉取，先运行 `docker pull soulter/astrbot:v4.30.5`）、与容器架构匹配的 Linux 原生 `agy` 二进制，以及 `v1.5.0+` 插件 ZIP 包，并确认容器名、卷名与端口均未被占用。下方示例将 AstrBot 管理端口仅绑定到宿主机回环地址，并以只读方式挂载 CLI（自动化测试在相同容器路径下使用的是 CLI 副本）。参考：[Docker 绑定挂载](https://docs.docker.com/engine/storage/bind-mounts/) · [端口发布说明](https://docs.docker.com/engine/network/port-publishing/)
 
 ```bash
 AGY_BIN="$(realpath "$HOME/.local/bin/agy")"
@@ -70,30 +69,30 @@ docker run -d --name astrbot-agy --pull=never \
   soulter/astrbot:v4.30.5
 ```
 
-首次登录请在自己的终端完成。确保容器能访问登录和模型服务。登录卷含账号凭据，请为每个实例单独保留，避免挂载整个宿主机主目录或分享授权码。
+首次登录请在自己的私有终端中完成，并确保容器可访问登录与模型服务。登录卷保存账号凭据，请为每个实例单独保留，不要挂载整个宿主机主目录，也不要泄露授权链接或授权码：
 
 ```bash
 docker exec astrbot-agy agy --version
 docker exec astrbot-agy sh -c 'chmod 700 "$HOME/.gemini"'
-docker exec -it astrbot-agy agy login --no-browser
+docker exec -it astrbot-agy sh -c 'umask 077; exec agy login --no-browser'
 docker exec astrbot-agy agy login --status
 docker exec astrbot-agy agy models
 ```
 
-1. 在 Docker 所在机器打开 [AstrBot WebUI](http://127.0.0.1:6185/)，按下文安装插件并[配置对话模型](#provider)。`executable` 可保持 `auto`，也可填容器内的 `/usr/local/bin/agy`。先刷新模型列表，再测试两轮对话。
-2. 重建时沿用两个[命名卷](https://docs.docker.com/engine/storage/volumes/)、账户和 `HOME`。数据卷保存 AstrBot 的配置和插件，登录卷保存 agy 状态。重建后只需再运行上面最后两条命令验证登录和模型列表。升级 CLI 时在宿主机更新二进制，再重建容器。
-3. 容器内的 AGY 观测台只监听自身的 `127.0.0.1`。普通桥接网络下，单独映射 `18765` 无法从宿主机打开观测台。排查步骤见 [Docker 常见问题](faq.md#docker)。
+1. 在 Docker 宿主机打开 [AstrBot WebUI](http://127.0.0.1:6185/)，按下文安装插件并[配置对话模型](#provider)。`executable` 保持 `auto` 或填写容器内路径 `/usr/local/bin/agy` 均可；先刷新模型列表，再测试两轮连续对话。
+2. 重建容器时沿用两个[命名卷](https://docs.docker.com/engine/storage/volumes/)、同一账户和 `HOME`（数据卷保存 AstrBot 配置与插件，登录卷保存 `agy` 登录态）。重建后只需再执行上面最后两条命令确认登录态与模型列表；升级 `agy` CLI 时，先在宿主机更新二进制，再重建容器使其挂载到新文件。
+3. 容器内的 AGY 观测台默认仅监听容器自身的 `127.0.0.1`。在普通桥接网络下，仅映射 `18765` 端口无法从宿主机打开观测台。排查步骤见 [Docker 常见问题](faq.md#docker)。
 
 ---
 
 <a id="onebot11"></a>
 ### 使用 OneBot v11 接入 QQ
 
-1. 在 AstrBot 的「机器人」里添加或启用 OneBot v11（`aiocqhttp`）。在 LLBot 设置反向 WebSocket，填入该实例的连接地址，按需配置一致的令牌。消息上报格式选择数组。若已能在 AstrBot 收到消息，可直接进入下一步。
-2. 确认要测试的群聊或私聊映射到了使用 AGY 模型的配置文件。切换平台实例后请重新核对会话映射和「AGY CLI → 权限策略 → 配置绑定」。默认共享会话时，同群成员共享暖会话，工具权限按当前发送者重新核验。
-3. 在测试群 @ 机器人问一道算术题，再引用自己发的图片并 @ 提问。需要测试主动回复时，参照[引用图片和语音排查](faq.md#onebot-media)。
+1. 在 AstrBot 的「机器人」页面添加或启用 OneBot v11（`aiocqhttp`），在 LLBot 中配置指向该实例的反向 WebSocket 地址与一致的令牌，消息上报格式选择 **数组**（若 AstrBot 已能正常收到消息，可直接跳至下一步）。
+2. 确认目标群聊或私聊已映射到使用 AGY 模型的配置文件。切换机器人实例后，请重新核对会话映射与「AGY CLI → 权限策略 → 配置绑定」。在默认共享会话的群聊中，同群成员共用暖进程，但工具权限仍按当前发言人重新核验。
+3. 在测试群 @ 机器人问一道算术题，再引用自己发送的图片并 @ 提问；如需验证群聊主动回复下的引用图片与语音，详见[媒体排查指南](faq.md#onebot-media)。
 
-插件沿用宿主连接，无需再填一份 OneBot 地址或令牌。我们在 Windows 的 AstrBot Desktop 4.30.5 上用 LLBot 验证了群聊、引用图片、文件与语音。其他实现提供的媒体字段可能不同。部分语音格式需要 AstrBot 后端能从 PATH 启动 FFmpeg。
+插件直接复用宿主连接，无需重复填写 OneBot 地址或令牌。已在 Windows 的 AstrBot Desktop 4.30.5 上用 LLBot 实测群聊、引用图片、文件与语音；其他 OneBot 实现提供的媒体字段可能略有差异，部分语音格式需要 AstrBot 后端能从 `PATH` 调用 FFmpeg。
 
 ## 2. 安装插件
 

@@ -32,7 +32,7 @@ This only confirms that `agy` works in your current terminal. After installing t
 
 Verified on **Arch Linux x86_64 + AstrBot Desktop 4.30.5 (bundled Python 3.12.12) + `agy 1.6.4`**.
 
-> **Note**: Use a plugin ZIP that includes the Linux changes (the published `v1.4.2` release package predates them).
+> **Version requirement**: Linux desktop and single-container Docker support starts in **`v1.5.0`** (earlier releases such as `v1.4.2` predate it).
 
 1. **Verify the CLI in the desktop account**: Open a terminal under the **same desktop account** that runs AstrBot. For a default user install, run the commands below (adjust the path if installed elsewhere):
 
@@ -49,13 +49,12 @@ Verified on **Arch Linux x86_64 + AstrBot Desktop 4.30.5 (bundled Python 3.12.12
 > Desktop tests covered a signed-in session. Unattended system services still need testing.
 
 <a id="docker"></a>
-### Run AstrBot and agy in one Docker container
+### Run AstrBot and `agy` in one Docker container
 
-Automated tests passed on first start and after recreation with **Linux x86_64, Docker 29.10.2, `soulter/astrbot:v4.30.5` under its default account (UID 0), and agy 1.6.4**. Tests covered plugin loading, sign-in persistence, model discovery, image reading, warm sessions, policy changes, Bridge and search restrictions. Non-root operation, dashboard interactions and delivery through a real messaging platform still need testing in Docker.
+Automated tests passed on first start and after container recreation on **Linux x86_64, Docker 29.10.2, `soulter/astrbot:v4.30.5` under its default account (UID 0), and `agy 1.6.4`**, covering plugin loading, sign-in persistence, model discovery, image reading, warm sessions, policy changes, Bridge, and search restrictions. Non-root operation, dashboard interactions, and delivery through a real messaging platform still need testing in Docker.
 
-**Existing deployment** — Back up your data and keep the original AstrBot data mount, account and ports. Add the CLI mount and sign-in volume to your existing configuration. Mount the sign-in volume at `$HOME/.gemini` inside the container. Switching to the example's fresh data volume would give you a blank configuration.
-
-**New instance** — Prepare the local image, a native Linux `agy` binary for the container architecture and a plugin ZIP with Linux support. Pick unused container and volume names and an available port. The example binds the AstrBot dashboard to host loopback and mounts the CLI read-only. The tests used a copy of the binary at the same container path. [Docker bind mounts](https://docs.docker.com/engine/storage/bind-mounts/) · [Port publishing](https://docs.docker.com/engine/network/port-publishing/)
+- **Existing deployment**: Back up your data first and keep your original AstrBot data mount, account, and ports. Merge only the CLI bind mount and sign-in volume into your existing setup, mounting the sign-in volume at `$HOME/.gemini` inside the container. Switching to the fresh data volume in the example below will start a blank AstrBot configuration.
+- **New instance**: Prepare the local image (run `docker pull soulter/astrbot:v4.30.5` first if it is not pulled yet), a native Linux `agy` binary matching the container architecture, and a `v1.5.0+` plugin ZIP, using unused container/volume names and a free port. The example binds AstrBot's dashboard to host loopback only and mounts the CLI read-only (automated tests used a copy of the binary at the same container path). Reference: [Docker bind mounts](https://docs.docker.com/engine/storage/bind-mounts/) · [Port publishing](https://docs.docker.com/engine/network/port-publishing/)
 
 ```bash
 AGY_BIN="$(realpath "$HOME/.local/bin/agy")"
@@ -70,30 +69,30 @@ docker run -d --name astrbot-agy --pull=never \
   soulter/astrbot:v4.30.5
 ```
 
-Complete the first sign-in in your own terminal. The container needs network access to the sign-in and model services. Keep the credentials volume private to this instance. Leave the host home directory unmounted and keep authorization codes private.
+Complete the first sign-in in your own private terminal, ensuring the container can reach the sign-in and model endpoints. Keep the credentials volume dedicated to this instance, do not mount the entire host home directory, and keep authorization links and codes private:
 
 ```bash
 docker exec astrbot-agy agy --version
 docker exec astrbot-agy sh -c 'chmod 700 "$HOME/.gemini"'
-docker exec -it astrbot-agy agy login --no-browser
+docker exec -it astrbot-agy sh -c 'umask 077; exec agy login --no-browser'
 docker exec astrbot-agy agy login --status
 docker exec astrbot-agy agy models
 ```
 
-1. On the Docker host, open the [AstrBot dashboard](http://127.0.0.1:6185/), install the plugin as described below and [configure a chat model](#provider). Leave `executable` set to `auto` or use the container path `/usr/local/bin/agy`. Refresh the model list and try a two-turn conversation.
-2. Reuse both [named volumes](https://docs.docker.com/engine/storage/volumes/), the account and `HOME` when recreating the container. The data volume holds AstrBot settings and plugins. The sign-in volume holds agy state. Repeat just the last two commands above to check sign-in and model discovery. To upgrade the CLI, update the host binary and recreate the container.
-3. The AGY Observatory listens on `127.0.0.1` inside the container. Publishing port `18765` alone cannot expose it to the host on a standard bridge network. See the [Docker FAQ](faq.md#docker).
+1. On the Docker host, open the [AstrBot dashboard](http://127.0.0.1:6185/), install the plugin as described below, and [configure a chat model](#provider). Leave `executable` as `auto` or set it to `/usr/local/bin/agy`, refresh the model list, and run a two-turn chat test.
+2. When recreating the container, reuse both [named volumes](https://docs.docker.com/engine/storage/volumes/), the same account, and `HOME` (the data volume holds AstrBot settings and plugins; the sign-in volume holds `agy` credentials). After recreation, run just the last two commands above to verify sign-in and model discovery. To upgrade `agy`, update the host binary and recreate the container so the bind mount points to the new binary.
+3. The AGY Observatory listens on `127.0.0.1` inside the container by default. Publishing port `18765` alone will not make it reachable from the host on a standard bridge network. See the [Docker FAQ](faq.md#docker).
 
 ---
 
 <a id="onebot11"></a>
 ### Connect QQ through OneBot v11
 
-1. In AstrBot, add or enable a OneBot v11 bot (`aiocqhttp`). Point the reverse WebSocket connection in LLBot at the address for that instance. Match the tokens if configured and select array messages. Skip this step if AstrBot already receives events.
-2. Check that the target group or private chat maps to an AstrBot profile using an AGY model. After switching bot instances, check both the session mapping and the policy binding under AGY CLI. In shared group sessions, members share a warm process and tool authorization is checked for the current sender.
-3. Mention the bot in a test group and ask a simple question. Then quote an image you sent and mention the bot again. See [quoted images and voice messages](faq.md#onebot-media) to test proactive replies.
+1. In AstrBot, add or enable a OneBot v11 bot (`aiocqhttp`), point LLBot's reverse WebSocket to that instance's address with a matching token if configured, and choose **array** message reporting (skip this step if AstrBot already receives events).
+2. Confirm that the target group or private chat maps to an AstrBot profile using an AGY model. After switching bot instances, recheck both session mappings and policy bindings under **AGY CLI**. In shared group sessions, members share a warm process while tool permissions are re-verified for each active speaker.
+3. Mention the bot in a test group with a quick arithmetic question, then quote an image you sent and mention the bot again. For proactive group replies with quoted images or voice messages, see [media troubleshooting](faq.md#onebot-media).
 
-The plugin uses the host connection. Enter the OneBot address and token only in the platform settings. We tested LLBot group chats, quoted images, files and voice messages on AstrBot Desktop 4.30.5 for Windows. Other implementations may supply different media fields. Some voice formats require FFmpeg on the AstrBot backend’s PATH.
+The plugin reuses the host connection — enter the OneBot address and token only in AstrBot's platform settings. Group chats, quoted images, files, and voice messages were verified with LLBot on Windows AstrBot Desktop 4.30.5; other OneBot implementations may expose different media fields, and some voice formats require FFmpeg on the AstrBot backend's `PATH`.
 
 ## 2. Install the Plugin
 
