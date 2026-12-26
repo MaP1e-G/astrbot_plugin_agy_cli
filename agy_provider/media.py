@@ -25,6 +25,7 @@ from urllib.request import url2pathname
 
 import aiohttp
 from astrbot.api import logger
+from yarl import URL
 
 from .security import atomic_write_bytes
 
@@ -365,6 +366,82 @@ def _is_definitive_ssrf_error(exc: BaseException) -> bool:
             return True
         cur = getattr(cur, "__cause__", None) or getattr(cur, "__context__", None)
     return False
+
+
+class AttachmentTooLarge(ValueError):
+    """A proactive media response exceeded the configured input budget."""
+
+
+class _AttachmentResolver(_SafeResolver):
+    """Allow local OneBot servers only at the address supplied by the adapter."""
+
+    def __init__(self, origin: URL) -> None:
+        super().__init__()
+        self._endpoint = (origin.raw_host, origin.port)
+
+    def check_address(self, host: str, port: int, address: str) -> None:
+        ip = _normalize_ip(ipaddress.ip_address(address))
+        if (host, port) != self._endpoint and not ip.is_global:
+            raise _BlockedTargetError("Blocked local attachment redirect")
+
+    async def resolve(
+        self, host: str, port: int = 0, family: socket.AddressFamily = socket.AF_UNSPEC
+    ):
+        records = await super().resolve(host, port, family)
+        for record in records:
+            self.check_address(host, port, record["host"])
+        return records
+
+
+async def download_attachment(url: str, target: Path, max_bytes: int) -> None:
+    """Stream to a caller-owned scratch file. Never log a signed media URL."""
+    current = URL(url)
+    resolver = _AttachmentResolver(current)
+    try:
+        async with aiohttp.ClientSession(
+            connector=aiohttp.TCPConnector(resolver=resolver, force_close=True),
+            trust_env=False,
+            cookie_jar=aiohttp.DummyCookieJar(),
+            auto_decompress=False,
+            headers={"Accept-Encoding": "identity"},
+            timeout=aiohttp.ClientTimeout(total=60),
+        ) as session:
+            for _ in range(_MAX_HTTP_REDIRECTS + 1):
+                endpoint = _parse_and_check_http_url(str(current))
+                if (
+                    current.raw_user is not None
+                    or current.raw_password is not None
+                    or endpoint is None
+                ):
+                    raise ValueError("Invalid attachment target")
+                host, port, literal = endpoint
+                if literal:  # aiohttp bypasses its resolver for literal IPs.
+                    resolver.check_address(host, port, host)
+                async with session.get(current, allow_redirects=False) as response:
+                    if response.status in _REDIRECT_STATUSES:
+                        location = response.headers.get("Location")
+                        if not location:
+                            raise ValueError("Missing attachment redirect")
+                        next_url = current.join(URL(location))
+                        if current.scheme == "https" and next_url.scheme != "https":
+                            raise ValueError("Insecure attachment redirect")
+                        current = next_url
+                        continue
+                    if response.status != 200:
+                        raise ValueError("Attachment unavailable")
+                    if (response.content_length or 0) > max_bytes:
+                        raise AttachmentTooLarge
+                    remaining = max_bytes
+                    with target.open("xb") as stream:
+                        async for chunk in response.content.iter_chunked(65536):
+                            remaining -= len(chunk)
+                            if remaining < 0:
+                                raise AttachmentTooLarge
+                            stream.write(chunk)
+                    return
+            raise ValueError("Too many attachment redirects")
+    finally:
+        await resolver.close()
 
 
 class _DefinitiveFetchRejectError(Exception):

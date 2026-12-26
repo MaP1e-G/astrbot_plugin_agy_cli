@@ -375,7 +375,7 @@ async def test_end_to_end_enabled_provider_turn_http_api_and_ui(
                 assert resp_html.status == 200
                 assert "text/html" in resp_html.headers.get("Content-Type", "")
                 html = await resp_html.text()
-                assert "AGY Call Logs" in html
+                assert "AGY Observatory" in html
 
             # 2. GET /api/status
             async with client.get(f"{base_url}/api/status?window=24h") as resp_status:

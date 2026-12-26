@@ -4,7 +4,7 @@
 
 # Configuration Reference
 
-The tables below show **v1.4.2** defaults (upgrades preserve your saved settings). If you are looking for recommended setups or troubleshooting steps first, start with [setup examples](usage.md) and the [FAQ](faq.md).
+The tables below show **v1.5.0** defaults (upgrades preserve your saved settings). If you are looking for recommended setups or troubleshooting steps first, start with [setup examples](usage.md) and the [FAQ](faq.md).
 
 Plugin-level settings combined with per-model overrides set the **upper bound** of available capabilities (saving plugin settings triggers a hot reload). On top of that, independent [session permissions](#session-permissions) let you tighten capabilities per AstrBot configuration profile, taking effect from the next request after saving.
 
@@ -20,7 +20,9 @@ If the plugin is enabled but that sidebar entry is missing, check how the plugin
 
 > **Read these conditions and caveats before using Text chat or Image chat**:
 >
-> - **Prerequisites**: Both templates disable native `agy` web search by default. For this to work today, your setup must simultaneously use Windows `agy.exe`, specify an explicit model name, deny **Web page access**, keep CLI `--sandbox` off, and have no custom `.agents/hooks.json` in the workspace (keep any sandbox or custom hooks your deployment requires). Newly released models need no allowlist updates. This guard has been tested on `agy 1.5.30`; a different or unreadable CLI version only logs a warning in AstrBot.
+> - **Prerequisites**: Both templates disable native search by default. Select an explicit model, deny **Web page access**, leave CLI sandbox mode off, and ensure the workspace has no custom `.agents/hooks.json` (keep any sandbox or existing hooks your deployment requires — those combinations do not support search denial yet).
+> - **Executable**: Use `agy.exe` on Windows. On Linux, the account running AstrBot must be able to **read and execute** the native `agy` ELF binary (symlinks to it are supported; shell wrappers are not) and execute the Python interpreter so the denial hook can run.
+> - **Reference versions**: Tested on `1.5.30` (Windows) and `1.6.4` (Arch Linux); newly released models need no allowlist updates. A different or unreadable CLI version only logs a warning, while runtime checks still run before sending.
 > - **Runtime verification**: **Preview** validates static settings only. On a cold start, before sending any chat text, the plugin verifies the internal agent, exact requested model name, and working directory reported by the CLI, and it re-verifies the agent definition and hook file before every send. Any failed check pauses that turn. Note that if a future CLI release keeps the same startup protocol while changing tool filtering or hook behavior, these checks may not detect it — retest search denial in a test chat after upgrading `agy`.
 > - **Known implementation boundaries**: The plugin allows only required native reading tools in the internal agent allowlist and uses a hook to deny `search_web`. Because the CLI does not expose an independently verifiable final tool list, tests on `agy 1.5.30` with `gemini-4-hydrogen-high` showed the model still listing `manage_task` even with an empty allowlist (the plugin does not separately restrict that tool, and its execution capability remains unverified).
 > - **Other network paths**: If the hook process crashes unexpectedly, search may still go through; choosing **Inherit** explicitly allows native search. Denying **Web page access** only blocks direct URL reads, and neither setting stops authorized third-party tools from making their own network requests.
@@ -66,7 +68,7 @@ Plugin settings in the AstrBot WebUI are organized into **7 collapsible groups p
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `executable` | `string` | `"auto"` | Path to the `agy` binary. `"auto"` probes `PATH` and Windows `%LOCALAPPDATA%\agy\bin\agy.exe`, or specify an absolute path. |
+| `executable` | `string` | `"auto"` | Set an absolute path or use `"auto"` to search `PATH` first. The fallback is `%LOCALAPPDATA%\agy\bin\agy.exe` on Windows and `~/.local/bin/agy` on Linux. |
 | `disable_auto_update` | `bool` | `true` | Prevents plugin-launched `agy` processes from auto-updating in the background by setting [`AGY_CLI_DISABLE_AUTO_UPDATE=true`](https://antigravity.google/docs/cli/troubleshooting/) on chat, model-listing, and version-check subprocesses without altering host or system environment variables. Turning it off inherits the host environment. Allowing background updates can briefly pop up a console window and steal focus on Windows cold starts; if you only use `agy` through this plugin, run `agy update` manually from time to time. |
 | `workspace_dir` | `string` | `""` | Fixed working directory (`cwd`) for `agy` subprocesses. Blank defaults to `<plugin_data_dir>/workspace`. Only `.media_cache` and `.agents` are allowed in the root; never point at AstrBot `data/` or business folders. |
 | `default_effort` | `string` | `""` | Global default `--effort` tier: `""` (model default), `low`, `medium`, `high`, `xhigh`, or `max`. Automatically avoids conflicts with model-name suffixes and falls back if unsupported. |
@@ -124,6 +126,8 @@ Host tools with the `admin` policy are blocked for every member in group chats. 
 
 ### Local Call Logs & Viewer (`call_log`)
 
+After enabling logging, open [AGY Observatory](http://127.0.0.1:18765/) on the machine running AstrBot. Run `/agy status` to find a custom port. **Calls**, **Processes**, and **Sessions** share this address. You can [trace retirements](faq.md#session-observatory) with every content recording option turned off.
+
 Open any new call entry and check **Permissions & capabilities** to see its policy name, source, revision, and effective media/web/search/attachment permissions; search-restricted calls also display startup verification or warm-process recheck results. The native MCP allowlist, Bridge candidates, and Agent allowlist show what the plugin configured for that turn (the CLI itself does not expose final tool definitions) — check **Tool events** below to confirm which tools actually ran and what they returned.
 
 - **Event references and caption sources** follow the call log master switch. When AstrBot supplies a valid message trace ID, the plugin uses the first 12 hex characters of its SHA-256 hash as the event reference. You can [find calls from the same event](faq.md#caption-calls) even with content recording off. Blocked calls can show the caption source but omit the event reference, wake flag, and elapsed time before the call.
@@ -133,15 +137,15 @@ Open any new call entry and check **Permissions & capabilities** to see its poli
 
 | Key | Type | Default | Valid Range / Fallback | Description |
 |---|---|---|---|---|
-| `call_log_enabled` | `bool` | `false` | boolean | **Master switch**: when enabled, asynchronously persists `agy` CLI call details to `<plugin_data_dir>/logs/call_logs.db` (SQLite WAL) and starts the local read-only Web viewer. When disabled, **no database file is created/written and no port is bound**, with zero hot-path overhead. |
+| `call_log_enabled` | `bool` | `false` | boolean | Starts the local read-only viewer and writes calls and warm session events asynchronously to `<plugin_data_dir>/logs/call_logs.db` (SQLite WAL). Disabling it stops recording and closes the listener while keeping the database. |
 | `call_log_port` | `int` | `18765` | `1024..65535` (invalid falls back to `18765`) | Listening port for the local Web viewer. Bind address is hardcoded to `127.0.0.1` and never exposed on `0.0.0.0`. |
 | `call_log_record_prompt` | `bool` | `true` | boolean | Sub-toggle (effective when `call_log_enabled=true`): records the exact full `agy stdin` prompt (unredacted) and a single-line preview. When `false`, prompt text is not stored (`stdin_prompt=None`, empty preview), keeping only character counts. |
 | `call_log_record_response` | `bool` | `true` | boolean | Sub-toggle (effective when `call_log_enabled=true`): records the final response text, pre-tool progress segments, and a preview. When `false`, response text is not stored, keeping only character counts. |
 | `call_log_record_tools` | `bool` | `true` | boolean | Sub-toggle (effective when `call_log_enabled=true`): records internal tool/MCP call traces (tool name, MCP server, state, argument/error detail, elapsed time) and `stderr` lines. When `false`, trace details and `stderr` are omitted while lightweight counters (`tool_call_count` / `tool_error_count`) are still kept. |
 | `call_log_record_thinking` | `bool` | `true` | boolean | Sub-toggle (effective when `call_log_enabled=true`): records `thinking` / `reasoning` text emitted in the model stream. When `false`, thinking text is not persisted. |
 | `call_log_record_raw_contexts` | `bool` | `false` | boolean | Sub-toggle (effective when `call_log_enabled=true`): additionally stores the normalized AstrBot `system_prompt` and full `messages` snapshot (images stored as metadata/truncated URL summaries without multi-MB base64 blobs). After successful cold-replay trimming, this snapshot still retains the full host input including omitted history; rejected oversized requests are never saved. Disabled by default to save disk space. |
-| `call_log_max_records` | `int` | `2000` | `>= 50` (invalid falls back to `2000`) | Maximum number of call log records retained in SQLite; oldest records are pruned automatically once exceeded. |
-| `call_log_retention_days` | `int` | `14` | `>= 0` (invalid falls back to `14`; `0` disables age-based expiry) | Maximum retention age in days before old records are pruned automatically; `0` prunes strictly by `call_log_max_records`. |
+| `call_log_max_records` | `int` | `2000` | `>= 50` (invalid falls back to `2000`) | Maximum number of calls. Warm session events have a separate limit of twice this value (4,000 by default). Each table drops its oldest records first. |
+| `call_log_retention_days` | `int` | `14` | `>= 0` (invalid falls back to `14`) | Age limit in days for calls and events. Set to `0` to disable age-based expiry. Both count limits still apply. |
 
 Filter by **Blocked** in the viewer to inspect requests stopped before sending and group captions skipped by policy. Search `search_init` to locate search-guard startup failures, or `revision=3` to filter by policy revision. Even with raw context logging enabled, blocked entries keep only diagnostic metadata (model, provider, reason, policy revision, and timing) while omitting session IDs, chat content, and CLI output. Blocked calls count toward total requests but are excluded from success rates, warm/cold ratios, and average latency; requests that reach the model and return a normal reply follow regular logging rules.
 

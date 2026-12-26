@@ -21,21 +21,21 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Python-3.12%2B-3776ab?style=flat-square" alt="Python 3.12+">
   <img src="https://img.shields.io/badge/AstrBot-4.24.0%20~%204.30%2B-52675c?style=flat-square" alt="AstrBot 4.24.0 to 4.30+">
-  <img src="https://img.shields.io/badge/Platform-Windows%20Only-0078d4?style=flat-square" alt="Windows Only">
-  <img src="https://img.shields.io/badge/Adapter-QQBot%20Only-12b7f5?style=flat-square" alt="QQBot Only">
+  <img src="https://img.shields.io/badge/Platform-Windows%20%2B%20Linux-0078d4?style=flat-square" alt="Windows + Linux">
+  <img src="https://img.shields.io/badge/Adapter-QQBot%20%2B%20OneBot%20v11-12b7f5?style=flat-square" alt="QQBot + OneBot v11">
   <img src="https://img.shields.io/badge/Dependencies-Zero%20Extra-2e7d32?style=flat-square" alt="Zero Extra Dependencies">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-52675c?style=flat-square" alt="MIT License"></a>
 </p>
 
 ## 将官方 `agy` CLI 原生接入 AstrBot
 
-`astrbot_plugin_agy_cli` 将官方 Antigravity CLI（`agy`）的 headless `stream-json` 协议桥接为 AstrBot 原生 Chat Provider（`agy_cli_chat_completion`）。它复用本地已登录的 `agy` 身份与多模型能力，无需中转反代，零额外第三方运行时依赖，兼容 AstrBot `4.24.0` 至 `4.30+`（含 AstrBot 4.30.3 实测验证）。
+`astrbot_plugin_agy_cli` 将官方 Antigravity CLI（`agy`）的 headless `stream-json` 协议桥接为 AstrBot 原生 Chat Provider（`agy_cli_chat_completion`）。它复用本地已登录的 `agy` 身份与多模型能力，无需中转反代，零额外第三方运行时依赖，兼容 AstrBot `4.24.0` 至 `4.30+`（已在 AstrBot Desktop `4.30.3`、`4.30.5` 及 Docker 容器实测验证）。
 
-> **当前版本 v1.4.2**<br>
-> 针对重启或暖会话回收后长对话「只发一句话也超限」的问题，插件现已在确认主聊天来源与轮次边界的前提下支持[冷重放自动精简](docs/usage.md#long-chat)：仅在触发写入硬上限时按整轮省略最早的历史，完整保留本轮输入且不改动 AstrBot 聊天记录；在调用日志的「输入大小」中即可核对精简前后的字节数与省略轮数，无需新增配置或修改 AstrBot Core。<br>
-> 现在可以在「扩展功能 → AGY CLI」里分别管理[权限策略](docs/configuration.md#session-permissions)、[进程预热](docs/usage.md#standby)和[会话防抖](docs/usage.md#warm)；调用日志也能查看每次启动原因、等待耗时以及 `agy` 上下文压缩事件。<br>
-> **升级提醒**：进程预热和会话防抖默认关闭；新装暖会话空闲超时默认为 2 小时（升级会保留你已保存的值）。插件默认禁用 `agy` CLI 后台自动更新，请记得定期在终端执行 `agy update`。<br>
-> **支持范围**：当前仅支持 **Windows** 环境与 **QQBot**（官方 QQ 机器人适配器），尚未在 Linux 或其他消息平台上测试。<br>
+> **当前版本 v1.5.0**<br>
+> - **Linux 原生支持与 Docker 同容器部署**：现已支持 [Arch Linux 桌面版](docs/getting-started.md#linux)（QQ 官方机器人实测）与 [Docker 同容器部署](docs/getting-started.md#docker)（验证重建免登录、读图、暖会话、权限切换、Bridge 与禁搜），带来 Linux 独立进程组安全回收与原生 ELF 禁搜校验。<br>
+> - **OneBot v11 适配与主动回复媒体补全**：声明支持 `aiocqhttp`（已在 Windows 使用 LLBot 实测群聊、引用图片、文件与语音），补齐群聊主动回复的一级引用图片与远端音视频有界直连下载。<br>
+> - **AGY 观测台与长对话保护**　观测台分为调用日志、进程监控和会话追踪三个只读视图，可追溯暖会话回收时间与原因。调用日志和进程监控自动刷新时会保留滚动位置与焦点。延续 `v1.4.2` 的[冷重放自动精简](docs/usage.md#long-chat)，降低长对话在重启后反复触发单次输入超限的概率。<br>
+> **升级提醒**：进程预热、会话防抖与 AGY 观测台默认关闭；新装暖会话空闲超时默认为 2 小时（升级会保留你已保存的值）。插件默认禁用 `agy` CLI 后台自动更新，请记得定期在终端执行 `agy update`。<br>
 > [快速开始](docs/getting-started.md) · [更新记录](CHANGELOG.md) · [MCP 扩展指南](mcp_servers/README.md)
 
 ## 我该怎么配？
@@ -46,8 +46,11 @@
 | 让公共群只聊文字、朋友群能看图、私聊走兜底策略 | [跟着示例完成映射、绑定和预览](docs/usage.md#bind) |
 | 需要同时看图和联网，或只放开指定的几个工具 | [选择模板并微调权限](docs/usage.md#choose) |
 | 减少冷启动等待，或控制常驻进程的内存占用 | [按使用频率调整暖会话](docs/usage.md#warm) |
+| 刚才还能续聊，为什么这次换了进程？ | [在 AGY 观测台查看暖会话回收原因](docs/faq.md#session-observatory) |
 | 发一张图却出现多次调用，想知道时间花在哪里 | [用消息关联码核对图说和主聊](docs/faq.md#caption-calls) |
 | 找不到管理页面、禁搜后不回复，或看不懂调用日志 | [常见问题与排查步骤](docs/faq.md) |
+
+**AGY 观测台**默认关闭。在插件设置的「本地调用日志与观测页」中检查原文记录选项后开启，在运行 AstrBot 的电脑上打开 [本机观测台](http://127.0.0.1:18765/)。用「调用日志」看本轮耗时和 Token，用「进程监控」看当前暖会话与预备池，用「会话追踪」查上一次回收的时间和原因。三个页面共用同一个只读服务。
 
 ## 核心亮点
 
@@ -71,11 +74,11 @@
 
 在 **「扩展功能 → AGY CLI」** 中，你可以为不同的 AstrBot 配置文件创建并绑定权限策略，保存前也可以分别预览它在群聊和私聊里的实际生效结果。没有绑定策略的配置文件，以及无法识别来源的调用，都会自动使用兜底策略。
 
-内置的「纯文字」和「图文」模板默认会禁止 `agy` 原生联网搜索。这项禁搜能力目前仅支持 Windows，且不限制你使用新模型。**如果本机 `agy` CLI 版本发生变化，插件只会记录告警；但一旦运行时安全校验失败，仍会暂停聊天以防绕过。** 启用前请先阅读[配置与恢复说明](docs/configuration.md#session-permissions)。
+内置的「纯文字」和「图文」模板默认会禁止 `agy` 原生联网搜索。禁搜已在 Windows 和 Arch Linux 上单独验证，新模型无需添加白名单。**如果本机 `agy` CLI 版本发生变化，插件只会记录告警；但一旦运行时安全校验失败，仍会暂停聊天以防绕过。** 启用前请先阅读[配置与恢复说明](docs/configuration.md#session-permissions)。
 
 ## 开始使用
 
-1. **准备 `agy` CLI**：确认宿主机已安装官方 `agy` CLI 并完成登录（终端运行 `agy --version` 与 `agy models` 可正常返回）。
+1. **准备 `agy` CLI**。在运行 AstrBot 的账户和环境中登录，确认 `agy --version` 和 `agy models` 正常返回。Linux 用户可直接查看[桌面版步骤](docs/getting-started.md#linux)或 [Docker 部署示例](docs/getting-started.md#docker)。
 2. **安装插件**：通过 AstrBot 安装插件 ZIP 包，或将文件直接放入实体目录 `data/plugins/astrbot_plugin_agy_cli`；完成后重载插件并刷新 WebUI。
 3. **添加模型服务商**：打开 AstrBot WebUI「模型提供商 → 对话模型 → 新增服务商」，选择 **`agy_cli_chat_completion`**（Antigravity CLI），点击拉取或填写模型名（支持自动剥离 `--effort` 思考挡位后缀，如 `-high`），保存并启用。
 4. **验证运行状态**：在聊天窗口发送几轮对话，或由管理员发送 `/agy status` 查看受管 Provider、暖进程池、熔断器与 MCP 白名单状态。
@@ -84,7 +87,7 @@
 
 ## 使用须知与已知限制
 
-- **平台与环境范围**：目前仅支持 **Windows** 环境与 **QQBot**（官方 QQ 机器人适配器），尚未在 Linux 或其他消息平台上测试验证。
+- **平台与环境**：OneBot v11 沿用 AstrBot 的 `aiocqhttp` 适配器，已在 Windows 使用 LLBot 实测群聊与引用媒体；Linux 下的 OneBot v11 消息投递与 NapCat 尚未实测。[Docker 同容器测试](docs/getting-started.md#docker)已验证重建后免登录、读图、暖会话、权限切换、Bridge 与禁搜，非 root 账户、容器内管理页交互及真实平台投递仍待验证。引用图片或语音排查见[媒体排查指南](docs/faq.md#onebot-media)。
 - **建议关闭流式输出**：建议在 AstrBot 中关闭「流式输出（`streaming_response`）」使用，以完整启用工具前过渡句推送（涉及图片或附件的轮次即使开启流式也会自动缓冲并完成整段内部路径脱敏后再交付）。
 - **Windows 冷启动黑框**：允许 `agy` CLI 后台自动更新时，冷启动可能会弹出黑色命令行窗口并抢占焦点。插件默认开启「禁止 agy CLI 后台自动更新」开关，详见[更新设置与排错说明](docs/getting-started.md#6-已知限制与排错说明)。
 

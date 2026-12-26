@@ -9,7 +9,7 @@ import threading
 import time
 import uuid
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -71,6 +71,30 @@ CREATE INDEX IF NOT EXISTS idx_call_logs_status ON call_logs(status);
 CREATE INDEX IF NOT EXISTS idx_call_logs_model ON call_logs(model);
 CREATE INDEX IF NOT EXISTS idx_call_logs_provider ON call_logs(provider_id);
 CREATE INDEX IF NOT EXISTS idx_call_logs_session ON call_logs(session_id);
+
+CREATE TABLE IF NOT EXISTS session_events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at REAL NOT NULL,
+    provider_id TEXT NOT NULL,
+    session_ref TEXT NOT NULL,
+    session_tail TEXT NOT NULL,
+    generation TEXT NOT NULL,
+    pool_epoch_ref TEXT NOT NULL,
+    session_order INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    pid INTEGER,
+    turns INTEGER,
+    idle_seconds REAL,
+    reason TEXT,
+    warm_reason TEXT,
+    standby TEXT,
+    initial_use INTEGER NOT NULL,
+    call_id TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_events_session ON session_events(session_ref, seq DESC);
+CREATE INDEX IF NOT EXISTS idx_events_provider ON session_events(provider_id, seq DESC);
+CREATE INDEX IF NOT EXISTS idx_events_call ON session_events(call_id);
+CREATE INDEX IF NOT EXISTS idx_events_created ON session_events(created_at);
 """
 
 # Intentionally excludes all heavy text/blob columns:
@@ -306,6 +330,28 @@ def _coerce_tool_events(value: Any) -> tuple[dict[str, Any], ...] | None:
 
 def _escape_like(term: str) -> str:
     return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+@dataclass(frozen=True, slots=True)
+class SessionEvent:
+    """One observed warm-pool transition. Never include raw keys or request content."""
+
+    created_at: float
+    provider_id: str
+    session_ref: str
+    session_tail: str
+    generation: str
+    pool_epoch_ref: str
+    session_order: int
+    kind: str
+    pid: int | None = None
+    turns: int | None = None
+    idle_seconds: float | None = None
+    reason: str | None = None
+    warm_reason: str | None = None
+    standby: str | None = None
+    initial_use: bool = True
+    call_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -571,6 +617,26 @@ class CallLogStore:
             self._max_records = max(1, int(max_records))
             self._retention_days = max(0, int(retention_days))
 
+    def append_session_event(self, event: SessionEvent) -> int:
+        """A retirement can be persisted even if there are no more calls."""
+        with self._lock, self._require_conn() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO session_events (
+                    created_at, provider_id, session_ref, session_tail, generation,
+                    pool_epoch_ref, session_order, kind, pid, turns, idle_seconds,
+                    reason, warm_reason, standby, initial_use, call_id
+                ) VALUES (
+                    :created_at, :provider_id, :session_ref, :session_tail, :generation,
+                    :pool_epoch_ref, :session_order, :kind, :pid, :turns, :idle_seconds,
+                    :reason, :warm_reason, :standby, :initial_use, :call_id
+                )
+                """,
+                asdict(event),
+            )
+            self._after_write(conn)
+            return int(cur.lastrowid or 0)
+
     def append(self, record: CallLogRecord | Mapping[str, Any]) -> int:
         """Insert a single call record and return its assigned autoincrement seq."""
         rec = record if isinstance(record, CallLogRecord) else CallLogRecord.from_mapping(record)
@@ -679,18 +745,22 @@ class CallLogStore:
                 params,
             )
             seq = int(cur.lastrowid or 0)
-            self._writes_since_prune += 1
-            if self._writes_since_prune >= self._prune_every:
-                self._writes_since_prune = 0
-                self._prune_locked(conn, now=None)
+            self._after_write(conn)
             conn.commit()
             return seq
+
+    def _after_write(self, conn: sqlite3.Connection) -> None:
+        self._writes_since_prune += 1
+        if self._writes_since_prune >= self._prune_every:
+            self._writes_since_prune = 0
+            self._prune_locked(conn, now=None)
 
     def _prune_locked(self, conn: sqlite3.Connection, *, now: float | None) -> int:
         deleted = 0
         current_now = time.time() if now is None else float(now)
         if self._retention_days > 0:
             cutoff = current_now - (self._retention_days * _SECONDS_PER_DAY)
+            conn.execute("DELETE FROM session_events WHERE created_at < ?", (cutoff,))
             cur = conn.execute("DELETE FROM call_logs WHERE created_at < ?", (cutoff,))
             if cur.rowcount and cur.rowcount > 0:
                 deleted += cur.rowcount
@@ -708,6 +778,12 @@ class CallLogStore:
         )
         if cur.rowcount and cur.rowcount > 0:
             deleted += cur.rowcount
+        conn.execute(
+            """DELETE FROM session_events WHERE seq <= (
+                SELECT seq FROM session_events ORDER BY seq DESC LIMIT 1 OFFSET ?
+            )""",
+            (2 * self._max_records,),
+        )
         return deleted
 
     def prune(self, *, now: float | None = None) -> int:
@@ -819,6 +895,144 @@ class CallLogStore:
             },
         }
 
+    def list_sessions(
+        self,
+        *,
+        provider_id: str | None = None,
+        q: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Group only the retained events, including providers no longer installed."""
+        limit = min(200, max(1, limit))
+        offset = min(2**63 - 1, max(0, offset))
+        clauses = []
+        params = []
+        if provider_id:
+            clauses.append("provider_id = ?")
+            params.append(provider_id)
+        if q:
+            pattern = f"%{_escape_like(q)}%"
+            clauses.append("(session_ref LIKE ? ESCAPE '\\' OR session_tail LIKE ? ESCAPE '\\')")
+            params.extend([pattern, pattern])
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        with self._lock:
+            conn = self._require_conn()
+            total = conn.execute(
+                f"SELECT COUNT(DISTINCT session_ref) FROM session_events{where}", params
+            ).fetchone()[0]
+            rows = conn.execute(
+                f"""SELECT provider_id, session_ref, session_tail, seq, created_at, kind, reason
+                    FROM session_events WHERE seq IN (
+                        SELECT MAX(seq) FROM session_events{where} GROUP BY session_ref
+                    ) ORDER BY seq DESC LIMIT ? OFFSET ?""",
+                [*params, limit, offset],
+            ).fetchall()
+            providers = conn.execute(
+                "SELECT DISTINCT provider_id FROM session_events ORDER BY provider_id"
+            ).fetchall()
+        items = [
+            {
+                "provider_id": row["provider_id"],
+                "session_ref": row["session_ref"],
+                "session_tail": row["session_tail"],
+                "latest": {k: row[k] for k in ("seq", "created_at", "kind", "reason")},
+            }
+            for row in rows
+        ]
+        return {
+            "items": items,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "filters": {"providers": [p[0] for p in providers]},
+        }
+
+    def session_events(
+        self,
+        session_ref: str,
+        *,
+        limit: int = 50,
+        before_seq: int | None = None,
+        at_seq: int | None = None,
+    ) -> dict[str, Any] | None:
+        limit = min(200, max(1, limit))
+        cursor = ""
+        params: list[Any] = [session_ref]
+        if before_seq is not None:
+            cursor = "AND e.seq < ?"
+            params.append(before_seq)
+        elif at_seq is not None:
+            cursor = "AND e.seq <= ?"
+            params.append(at_seq)
+        with self._lock:
+            conn = self._require_conn()
+            session = conn.execute(
+                """SELECT session_ref, provider_id, session_tail FROM session_events
+                   WHERE session_ref = ? ORDER BY seq DESC LIMIT 1""",
+                (session_ref,),
+            ).fetchone()
+            if session is None:
+                return None
+            rows = conn.execute(
+                f"""SELECT e.seq, e.created_at, e.generation, e.pid, e.turns, e.idle_seconds,
+                           e.kind, e.reason, e.warm_reason, e.standby,
+                           c.id AS call_id, c.seq AS call_seq, c.status AS call_status
+                    FROM session_events e LEFT JOIN call_logs c
+                    ON c.id = e.call_id AND c.provider_id = e.provider_id
+                       AND c.status != 'blocked' AND c.is_stateless = 0
+                    WHERE e.session_ref = ? {cursor}
+                    ORDER BY e.seq DESC LIMIT ?""",
+                [*params, limit + 1],
+            ).fetchall()
+        items = []
+        for row in rows[:limit]:
+            item = dict(row)
+            call = {k: item.pop("call_" + k) for k in ("id", "seq", "status")}
+            item["call"] = call if call["id"] else None
+            items.append(item)
+        return {
+            "session": dict(session),
+            "items": items,
+            "next_before_seq": items[-1]["seq"] if len(rows) > limit else None,
+        }
+
+    @staticmethod
+    def _session_trace(conn: sqlite3.Connection, call: sqlite3.Row) -> dict[str, Any] | None:
+        if call["is_stateless"] or call["status"] == "blocked" or not call["session_id"]:
+            return None
+        use = conn.execute(
+            """SELECT seq, session_ref, generation, pool_epoch_ref, session_order, kind
+               FROM session_events WHERE call_id = ? AND provider_id = ?
+               AND initial_use = 1 AND kind IN ('warm_hit', 'prewarmed', 'cold_start')
+               ORDER BY seq LIMIT 1""",
+            (call["id"], call["provider_id"]),
+        ).fetchone()
+        if use is None:
+            return None
+        trace = {
+            "session_ref": use["session_ref"],
+            "event_seq": use["seq"],
+            "previous_retirement": None,
+        }
+        if use["kind"] == "warm_hit" or use["session_order"] <= 1:
+            return trace
+        # Look at the immediate predecessor *before* testing its kind. Never skip a gap.
+        prev = conn.execute(
+            """SELECT seq, created_at, kind, reason, generation, pool_epoch_ref, session_order
+               FROM session_events WHERE session_ref = ? AND seq < ? ORDER BY seq DESC LIMIT 1""",
+            (use["session_ref"], use["seq"]),
+        ).fetchone()
+        if (
+            prev is not None
+            and prev["kind"] == "retired"
+            and prev["generation"] != use["generation"]
+            and prev["pool_epoch_ref"] == use["pool_epoch_ref"]
+            and prev["session_order"] + 1 == use["session_order"]
+        ):
+            trace["previous_retirement"] = {k: prev[k] for k in ("seq", "created_at", "reason")}
+        return trace
+
     def get_call(self, call_id: str) -> dict[str, Any] | None:
         """Fetch a full deserialized call log record by its unique call ID."""
         if not call_id:
@@ -830,9 +1044,13 @@ class CallLogStore:
                 f"SELECT {select_cols} FROM call_logs WHERE id = ?",
                 (call_id,),
             ).fetchone()
-        if row is None:
-            return None
-        return _row_to_detail_dict(row)
+            if row is None:
+                return None
+            trace = self._session_trace(conn, row)
+        detail = _row_to_detail_dict(row)
+        if trace:
+            detail["session_trace"] = trace
+        return detail
 
     def get_summary(self, *, window: str = "24h", now: float | None = None) -> dict[str, Any]:
         """Compute aggregate call, status, cache hit, token, and latency metrics."""

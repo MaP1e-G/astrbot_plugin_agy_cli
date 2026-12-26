@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -191,6 +192,8 @@ class CallLogWebServer:
         app.router.add_get("/", self._handle_index)
         app.router.add_get("/api/health", self._handle_health)
         app.router.add_get("/api/status", self._handle_status)
+        app.router.add_get("/api/sessions", self._handle_list_sessions)
+        app.router.add_get("/api/sessions/{session_ref}/events", self._handle_session_events)
         app.router.add_get("/api/calls", self._handle_list_calls)
         app.router.add_get("/api/calls/{call_id}", self._handle_get_call)
         return app
@@ -297,6 +300,44 @@ class CallLogWebServer:
                 "providers": providers_data,
             }
         )
+
+    async def _handle_list_sessions(self, request: web.Request) -> web.StreamResponse:
+        query = request.query
+        payload = await asyncio.to_thread(
+            self._store.list_sessions,
+            provider_id=_strip_or_none(query.get("provider_id")),
+            q=_strip_or_none(query.get("q")),
+            limit=_parse_int_param(query.get("limit"), default=50, minimum=1, maximum=200),
+            offset=_parse_int_param(query.get("offset"), default=0, minimum=0, maximum=2**63 - 1),
+        )
+        return web.json_response(payload)
+
+    async def _handle_session_events(self, request: web.Request) -> web.StreamResponse:
+        ref = request.match_info["session_ref"]
+        if not re.fullmatch("[0-9a-f]{32}", ref):
+            return web.json_response({"error": "not_found"}, status=404)
+        query = request.query
+        cursor = {}
+        for key in ("before_seq", "at_seq"):
+            if key in query:
+                value = query[key]
+                if (
+                    cursor
+                    or len(query.getall(key)) != 1
+                    or not re.fullmatch("[0-9]{1,19}", value)
+                    or not 0 < int(value) < 2**63
+                ):
+                    return web.json_response({"error": "invalid_cursor"}, status=400)
+                cursor[key] = int(value)
+        payload = await asyncio.to_thread(
+            self._store.session_events,
+            ref,
+            limit=_parse_int_param(query.get("limit"), default=50, minimum=1, maximum=200),
+            **cursor,
+        )
+        if payload is None:
+            return web.json_response({"error": "not_found"}, status=404)
+        return web.json_response(payload)
 
     async def _handle_list_calls(self, request: web.Request) -> web.StreamResponse:
         query = request.query

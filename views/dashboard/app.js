@@ -93,8 +93,8 @@ function refresh() {
 
 function warning(reason) {
   const tested = esc(searchSupport.tested_version);
+  if (!tested || reason === "platform") return t("当前平台尚未通过禁搜验证。禁止原生搜索的策略会暂停聊天。", "Search restrictions are unverified on this platform. Policies that deny native search will pause chat.");
   const reasons = {
-    platform: t("当前平台尚未验证。", "This platform is unverified."),
     sandbox: t("尚未验证 CLI 沙箱模式。", "CLI sandbox mode is unverified."),
     missing_model: t("请指定模型，以便启动时核对。", "Select a model so it can be checked on startup."),
     page_access: t("请同时禁止网页读取。", "Deny page access as well."),
@@ -103,8 +103,8 @@ function warning(reason) {
   if (reason === "check_on_start") return t(
     `静态检查通过。发送前还会核对内部 Agent、模型、工作区和保护文件。已实测 agy ${tested}，版本差异仅记入日志。第三方工具仍可能联网。`,
     `Static checks passed. The agent, model, workspace and guard files are checked before sending. Tested with agy ${tested}. Other versions only trigger a log warning. Third-party tools may still access the network.`);
-  const details = t(`禁搜目前支持 Windows，须同时禁止网页读取。暂不支持 CLI 沙箱和已有工作区 Hook。已实测 agy ${tested}，版本差异仅告警。运行时校验失败会暂停该策略下的聊天。`,
-    `Search denial requires Windows with page access disabled. CLI sandbox mode and existing workspace hooks are unsupported. Tested with agy ${tested}. Other versions only trigger a warning. Failed runtime checks pause chat under this policy.`);
+  const details = t(`禁搜须同时禁止网页读取。暂不支持 CLI 沙箱和已有工作区 Hook。已实测 agy ${tested}，版本差异仅告警。运行时校验失败会暂停该策略下的聊天。`,
+    `Search denial requires page access to be disabled. CLI sandbox mode and existing workspace hooks are unsupported. Tested with agy ${tested}. Other versions only trigger a warning. Failed runtime checks pause chat under this policy.`);
   return reasons[reason] ? t("请求将暂停。", "Request blocked. ") + reasons[reason] + " " + details : details;
 }
 const note = text => text ? '<div class="note warn">' + text + '</div>' : "";

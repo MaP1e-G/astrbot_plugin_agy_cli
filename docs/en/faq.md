@@ -13,7 +13,26 @@ If this is your first time configuring permissions for shared groups or open pri
 
 ### Why can my terminal list models while AstrBot cannot find `agy`?
 
-First, make sure you run `agy --version` and `agy models` under the **same Windows account that runs AstrBot**. If your terminal lists models there, open the plugin settings (gear icon) under **Runtime & Model Defaults**, set `executable` to the absolute path of `agy.exe`, and save. After reload, run `/agy status` to confirm your target model loaded, then send a test text message.
+First, make sure you run `agy --version` and `agy models` under the **same account and runtime environment that start AstrBot**. If that terminal lists models, open the plugin settings (gear icon) under **Runtime & Model Defaults**, set `executable` to the binary's absolute path (use `(Get-Command agy.exe).Source` in Windows PowerShell or `command -v agy` on Linux), save, reload the plugin, and refresh the model list.
+
+### The Linux desktop can chat, but SSH reports that I am signed out. Should I sign in again?
+
+**No — keep your desktop session signed in and do not sign out to fix an SSH prompt.** In testing, SSH and desktop sessions for the same user can observe different sign-in states. Run `agy login --status` in a desktop terminal, then refresh models and send a test message in AstrBot; as long as the desktop session works, no re-authentication is needed (note that setting an absolute path only resolves executable discovery). See the [Linux desktop checks](getting-started.md#linux).
+
+<a id="docker"></a>
+### Why are models or sign-in missing after recreating the Docker container?
+
+Run these checks on the Docker host for the [single-container example](getting-started.md#docker) (substitute your own container name if different):
+
+```bash
+docker exec astrbot-agy sh -c 'id -u && echo "$HOME" && command -v agy'
+docker exec astrbot-agy agy login --status
+docker exec astrbot-agy agy models
+```
+
+- **Executable not found**: Check the host binary path, execute permissions, and read-only mount, and make sure plugin settings use the container path (`/usr/local/bin/agy` or `auto`). A binary placed only with `docker cp` must be copied again after recreation or switched to a read-only bind mount.
+- **Sign-in lost**: Compare the UID, `HOME`, and sign-in volume target before and after recreation. If plugin settings also disappeared, verify that `/AstrBot/data` still mounts the original data volume, and keep old volumes intact while troubleshooting.
+- **Only the Observatory is unreachable**: Separate AstrBot WebUI (`6185`) from AGY Observatory (`18765`) — the Observatory listens only on container loopback by default. Administrators can run `/agy status` in chat to inspect service health, and should never expose conversation logs publicly.
 
 ### Why aren't permission policies in the plugin settings gear?
 
@@ -44,7 +63,7 @@ Check AstrBot logs or filter the local call logs by **Blocked**, then match the 
 
 | Symptom or block reason | Check first |
 | --- | --- |
-| Missing model or unverified executable | Confirm an explicit model is configured and that you are running Windows `agy.exe` |
+| Missing model or unverified executable | Select an explicit model; use `agy.exe` on Windows, or on Linux point to the native ELF binary (or a symlink to it) and confirm the AstrBot account can **read and execute** the binary and execute Python |
 | Page access conflict | Under **Web & tools**, deny both **Web search** and **Web page access** |
 | Sandbox or custom hook conflict | Search denial is not supported in this combination. Keep every protection your deployment requires and evaluate compatibility in an isolated test environment |
 | `search_init` or startup verification timeout | Record the CLI version, requested model, and error reason; verify the actual startup model and workspace, then retry in a test chat |
@@ -58,6 +77,20 @@ Switching **Web search** back to **Inherit** re-enables native search, so only d
 ### Why did captioning work while the bot said it received no image?
 
 In AstrBot 4.30.3, if you send another image while the bot is still generating a reply, the main chat may receive only a text placeholder like `[图片]`, while the separate group caption request still gets the original image. Check **Permissions & capabilities** on the main chat call — if it shows 0 received and 0 blocked, simply wait for the bot to finish and resend the image (the plugin also instructs the model to explain the missing image rather than guess file paths).
+
+<a id="onebot-media"></a>
+### How do I test quoted images and voice messages in proactive OneBot v11 group replies?
+
+Mention the bot once in a test group to establish an active conversation. With proactive replies enabled, send a picture or voice message containing a short code. **Quote your own message and add a plain question** such as “What was the code?” Leave out mentions and wake words. Quoting the bot itself may wake it directly.
+
+| Symptom | What to check |
+| --- | --- |
+| No main chat call | AstrBot 4.30.5 checks proactive eligibility only for messages containing a top-level text, image or JSON segment. A voice clip, video or bare quote alone will not trigger this check. Check the probability, allowlist and the sender’s active conversation. |
+| Only `[Image]` in the main chat | Compare current and historical image counts in Permissions & capabilities. Look for a `read_file` event for the current file. The plugin can restore a first-level quoted image only if the host prepared it in its temporary directory. Try quoting a new picture and mentioning the bot for comparison. |
+| `Voice unavailable` | Check the AstrBot backend log. If it reports `ffmpeg not found`, run `ffmpeg -version` in a fresh terminal. After installing FFmpeg or updating PATH, exit AstrBot Desktop from the system tray and reopen it. Restarting only the backend can preserve the old PATH. |
+| No attachment copy | Check whether the platform supplied a usable file or download URL. Expired links, bare filenames and audio conversion failures can all cause this. Keep the QQ data directory outside the bot’s read permissions. |
+
+Restored images count toward the current turn’s image limit and follow its permissions. The plugin adds them only to the current AGY input. Quote the original again if a new session needs it.
 
 <a id="proactive-attachments"></a>
 ### How can I ask about a file without mentioning the bot?
@@ -202,6 +235,29 @@ Follow these steps to turn off chat content recording while keeping permissions,
 3. Send a non-sensitive test message and inspect **Permissions & capabilities** on the latest entry to verify the policy, revision, and image counts. With tool recording off, only counts are kept — turn it on temporarily only when debugging a specific tool call, then turn it back off.
 
 > **Privacy note**: Logs can still contain policy names and diagnostics. Never expose the viewer to the public internet. When reporting issues, share versions, timestamps, error reasons, and redacted settings instead of full databases or raw chat logs.
+
+<a id="session-observatory"></a>
+### Why did my conversation switch processes?
+
+Enable **Local Call Logs & Viewer** in the plugin settings and open [AGY Observatory](http://127.0.0.1:18765/) on the AstrBot host. You can turn off every content recording option before enabling logging to investigate retirements. If logging is already on, go straight to the viewer. Saving plugin settings reloads the plugin and rebuilds the warm pool.
+
+| Question | Where to look |
+| --- | --- |
+| Why did this call need another process? | In **Calls**, open the call and find **Warm Session Trace**. Check the previous retirement, the reuse decision for this turn, and the standby result separately. Choose **View Session** to locate the event. |
+| Which processes are available now? | **Processes** shows the latest snapshot of warm sessions, standby capacity, and circuit breakers. A dash means the value is unknown. To change prewarming settings, use **Extensions → AGY CLI → Process Management** in AstrBot. |
+| When did the previous process leave the pool? | In **Sessions**, filter by provider and search by session suffix or reference. Events appear newest first. Choose **Back to latest** to resume tracking after reading history. An event links to a call only while that call is available. |
+
+Suppose a warm process handled a call at noon, timed out at 2 pm, and a new standby process handled the next call at 4 pm. **The retirement is visible at 2 pm**, even before the next request. The timeline shows three events and the log counts two calls. A retirement adds no calls or tokens. For an unexpected exit, the timestamp shows when the plugin detected it.
+
+### Why is a call or a previous retirement missing?
+
+- **Check the session.** A conversation stays on one timeline across process changes within a provider. Different providers have separate timelines. Session suffixes can overlap and PIDs can be reused, so follow the link from the call when possible. Stateless captions and requests blocked by policy before sending create no warm session events.
+- **Check for gaps.** A call may still be running. Refresh after it finishes. Older calls are never backfilled. Disabled logging, unexpected shutdowns, write failures, queue overload, and pruning can all leave gaps. “No verifiable retirement record” means there is too little evidence to identify a previous retirement. The session may still have been used before.
+- **Check retention.** The defaults are 14 days, 2,000 calls, and 4,000 events. Each table is pruned independently by age and count. Setting retention days to `0` leaves both count limits in place. See [log settings](configuration.md).
+
+**Redact screenshots before sharing.** The event table uses a stable session reference and a masked suffix of up to six characters. IDs of six characters or fewer are fully masked. The reference can link multiple requests. Call logs can still contain full session IDs, policy names, and any chat content you chose to record. Keep the database private and the viewer off the public internet.
+
+**Upgrades and rollback**: The plugin adds an event table inside the existing `logs/call_logs.db`. Disabling logging stops writes and closes the listener while preserving existing data. Rolling back to `v1.4.1` or `v1.4.2` still reads and writes calls normally (older versions ignore the extra table, and events during a rollback are never backfilled) — no need to delete the database. For a backup, disable the plugin first and copy the entire `logs/` folder from the plugin data directory.
 
 <a id="caption-calls"></a>
 ### How many calls did one image trigger, and where did the time go?

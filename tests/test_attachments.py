@@ -74,6 +74,47 @@ def test_reject_unsafe_paths_before_io(tmp_path, raw):
     assert resolve_safe_temp_attachment_path(raw, tmp_path) is None
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows NTFS stream syntax")
+def test_windows_rejects_alternate_stream_before_io(tmp_path, monkeypatch):
+    source = tmp_path / "note.txt"
+    source.write_text("hello")
+    assert resolve_safe_temp_attachment_path(str(source), tmp_path) == source.resolve()
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "is_symlink", lambda _: pytest.fail("unexpected path lookup"))
+        assert resolve_safe_temp_attachment_path(f"{source}:Zone.Identifier", tmp_path) is None
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX filenames allow colons")
+async def test_posix_timestamp_attachment_stays_inside_temp(tmp_path):
+    root = tmp_path / "temp"
+    folder = root / "语音 10:30"
+    folder.mkdir(parents=True)
+    source = folder / "2026-12-26T10:30:00.wav"
+    with wave.open(str(source), "wb") as wav:
+        wav.setparams((1, 2, 8000, 0, "NONE", ""))
+        wav.writeframes(bytes(1600))
+    assert resolve_safe_temp_attachment_path(str(source), root) == source.resolve()
+    outside = tmp_path / source.name
+    outside.write_bytes(source.read_bytes())
+    linked = folder / "link:outside.wav"
+    linked.symlink_to(outside)
+    for raw in (str(outside), str(linked), str(root / ".." / source.name), source.as_uri()):
+        assert resolve_safe_temp_attachment_path(raw, root) is None
+
+    manager = TurnAttachmentManager(
+        session_media_dir=tmp_path / "session",
+        config=PluginRuntimeConfig().attachment_config(),
+        allowed_root=root,
+    )
+    try:
+        assert "read_file" in await manager.render("Audio", str(source), source.name)
+        (staged,) = manager.turn_dir.glob("att_*")
+        assert staged.read_bytes() == source.read_bytes()
+    finally:
+        manager.cleanup()
+    assert source.exists() and not manager.turn_dir.exists()
+
+
 def test_empty_and_linked_paths(tmp_path):
     empty = tmp_path / "empty.txt"
     empty.touch()

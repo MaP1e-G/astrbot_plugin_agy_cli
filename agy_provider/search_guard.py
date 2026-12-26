@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import sys
@@ -17,17 +19,31 @@ from pathlib import Path
 
 from astrbot.api import logger
 
-from .cli_exec import build_subprocess_env, resolve_agy_command, windows_no_window_kwargs
+from .cli_exec import (
+    build_subprocess_env,
+    kill_process_tree,
+    resolve_agy_command,
+    spawn_managed_process,
+    windows_no_window_kwargs,
+)
 from .config import AgyProviderError
 from .permissions import PermissionDecision
 from .security import _is_symlink_or_junction
 
 WINDOWS = os.name == "nt"
-TESTED_VERSION = "1.5.30"
+LINUX = sys.platform == "linux"
+LINUX_TESTED_VERSION = "1.6.4"
 _PROBE_LOCK = threading.Lock()
 # Prevent accidental collisions with agents installed by the operator or by plugins.
 _INSTANCE = secrets.token_hex(8)
 DENIAL = "AGY_NATIVE_SEARCH_DISABLED"
+
+
+def tested_version() -> str:
+    """Reference per verified platform. Version differences are advisory."""
+    if WINDOWS:
+        return "1.5.30"
+    return LINUX_TESTED_VERSION if LINUX else ""
 
 
 def has_local_hooks(workspace: Path) -> bool:
@@ -61,7 +77,7 @@ def support(decision: PermissionDecision, model: str, *, sandbox: bool = False) 
     """Static preview. No command execution, file writes or probing a live service."""
     if decision.search_web:
         return "inherit"
-    if not WINDOWS:
+    if not tested_version():
         return "platform"
     if sandbox:
         return "sandbox"
@@ -72,6 +88,29 @@ def support(decision: PermissionDecision, model: str, *, sandbox: bool = False) 
     return "check_on_start"
 
 
+async def _linux_version(executable: str, env: dict[str, str], *, timeout: float = 5) -> bytes:
+    """Use the same owned process group as chat, including on probe timeout."""
+    proc = await spawn_managed_process(
+        executable,
+        "--version",
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        async with asyncio.timeout(timeout):
+            # A version string is short. Reject an oversized response, including
+            # one fragmented across several pipe writes.
+            try:
+                await proc.stdout.readexactly(128)
+            except asyncio.IncompleteReadError as end:
+                return end.partial if await proc.wait() == 0 else b""
+            return b""
+    finally:
+        await kill_process_tree(proc)
+
+
 @lru_cache(maxsize=8)
 def _report_version(
     executable: str, inode: int, size: int, mtime: int, disable_auto_update: bool
@@ -79,27 +118,47 @@ def _report_version(
     """Advisory only. Cache by file identity so upgrades are noticed at the same path."""
     version = None
     try:
-        result = subprocess.run(
-            [executable, "--version"],
-            env=build_subprocess_env(disable_auto_update=disable_auto_update),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=5,
-            check=False,
-            **windows_no_window_kwargs(),
-        )
-        raw = result.stdout.strip()
-        if result.returncode == 0 and re.fullmatch(rb"v?\d[\w.+-]{0,63}", raw):
+        env = build_subprocess_env(disable_auto_update=disable_auto_update)
+        if WINDOWS:
+            result = subprocess.run(
+                [executable, "--version"],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+                **windows_no_window_kwargs(),
+            )
+            raw = result.stdout.strip() if result.returncode == 0 else b""
+        else:
+            # All admission and prewarm probes run in asyncio.to_thread.
+            raw = asyncio.run(_linux_version(executable, env)).strip()
+        if re.fullmatch(rb"v?\d[\w.+-]{0,63}", raw):
             version = raw.decode("ascii").removeprefix("v")
     except (OSError, subprocess.SubprocessError):
         pass
-    if version != TESTED_VERSION:
+    reference = tested_version()
+    if reference and version != reference:
         logger.warning(
             "[agy] 原生禁搜已实测 agy %s，当前版本为 %s。将继续执行运行时校验，请留意 CLI 兼容性。",
-            TESTED_VERSION,
+            reference,
             version or "未知",
         )
+
+
+def _linux_binary(path: Path) -> bool:
+    # Restrict launch to a native binary and a usable Hook interpreter. This is
+    # a format check, not proof of provenance. The init check remains mandatory.
+    if not sys.executable:
+        return False
+    python = Path(sys.executable)
+    if not python.is_absolute() or not python.is_file() or not os.access(python, os.X_OK):
+        return False
+    if not os.access(path, os.X_OK):
+        return False
+    with path.open("rb") as binary:
+        return binary.read(4) == b"\x7fELF"
 
 
 def verified_executable(config: str, *, disable_auto_update: bool = True) -> str | None:
@@ -111,7 +170,12 @@ def verified_executable(config: str, *, disable_auto_update: bool = True) -> str
         if not location:
             return None
         path = Path(location).resolve(strict=True)
-        if path.suffix.lower() != ".exe" or not path.is_file():
+        if not path.is_file():
+            return None
+        if WINDOWS:
+            if path.suffix.lower() != ".exe":
+                return None
+        elif not LINUX or not _linux_binary(path):
             return None
         # Concurrent first turns must not launch duplicate probes or duplicate warnings.
         with _PROBE_LOCK:
@@ -129,7 +193,8 @@ def hook_bytes() -> bytes:
     # No user input goes into the command. Match only the native search action.
     reply = json.dumps({"decision": "deny", "reason": DENIAL}).encode()
     script = f"print(bytes.fromhex('{reply.hex()}').decode())"
-    command = subprocess.list2cmdline([sys.executable, "-I", "-S", "-c", script])
+    argv = [sys.executable, "-I", "-S", "-c", script]
+    command = subprocess.list2cmdline(argv) if WINDOWS else shlex.join(argv)
     return json.dumps(
         {
             "agy-search-guard": {

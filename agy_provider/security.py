@@ -463,7 +463,9 @@ def prune_bridge_workspaces(
                     _legacy_cleanup_pending.discard(directory)
                     continue
                 _legacy_cleanup_pending.discard(directory)
-                shutil.rmtree(directory, onexc=retry_readonly)
+                # POSIX unlink depends on the parent directory. Changing a file's
+                # mode cannot fix it, and rmtree may pass os.open to onexc.
+                shutil.rmtree(directory, onexc=retry_readonly if os.name == "nt" else None)
                 count += 1
             except (OSError, ValueError, AgyProviderError) as exc:
                 logger.warning(

@@ -10,21 +10,25 @@ import os
 import re
 import shutil
 import struct
+import tempfile
 import threading
 import uuid
 import wave
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from astrbot.api import logger
 
-from .cli_exec import kill_process_tree, windows_no_window_kwargs
+from . import cli_exec
+from .cli_exec import kill_process_tree
 from .config import MultimodalAttachmentConfig
-from .media import ActiveAttachmentLeases, _parse_and_check_http_url
+from .media import ActiveAttachmentLeases, AttachmentTooLarge, download_attachment
 
 _CHUNK = 65536
 _LABELS = {"Video": "视频", "Audio": "音频", "File": "文件"}
+_VIDEO_SUFFIXES = {".mp4", ".mov", ".3gp", ".webm", ".mkv", ".avi", ".flv", ".wmv", ".mpeg", ".mpg"}
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -63,6 +67,13 @@ class _CopyCancelledError(RuntimeError):
     """A copy worker observed cancellation between blocking file operations."""
 
 
+def _prepare_download_root(root: Path) -> None:
+    """AstrBot may not have created its temp directory before the first video."""
+    if not root.is_absolute() or root.is_symlink() or root.is_junction():
+        raise ValueError("Unsafe attachment directory")
+    root.mkdir(parents=True, exist_ok=True)
+
+
 def resolve_safe_temp_attachment_path(raw: str, allowed_root: Path | None) -> Path | None:
     """Resolve a regular, nonempty file under temp, rejecting linked path components."""
     if allowed_root is None or not raw or "\x00" in raw:
@@ -74,7 +85,10 @@ def resolve_safe_temp_attachment_path(raw: str, allowed_root: Path | None) -> Pa
     ):
         return None
     candidate = Path(raw)
-    if not candidate.is_absolute() or ".." in candidate.parts or ":" in raw[len(candidate.drive) :]:
+    if not candidate.is_absolute() or ".." in candidate.parts:
+        return None
+    # A colon after the drive can select an NTFS alternate data stream on Windows.
+    if os.name == "nt" and ":" in raw[len(candidate.drive) :]:
         return None
     try:
         root = allowed_root.absolute()
@@ -347,7 +361,7 @@ async def _ffprobe_duration(path: Path) -> float | None:
     if not executable:
         return None
     spawn = asyncio.create_task(
-        asyncio.create_subprocess_exec(
+        cli_exec.spawn_managed_process(
             executable,
             "-v",
             "error",
@@ -359,7 +373,6 @@ async def _ffprobe_duration(path: Path) -> float | None:
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
-            **windows_no_window_kwargs(),
         )
     )
 
@@ -369,11 +382,11 @@ async def _ffprobe_duration(path: Path) -> float | None:
             proc = await spawn
         except Exception:
             return
-        if proc.returncode is None:
+        if proc.returncode is None or isinstance(proc, cli_exec.LinuxProcess):
             await kill_process_tree(proc)
             # The shared helper suppresses its exit-wait timeout. A return from
             # it does not prove Windows has released the staged file handle.
-            if proc.returncode is None:
+            if proc.returncode is None and not isinstance(proc, cli_exec.LinuxProcess):
                 await proc.wait()
 
     try:
@@ -465,30 +478,46 @@ class TurnAttachmentManager:
             return missing
         if not source.startswith(("https://", "http://")):
             return await self.render(kind, source, item.name)
-        # Files are already materialized by prepare_agent_input. Video URLs in
-        # particular may still require AstrBot's normal media resolver.
+        # Files are already materialized by prepare_agent_input.
         if kind not in ("Video", "Audio"):
             return missing
         if max(len(self._copies), self._remote_attempts) >= self.config.max_attachments_per_turn:
             self.permission_denied = True
             return f"[{label}附件：超出单轮附件数量上限]"
         self._remote_attempts += 1
+        # Scope both the input and any partial transcode to this one operation.
+        # Keep them outside the CLI workspace and the session media cache.
         async with contextlib.AsyncExitStack() as stack:
             try:
-                from astrbot.core.utils.media_utils import MediaResolver
-
-                if _parse_and_check_http_url(source) is None:
-                    return missing
-                resolver = MediaResolver(
-                    source,
-                    media_type=kind.lower(),
-                    default_suffix=".mp4" if kind == "Video" else ".wav",
+                await asyncio.to_thread(_prepare_download_root, self.allowed_root)
+                scratch = Path(
+                    stack.enter_context(
+                        tempfile.TemporaryDirectory(prefix="agy_media_", dir=self.allowed_root)
+                    )
                 )
-                local = await stack.enter_async_context(resolver.as_path())
+                suffix = Path(urlsplit(source).path).suffix.lower()
+                # Download endpoints such as /get_video.php do not identify
+                # the container. The staged file still has to pass _native_format.
+                if suffix not in _VIDEO_SUFFIXES:
+                    suffix = ".mp4"
+                local = scratch / ("input.wav" if kind == "Audio" else "input" + suffix)
+                limit = getattr(self.config, f"max_{kind.lower()}_mb") * 1024 * 1024
+                await download_attachment(source, local, limit)
+                if kind == "Audio":
+                    from astrbot.core.utils.media_utils import ensure_wav
+
+                    converted = scratch / "converted.wav"
+                    result = Path(await ensure_wav(str(local), output_path=str(converted)))
+                    if result not in (local, converted):
+                        return missing
+                    local = result
+            except AttachmentTooLarge:
+                self.permission_denied = True
+                return f"[{label}附件：超出大小上限]"
             except Exception:
                 logger.debug("Proactive %s attachment unavailable", kind)
                 return missing
-            return await self.render(kind, str(local.path), item.name or label)
+            return await self.render(kind, str(local), item.name or label)
 
     async def render(self, kind: str, raw: str, name: str = "") -> str:
         """Validate a current attachment and return a native read hint or a safe reason."""

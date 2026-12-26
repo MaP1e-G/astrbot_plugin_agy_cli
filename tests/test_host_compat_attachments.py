@@ -136,18 +136,16 @@ class TestHostAttachments(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(candidates([file]))
 
     async def test_proactive_remote_video_policy_and_cleanup(self):
-        from astrbot.core.utils import media_utils
-
         from agy_provider.attachments import ProactiveAttachment
 
         url = "https://example.invalid/sample.mp4?secret=hidden"
         item = ProactiveAttachment("Video", url, "", True)
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            target = root / "source.mp4"
 
-            async def download(ref, path):
+            async def download(ref, path, max_bytes):
                 self.assertEqual(ref, url)
+                self.assertEqual(max_bytes, manager.config.max_video_mb * 1024 * 1024)
                 Path(path).write_bytes(b"\x00\x00\x00\x0cftypisom")
 
             manager = TurnAttachmentManager(
@@ -156,10 +154,9 @@ class TestHostAttachments(unittest.IsolatedAsyncioTestCase):
                 allowed_root=root,
             )
             self.addCleanup(manager.cleanup)
-            with (
-                patch.object(media_utils, "_temp_media_path", return_value=target),
-                patch.object(media_utils, "download_file", side_effect=download) as fetch,
-            ):
+            with patch(
+                "agy_provider.attachments.download_attachment", side_effect=download
+            ) as fetch:
                 self.assertIn("已关闭", await manager.render_proactive(item))
                 fetch.assert_not_awaited()
                 manager.config = replace(
@@ -172,7 +169,7 @@ class TestHostAttachments(unittest.IsolatedAsyncioTestCase):
                 fetch.assert_awaited_once()
                 self.assertIn("read_file(", hint)
                 self.assertNotIn("secret", hint)
-                self.assertFalse(target.exists())
+                self.assertFalse(fetch.await_args.args[1].parent.exists())
                 self.assertEqual(len(list(manager.turn_dir.glob("att_*"))), 1)
                 fetch.side_effect = OSError(url)
                 failed = await manager.render_proactive(item)
@@ -655,7 +652,8 @@ class TestHostAttachments(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(consume_attachment_sources("group"), (("File", path),))
             self.assertEqual(consume_attachment_sources("group"), ())
 
-        await asyncio.gather(request("C:/temp/one.txt"), request("C:/temp/two.txt"))
+        root = Path(_HOST_ROOT.name)
+        await asyncio.gather(request(str(root / "one.txt")), request(str(root / "two.txt")))
 
     async def test_attachment_only_provenance_and_cold_replay(self):
         """Real empty-caption serialization and per-instance remote converter observation."""

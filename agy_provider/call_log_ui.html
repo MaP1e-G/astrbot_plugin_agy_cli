@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AGY Call Logs — Local Activity Viewer</title>
+<title>AGY Observatory — Local Read-Only Monitor</title>
 <script>
 (function () {
   var theme = "dark";
@@ -54,6 +54,7 @@
     --text-secondary: #94a3b8;
     --text-muted: #64748b;
     --accent: #6366f1;
+    --accent-text: #a5b4fc;
     --accent-soft: rgba(99, 102, 241, 0.14);
     --accent-border: rgba(99, 102, 241, 0.36);
     --cyan: #38bdf8;
@@ -87,6 +88,7 @@
     --text-secondary: #475569;
     --text-muted: #64748b;
     --accent: #4f46e5;
+    --accent-text: #4338ca;
     --accent-soft: rgba(79, 70, 229, 0.1);
     --accent-border: rgba(79, 70, 229, 0.28);
     --cyan: #0284c7;
@@ -287,6 +289,14 @@
     border-color: var(--accent);
   }
 
+  button:focus-visible,
+  select:focus-visible,
+  input:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
   .btn {
     display: inline-flex;
     align-items: center;
@@ -307,9 +317,152 @@
     cursor: not-allowed;
   }
 
+  .btn-accent {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent-text);
+  }
+
+  .btn-accent:hover:not(:disabled) {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #ffffff;
+  }
+
+  .btn-sm {
+    height: 26px;
+    padding: 0 9px;
+    font-size: 11px;
+    border-radius: 6px;
+  }
+
   .btn-icon {
     width: 30px;
     padding: 0;
+  }
+
+  /* Primary Navigation Tabs */
+  .tab-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    box-shadow: var(--shadow-sm);
+    overflow-x: auto;
+  }
+
+  .tab-btn {
+    position: relative;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    padding: 7px 14px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 550;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    white-space: nowrap;
+    transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+  }
+
+  .tab-btn:hover {
+    color: var(--text-primary);
+    background: var(--bg-hover);
+  }
+
+  .tab-btn.active {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--text-primary);
+  }
+
+  .tab-btn.active svg {
+    color: var(--accent);
+  }
+
+  .tab-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-width: 0;
+  }
+
+  .tab-panel[hidden] {
+    display: none;
+  }
+
+  /* Inline Alert / Stale Banners */
+  .status-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 14px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--bg-surface);
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .status-banner[hidden] {
+    display: none;
+  }
+
+  .status-banner.is-warn {
+    background: var(--amber-soft);
+    border-color: var(--amber-border);
+    color: var(--text-primary);
+  }
+
+  .status-banner.is-error {
+    background: var(--red-soft);
+    border-color: var(--red-border);
+    color: var(--text-primary);
+  }
+
+  .status-banner.is-accent {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--text-primary);
+  }
+
+  .status-banner-main {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .status-banner-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  /* Calls Summary Window Toolbar */
+  .calls-summary-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .calls-summary-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
   }
 
   @keyframes spin {
@@ -363,21 +516,37 @@
     text-overflow: ellipsis;
   }
 
-  /* Runtime Pool Strip */
+  /* Runtime Pool & Processes Page */
+  .processes-overview {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+  }
+
   .pool-section {
     background: var(--bg-surface);
     border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 10px 14px;
+    border-radius: 12px;
+    padding: 14px 16px;
     box-shadow: var(--shadow-sm);
   }
 
   .section-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    margin-bottom: 8px;
+    margin-bottom: 12px;
+  }
+
+  .section-head-left,
+  .section-head-right {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 0;
   }
 
   .section-title {
@@ -389,25 +558,25 @@
   }
 
   .pool-grid {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+    gap: 12px;
   }
 
   .provider-card {
-    flex: 1 1 320px;
     background: var(--bg-elevated);
     border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 9px 12px;
+    border-radius: 10px;
+    padding: 12px 14px;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 10px;
+    min-width: 0;
   }
 
   .provider-top {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 8px;
@@ -416,13 +585,17 @@
   .provider-id-row {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 6px;
     min-width: 0;
+    flex: 1 1 180px;
   }
 
   .provider-name {
-    font-weight: 600;
+    font-weight: 650;
+    font-size: 13px;
     color: var(--text-primary);
+    overflow-wrap: anywhere;
   }
 
   .provider-badges {
@@ -430,14 +603,67 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .provider-stats {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .provider-stat-box {
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .provider-stat-label {
+    font-size: 11px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .provider-stat-val {
+    font-size: 15px;
+    font-weight: 650;
+    color: var(--text-primary);
+    line-height: 1.3;
+  }
+
+  .provider-stat-val.is-muted {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-muted);
+  }
+
+  .provider-stat-val.is-cyan { color: var(--cyan); }
+  .provider-stat-val.is-green { color: var(--green); }
+  .provider-stat-val.is-amber { color: var(--amber); }
+
+  .provider-cb-alert {
+    padding: 6px 9px;
+    border-radius: 6px;
+    background: var(--red-soft);
+    border: 1px solid var(--red-border);
+    color: var(--red);
+    font-size: 11px;
+    overflow-wrap: anywhere;
   }
 
   .sessions-toggle {
     border: 0;
     background: transparent;
     color: var(--cyan);
-    font-size: 11px;
-    font-weight: 500;
+    font-size: 12px;
+    font-weight: 550;
     padding: 2px 0;
     cursor: pointer;
     display: inline-flex;
@@ -452,10 +678,10 @@
 
   .sessions-list {
     border-top: 1px solid var(--border);
-    padding-top: 6px;
+    padding-top: 8px;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 6px;
   }
 
   .session-row {
@@ -465,10 +691,11 @@
     gap: 8px;
     font-size: 11px;
     color: var(--text-secondary);
-    padding: 3px 6px;
-    border-radius: 5px;
+    padding: 5px 8px;
+    border-radius: 6px;
     background: var(--bg-surface);
     border: 1px solid var(--border);
+    overflow-wrap: anywhere;
   }
 
   /* Badges */
@@ -736,7 +963,9 @@
     border-left: 1px solid var(--border);
     box-shadow: var(--shadow-lg);
     transform: translateX(100%);
-    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+    visibility: hidden;
+    pointer-events: none;
+    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0.2s;
     z-index: 50;
     display: flex;
     flex-direction: column;
@@ -744,6 +973,9 @@
 
   .drawer.open {
     transform: translateX(0);
+    visibility: visible;
+    pointer-events: auto;
+    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s;
   }
 
   .drawer-head {
@@ -1017,10 +1249,28 @@
     cursor: pointer;
     list-style: none;
     user-select: none;
+    transition: background 0.12s ease;
   }
 
   details.collapsible > summary::-webkit-details-marker {
     display: none;
+  }
+
+  details.collapsible:not([open]) > summary.detail-block-head {
+    border-bottom: 0;
+  }
+
+  details.collapsible:not(.error-highlight) > summary.detail-block-head:hover {
+    background: var(--bg-hover);
+  }
+
+  details.collapsible > summary.detail-block-head:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  .summary-chevron {
+    min-width: 0;
   }
 
   .summary-chevron::before {
@@ -1030,27 +1280,458 @@
     transition: transform 0.14s ease;
   }
 
-  details.collapsible[open] .summary-chevron::before {
+  details.collapsible[open] > summary > .summary-chevron::before {
     transform: rotate(90deg);
+  }
+
+  /* Call Detail Session Trace Card */
+  .session-trace-card {
+    margin-top: 12px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--bg-surface);
+    border: 1px solid var(--accent-border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .session-trace-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .session-trace-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-primary);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .session-trace-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 14px;
+  }
+
+  /* Sessions Observatory Page */
+  .sessions-unavailable-card {
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 36px 24px;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    box-shadow: var(--shadow-sm);
+  }
+
+  .sessions-unavailable-card[hidden] {
+    display: none;
+  }
+
+  .sessions-unavailable-title {
+    font-size: 15px;
+    font-weight: 650;
+    color: var(--text-primary);
+  }
+
+  .sessions-unavailable-desc {
+    max-width: 520px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    line-height: 1.6;
+  }
+
+  .sessions-workspace {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .sessions-workspace[hidden] {
+    display: none;
+  }
+
+  .sessions-split {
+    display: grid;
+    grid-template-columns: minmax(300px, 370px) minmax(0, 1fr);
+    gap: 14px;
+    align-items: start;
+  }
+
+  .sessions-pane {
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: var(--shadow-sm);
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .sessions-pane-head {
+    padding: 11px 14px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-elevated);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .sessions-index-list {
+    display: flex;
+    flex-direction: column;
+    max-height: 680px;
+    overflow-y: auto;
+  }
+
+  .session-index-item {
+    width: 100%;
+    text-align: left;
+    border: 0;
+    border-bottom: 1px solid var(--border);
+    border-left: 3px solid transparent;
+    background: transparent;
+    color: var(--text-primary);
+    padding: 11px 13px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    transition: background 0.12s ease, border-color 0.12s ease;
+  }
+
+  .session-index-item:last-child {
+    border-bottom: 0;
+  }
+
+  .session-index-item:hover {
+    background: var(--bg-hover);
+  }
+
+  .session-index-item.selected {
+    background: var(--bg-active);
+    border-left-color: var(--accent);
+  }
+
+  .session-index-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .session-index-tail {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+  }
+
+  .session-index-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+
+  .session-index-latest {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  .sessions-state-box {
+    padding: 36px 20px;
+    text-align: center;
+    color: var(--text-muted);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .sessions-state-box[hidden] {
+    display: none;
+  }
+
+  /* Timeline Detail Pane */
+  .timeline-mobile-back {
+    display: none;
+  }
+
+  .timeline-head-wrap {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-elevated);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .timeline-head-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .timeline-session-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .timeline-session-tail {
+    font-size: 15px;
+    font-weight: 650;
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+  }
+
+  .timeline-banners {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 16px 0;
+  }
+
+  .timeline-banners:empty {
+    display: none;
+  }
+
+  .timeline-body {
+    padding: 14px 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-height: 320px;
+  }
+
+  .session-timeline {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding-left: 20px;
+  }
+
+  .session-timeline::before {
+    content: "";
+    position: absolute;
+    left: 6px;
+    top: 10px;
+    bottom: 10px;
+    width: 2px;
+    background: var(--border);
+    border-radius: 2px;
+  }
+
+  .timeline-event-card {
+    position: relative;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 11px 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    min-width: 0;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+
+  .timeline-event-card::before {
+    content: "";
+    position: absolute;
+    left: -19px;
+    top: 15px;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--text-muted);
+    border: 2px solid var(--bg-surface);
+    box-shadow: 0 0 0 1px var(--border-strong);
+  }
+
+  .timeline-event-card.kind-warm_hit::before {
+    background: var(--green);
+    box-shadow: 0 0 0 2px var(--green-soft);
+  }
+
+  .timeline-event-card.kind-prewarmed::before {
+    background: var(--purple);
+    box-shadow: 0 0 0 2px var(--purple-soft);
+  }
+
+  .timeline-event-card.kind-cold_start::before {
+    background: var(--amber);
+    box-shadow: 0 0 0 2px var(--amber-soft);
+  }
+
+  .timeline-event-card.kind-retired::before {
+    background: var(--red);
+    box-shadow: 0 0 0 2px var(--red-soft);
+  }
+
+  .timeline-event-card.is-highlighted {
+    border-color: var(--accent);
+    background: var(--bg-active);
+    box-shadow: 0 0 0 2px var(--accent-soft);
+  }
+
+  .timeline-event-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .timeline-event-tags {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .timeline-event-time {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--text-secondary);
+    flex-shrink: 0;
+  }
+
+  .event-facts-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 7px 12px;
+    padding: 8px 10px;
+    border-radius: 7px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+  }
+
+  .event-chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .event-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    font-size: 11px;
+    color: var(--text-secondary);
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  .event-chip strong {
+    color: var(--text-primary);
+    font-weight: 600;
+  }
+
+  .timeline-event-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 6px;
+    border-top: 1px solid var(--border);
+  }
+
+  .timeline-footer {
+    padding: 10px 16px;
+    border-top: 1px solid var(--border);
+    background: var(--bg-elevated);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+  }
+
+  .timeline-footer:empty {
+    display: none;
   }
 
   @media (max-width: 1100px) {
     .metrics-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
+    .processes-overview {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .pool-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  @media (max-width: 860px) {
+    .sessions-split {
+      grid-template-columns: 1fr;
+    }
+    .sessions-split:not(.mobile-detail-open) #sessions-detail-pane {
+      display: none;
+    }
+    .sessions-split.mobile-detail-open #sessions-index-pane {
+      display: none;
+    }
+    .timeline-mobile-back {
+      display: inline-flex;
+    }
+    .sessions-index-list {
+      max-height: none;
+    }
   }
 
   @media (max-width: 640px) {
     .app-shell { padding: 10px 12px 24px; }
     .metrics-grid { grid-template-columns: 1fr; }
+    .processes-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .provider-stats { grid-template-columns: 1fr; }
     .meta-grid { grid-template-columns: 1fr; }
+    .session-trace-grid { grid-template-columns: 1fr; }
     .input-write { grid-template-columns: 1fr; }
     .cap-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 </style>
 </head>
 <body>
-<div class="app-shell">
+<div class="app-shell" id="app-shell">
   <!-- Header -->
   <header class="topbar">
     <div class="brand">
@@ -1061,7 +1742,7 @@
       </div>
       <div>
         <h1 class="brand-title">
-          <span data-i18n="brand_title">AGY Call Logs</span>
+          <span data-i18n="brand_title">AGY Observatory</span>
           <span class="readonly-pill mono" data-i18n="readonly_pill">127.0.0.1 · Read-Only</span>
         </h1>
         <div class="brand-sub">
@@ -1076,12 +1757,6 @@
         <span id="live-label">Live</span>
       </div>
 
-      <div class="seg-group" role="group" aria-label="Time window" data-i18n-aria="window_group_aria">
-        <button type="button" class="seg-btn active" data-window="24h" data-i18n="window_24h">24h</button>
-        <button type="button" class="seg-btn" data-window="7d" data-i18n="window_7d">7d</button>
-        <button type="button" class="seg-btn" data-window="all" data-i18n="window_all">All</button>
-      </div>
-
       <select id="refresh-select" class="ctrl-select" aria-label="Auto refresh interval" data-i18n-aria="refresh_select_aria">
         <option value="3000" selected data-i18n="refresh_3s">Auto: 3s</option>
         <option value="5000" data-i18n="refresh_5s">Auto: 5s</option>
@@ -1090,7 +1765,7 @@
       </select>
 
       <button type="button" id="refresh-btn" class="btn" title="Refresh now" data-i18n-title="refresh_btn_title">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <polyline points="23 4 23 10 17 10"></polyline>
           <polyline points="1 20 1 14 7 14"></polyline>
           <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
@@ -1099,7 +1774,7 @@
       </button>
 
       <button type="button" id="theme-btn" class="btn btn-icon" title="Toggle theme" aria-label="Toggle theme" data-i18n-title="theme_btn_title" data-i18n-aria="theme_btn_title">
-        <svg id="theme-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg id="theme-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="12" cy="12" r="5"></circle>
           <line x1="12" y1="1" x2="12" y2="3"></line>
           <line x1="12" y1="21" x2="12" y2="23"></line>
@@ -1116,108 +1791,264 @@
     </div>
   </header>
 
-  <!-- Summary Metrics Strip -->
-  <section class="metrics-grid" aria-label="Summary metrics" data-i18n-aria="metrics_aria">
-    <div class="metric-card">
-      <div class="metric-label" data-i18n="metric_total_calls">Total Calls</div>
-      <div class="metric-value num" id="m-total-calls">—</div>
-      <div class="metric-sub num" id="m-total-sub">—</div>
-    </div>
-    <div class="metric-card">
-      <div class="metric-label" data-i18n="metric_success_rate">Success Rate</div>
-      <div class="metric-value num" id="m-success-rate">—</div>
-      <div class="metric-sub num" id="m-success-sub">—</div>
-    </div>
-    <div class="metric-card">
-      <div class="metric-label" data-i18n="metric_warm_rate">Warm Hit Rate</div>
-      <div class="metric-value num" id="m-warm-rate">—</div>
-      <div class="metric-sub num" id="m-warm-sub">—</div>
-    </div>
-    <div class="metric-card">
-      <div class="metric-label" data-i18n="metric_tokens">Total Tokens</div>
-      <div class="metric-value num" id="m-tokens">—</div>
-      <div class="metric-sub num" id="m-tokens-sub">—</div>
-    </div>
-    <div class="metric-card">
-      <div class="metric-label" data-i18n="metric_latency">Avg Latency / TTFT</div>
-      <div class="metric-value num" id="m-latency">—</div>
-      <div class="metric-sub num" id="m-latency-sub">—</div>
-    </div>
-  </section>
-
-  <!-- Runtime Pool & Circuit Breaker Strip -->
-  <section class="pool-section" aria-label="Runtime process pool and circuit breakers" data-i18n-aria="pool_aria">
-    <div class="section-head">
-      <span class="section-title" data-i18n="pool_title">Runtime Pool &amp; Circuit Breakers (Read-Only)</span>
-      <span class="sub-text" id="pool-summary-note"></span>
-    </div>
-    <div class="pool-grid" id="pool-grid"></div>
-  </section>
-
-  <!-- Filter Bar -->
-  <section class="filter-bar" aria-label="Activity filters" data-i18n-aria="filters_aria">
-    <div class="search-wrap">
-      <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="11" cy="11" r="8"></circle>
-        <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+  <!-- Primary View Tabs -->
+  <nav class="tab-bar" role="tablist" aria-label="Observatory views" data-i18n-aria="nav_tabs_aria">
+    <button type="button" id="tab-calls" class="tab-btn active" role="tab" aria-selected="true" aria-controls="panel-calls" tabindex="0" data-tab="calls">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <line x1="8" y1="6" x2="21" y2="6"></line>
+        <line x1="8" y1="12" x2="21" y2="12"></line>
+        <line x1="8" y1="18" x2="21" y2="18"></line>
+        <line x1="3" y1="6" x2="3.01" y2="6"></line>
+        <line x1="3" y1="12" x2="3.01" y2="12"></line>
+        <line x1="3" y1="18" x2="3.01" y2="18"></line>
       </svg>
-      <input id="filter-q" type="text" class="ctrl-input search-input" placeholder="Search prompt, response, error, session, call ID..." aria-label="Search logs" data-i18n-placeholder="filter_q_placeholder" data-i18n-aria="filter_q_aria">
-      <button id="filter-q-clear" type="button" class="search-clear" title="Clear search" aria-label="Clear search" data-i18n-title="filter_q_clear_title" data-i18n-aria="filter_q_clear_title">&times;</button>
+      <span data-i18n="tab_calls">Calls</span>
+    </button>
+    <button type="button" id="tab-processes" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-processes" tabindex="-1" data-tab="processes">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="4" y="4" width="16" height="16" rx="2" ry="2"></rect>
+        <rect x="9" y="9" width="6" height="6"></rect>
+        <line x1="9" y1="1" x2="9" y2="4"></line>
+        <line x1="15" y1="1" x2="15" y2="4"></line>
+        <line x1="9" y1="20" x2="9" y2="23"></line>
+        <line x1="15" y1="20" x2="15" y2="23"></line>
+        <line x1="20" y1="9" x2="23" y2="9"></line>
+        <line x1="20" y1="14" x2="23" y2="14"></line>
+        <line x1="1" y1="9" x2="4" y2="9"></line>
+        <line x1="1" y1="14" x2="4" y2="14"></line>
+      </svg>
+      <span data-i18n="tab_processes">Processes</span>
+    </button>
+    <button type="button" id="tab-sessions" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-sessions" tabindex="-1" data-tab="sessions">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="10"></circle>
+        <polyline points="12 6 12 12 16 14"></polyline>
+      </svg>
+      <span data-i18n="tab_sessions">Sessions</span>
+    </button>
+  </nav>
+
+  <!-- Panel 1: Calls -->
+  <main id="panel-calls" class="tab-panel" role="tabpanel" aria-labelledby="tab-calls">
+    <div id="calls-banner" class="status-banner is-warn" hidden></div>
+
+    <div class="calls-summary-bar">
+      <div class="calls-summary-meta">
+        <span class="section-title" data-i18n="calls_summary_title">Call Summary</span>
+        <span class="sub-text" data-i18n="calls_window_scope">Time window applies to call summary metrics only</span>
+      </div>
+      <div class="seg-group" role="group" aria-label="Time window" data-i18n-aria="window_group_aria">
+        <button type="button" class="seg-btn active" data-window="24h" data-i18n="window_24h">24h</button>
+        <button type="button" class="seg-btn" data-window="7d" data-i18n="window_7d">7d</button>
+        <button type="button" class="seg-btn" data-window="all" data-i18n="window_all">All</button>
+      </div>
     </div>
 
-    <select id="filter-status" class="ctrl-select" aria-label="Filter by status" data-i18n-aria="filter_status_aria">
-      <option value="" data-i18n="filter_status_all">All Status</option>
-      <option value="success" data-i18n="status_success">success</option>
-      <option value="error" data-i18n="status_error">error</option>
-      <option value="timeout" data-i18n="status_timeout">timeout</option>
-      <option value="aborted" data-i18n="status_aborted">aborted</option>
-      <option value="blocked" data-i18n="status_blocked">Blocked</option>
-    </select>
+    <!-- Summary Metrics Strip -->
+    <section class="metrics-grid" aria-label="Summary metrics" data-i18n-aria="metrics_aria">
+      <div class="metric-card">
+        <div class="metric-label" data-i18n="metric_total_calls">Total Calls</div>
+        <div class="metric-value num" id="m-total-calls">—</div>
+        <div class="metric-sub num" id="m-total-sub">—</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label" data-i18n="metric_success_rate">Success Rate</div>
+        <div class="metric-value num" id="m-success-rate">—</div>
+        <div class="metric-sub num" id="m-success-sub">—</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label" data-i18n="metric_warm_rate">Warm Hit Rate</div>
+        <div class="metric-value num" id="m-warm-rate">—</div>
+        <div class="metric-sub num" id="m-warm-sub">—</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label" data-i18n="metric_tokens">Total Tokens</div>
+        <div class="metric-value num" id="m-tokens">—</div>
+        <div class="metric-sub num" id="m-tokens-sub">—</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label" data-i18n="metric_latency">Avg Latency / TTFT</div>
+        <div class="metric-value num" id="m-latency">—</div>
+        <div class="metric-sub num" id="m-latency-sub">—</div>
+      </div>
+    </section>
 
-    <select id="filter-model" class="ctrl-select" aria-label="Filter by model" data-i18n-aria="filter_model_aria">
-      <option value="" data-i18n="filter_model_all">All Models</option>
-    </select>
+    <!-- Filter Bar -->
+    <section class="filter-bar" aria-label="Activity filters" data-i18n-aria="filters_aria">
+      <div class="search-wrap">
+        <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="8"></circle>
+          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+        </svg>
+        <input id="filter-q" type="text" class="ctrl-input search-input" placeholder="Search prompt, response, error, session, call ID..." aria-label="Search logs" data-i18n-placeholder="filter_q_placeholder" data-i18n-aria="filter_q_aria">
+        <button id="filter-q-clear" type="button" class="search-clear" title="Clear search" aria-label="Clear search" data-i18n-title="filter_q_clear_title" data-i18n-aria="filter_q_clear_title">&times;</button>
+      </div>
 
-    <select id="filter-provider" class="ctrl-select" aria-label="Filter by provider" data-i18n-aria="filter_provider_aria">
-      <option value="" data-i18n="filter_provider_all">All Providers</option>
-    </select>
+      <select id="filter-status" class="ctrl-select" aria-label="Filter by status" data-i18n-aria="filter_status_aria">
+        <option value="" data-i18n="filter_status_all">All Status</option>
+        <option value="success" data-i18n="status_success">success</option>
+        <option value="error" data-i18n="status_error">error</option>
+        <option value="timeout" data-i18n="status_timeout">timeout</option>
+        <option value="aborted" data-i18n="status_aborted">aborted</option>
+        <option value="blocked" data-i18n="status_blocked">Blocked</option>
+      </select>
 
-    <select id="filter-warm" class="ctrl-select" aria-label="Filter by warm or cold" data-i18n-aria="filter_warm_aria">
-      <option value="" data-i18n="filter_warm_all">Warm &amp; Cold</option>
-      <option value="warm" data-i18n="filter_warm_warm">Warm Hit</option>
-      <option value="prewarmed" data-i18n="badge_prewarmed">Prewarmed</option>
-      <option value="cold" data-i18n="filter_warm_cold">Cold Start</option>
-    </select>
+      <select id="filter-model" class="ctrl-select" aria-label="Filter by model" data-i18n-aria="filter_model_aria">
+        <option value="" data-i18n="filter_model_all">All Models</option>
+      </select>
 
-    <button id="filter-reset" type="button" class="btn" data-i18n="filter_reset">Reset</button>
+      <select id="filter-provider" class="ctrl-select" aria-label="Filter by provider" data-i18n-aria="filter_provider_aria">
+        <option value="" data-i18n="filter_provider_all">All Providers</option>
+      </select>
+
+      <select id="filter-warm" class="ctrl-select" aria-label="Filter by warm or cold" data-i18n-aria="filter_warm_aria">
+        <option value="" data-i18n="filter_warm_all">Warm &amp; Cold</option>
+        <option value="warm" data-i18n="filter_warm_warm">Warm Hit</option>
+        <option value="prewarmed" data-i18n="badge_prewarmed">Prewarmed</option>
+        <option value="cold" data-i18n="filter_warm_cold">Cold Start</option>
+      </select>
+
+      <button id="filter-reset" type="button" class="btn" data-i18n="filter_reset">Reset</button>
+    </section>
+
+    <!-- Activity Table -->
+    <section class="table-card" aria-label="Call activity log" data-i18n-aria="table_aria">
+      <div class="table-scroll">
+        <table class="activity-table">
+          <thead>
+            <tr>
+              <th class="col-time" data-i18n="th_time">Time</th>
+              <th class="col-model" data-i18n="th_model">Model / Provider</th>
+              <th class="col-status" data-i18n="th_status">Status</th>
+              <th class="col-mode" data-i18n="th_mode">Session / Mode</th>
+              <th class="col-tokens" title="Tokens (In+Cache / Out)" data-i18n="th_tokens" data-i18n-title="th_tokens_title">Tokens (In / Out)</th>
+              <th class="col-latency" data-i18n="th_latency">Latency / TTFT</th>
+              <th class="col-tools" data-i18n="th_tools">Tools</th>
+              <th class="col-preview" data-i18n="th_preview">Prompt / Error Preview</th>
+            </tr>
+          </thead>
+          <tbody id="calls-tbody"></tbody>
+        </table>
+      </div>
+      <div id="table-empty" class="empty-state" hidden data-i18n="table_empty">No call logs match the current filters.</div>
+      <div class="table-footer">
+        <span class="num" id="pagination-info" data-i18n="pagination_initial">0 records</span>
+        <div class="pager">
+          <button type="button" id="prev-page" class="btn" disabled data-i18n="pager_prev">Prev</button>
+          <span class="num" id="page-indicator" data-i18n="page_initial">Page 1</span>
+          <button type="button" id="next-page" class="btn" disabled data-i18n="pager_next">Next</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Panel 2: Processes -->
+  <section id="panel-processes" class="tab-panel" role="tabpanel" aria-labelledby="tab-processes" hidden>
+    <div id="processes-banner" class="status-banner is-warn" hidden></div>
+
+    <div class="processes-overview" aria-label="Runtime process overview" data-i18n-aria="pool_aria">
+      <div class="metric-card">
+        <div class="metric-label" data-i18n="proc_stat_providers">Active Providers</div>
+        <div class="metric-value num" id="proc-stat-providers">—</div>
+        <div class="metric-sub" data-i18n="proc_readonly_note">Live runtime snapshot · read-only</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label" data-i18n="proc_stat_warm">Warm Sessions</div>
+        <div class="metric-value num" id="proc-stat-warm">—</div>
+        <div class="metric-sub num" id="proc-stat-warm-sub">—</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label" data-i18n="proc_stat_standby">Standby Pool (Ready / Starting)</div>
+        <div class="metric-value num" id="proc-stat-standby">—</div>
+        <div class="metric-sub num" id="proc-stat-standby-sub">—</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label" data-i18n="proc_stat_breakers">Circuit Breakers</div>
+        <div class="metric-value num" id="proc-stat-breakers">—</div>
+        <div class="metric-sub num" id="proc-stat-breakers-sub">—</div>
+      </div>
+    </div>
+
+    <!-- Runtime Pool & Circuit Breaker Section -->
+    <section class="pool-section" aria-label="Runtime process pool and circuit breakers" data-i18n-aria="pool_aria">
+      <div class="section-head">
+        <div class="section-head-left">
+          <span class="section-title" data-i18n="pool_title">Runtime Pool &amp; Circuit Breakers (Read-Only)</span>
+          <span class="sub-text" id="pool-summary-note"></span>
+        </div>
+        <div class="section-head-right">
+          <span class="badge badge-neutral mono num" id="pool-snapshot-time" data-i18n="proc_snapshot_pending">Waiting for snapshot...</span>
+        </div>
+      </div>
+      <div class="pool-grid" id="pool-grid"></div>
+    </section>
   </section>
 
-  <!-- Activity Table -->
-  <section class="table-card" aria-label="Call activity log" data-i18n-aria="table_aria">
-    <div class="table-scroll">
-      <table class="activity-table">
-        <thead>
-          <tr>
-            <th class="col-time" data-i18n="th_time">Time</th>
-            <th class="col-model" data-i18n="th_model">Model / Provider</th>
-            <th class="col-status" data-i18n="th_status">Status</th>
-            <th class="col-mode" data-i18n="th_mode">Session / Mode</th>
-            <th class="col-tokens" title="Tokens (In+Cache / Out)" data-i18n="th_tokens" data-i18n-title="th_tokens_title">Tokens (In / Out)</th>
-            <th class="col-latency" data-i18n="th_latency">Latency / TTFT</th>
-            <th class="col-tools" data-i18n="th_tools">Tools</th>
-            <th class="col-preview" data-i18n="th_preview">Prompt / Error Preview</th>
-          </tr>
-        </thead>
-        <tbody id="calls-tbody"></tbody>
-      </table>
+  <!-- Panel 3: Sessions -->
+  <section id="panel-sessions" class="tab-panel" role="tabpanel" aria-labelledby="tab-sessions" hidden aria-label="Session tracing" data-i18n-aria="sessions_aria">
+    <div id="sessions-return-bar" class="status-banner is-accent" hidden></div>
+
+    <div id="sessions-unavailable" class="sessions-unavailable-card" hidden>
+      <div class="sessions-unavailable-title" data-i18n="sessions_unavailable_title">Session Tracking Unavailable</div>
+      <div class="sessions-unavailable-desc" data-i18n="sessions_unavailable_desc">This server version does not expose session tracking routes (HTTP 404). Calls and Processes continue to work normally.</div>
+      <button type="button" id="sessions-unavailable-retry" class="btn" data-i18n="retry_btn">Retry</button>
     </div>
-    <div id="table-empty" class="empty-state" hidden data-i18n="table_empty">No call logs match the current filters.</div>
-    <div class="table-footer">
-      <span class="num" id="pagination-info" data-i18n="pagination_initial">0 records</span>
-      <div class="pager">
-        <button type="button" id="prev-page" class="btn" disabled data-i18n="pager_prev">Prev</button>
-        <span class="num" id="page-indicator" data-i18n="page_initial">Page 1</span>
-        <button type="button" id="next-page" class="btn" disabled data-i18n="pager_next">Next</button>
+
+    <div id="sessions-workspace" class="sessions-workspace">
+      <div id="sessions-index-banner" class="status-banner is-warn" hidden></div>
+
+      <section class="filter-bar" aria-label="Session filters" data-i18n-aria="sessions_aria">
+        <div class="search-wrap">
+          <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <input id="sessions-filter-q" type="text" class="ctrl-input search-input" placeholder="Search session tail or ref..." aria-label="Search sessions" data-i18n-placeholder="sessions_filter_q_placeholder" data-i18n-aria="sessions_filter_q_aria">
+          <button id="sessions-filter-q-clear" type="button" class="search-clear" title="Clear search" aria-label="Clear search" data-i18n-title="filter_q_clear_title" data-i18n-aria="filter_q_clear_title">&times;</button>
+        </div>
+
+        <select id="sessions-filter-provider" class="ctrl-select" aria-label="Filter sessions by provider" data-i18n-aria="sessions_filter_provider_aria">
+          <option value="" data-i18n="filter_provider_all">All Providers</option>
+        </select>
+
+        <button id="sessions-filter-reset" type="button" class="btn" data-i18n="filter_reset">Reset</button>
+      </section>
+
+      <div id="sessions-split" class="sessions-split">
+        <!-- Left: Session Index -->
+        <section id="sessions-index-pane" class="sessions-pane" aria-label="Session index" data-i18n-aria="sessions_index_title">
+          <div class="sessions-pane-head">
+            <span class="section-title" data-i18n="sessions_index_title">Sessions</span>
+            <span class="sub-text num" id="sessions-index-count"></span>
+          </div>
+          <div id="sessions-list" class="sessions-index-list"></div>
+          <div id="sessions-list-state" class="sessions-state-box" hidden></div>
+          <div class="table-footer">
+            <span class="num" id="sessions-pagination-info" data-i18n="pagination_initial">0 records</span>
+            <div class="pager">
+              <button type="button" id="sessions-prev-page" class="btn btn-sm" disabled data-i18n="pager_prev">Prev</button>
+              <span class="num" id="sessions-page-indicator" data-i18n="page_initial">Page 1</span>
+              <button type="button" id="sessions-next-page" class="btn btn-sm" disabled data-i18n="pager_next">Next</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Right: Session Timeline -->
+        <section id="sessions-detail-pane" tabindex="-1" class="sessions-pane" aria-label="Session timeline" data-i18n-aria="timeline_aria">
+          <div class="timeline-head-wrap">
+            <div class="timeline-head-row">
+              <button type="button" id="sessions-mobile-back" class="btn btn-sm timeline-mobile-back">
+                <span aria-hidden="true">&larr;</span>
+                <span data-i18n="timeline_back_list">Back to sessions</span>
+              </button>
+              <div id="timeline-session-meta" class="timeline-session-title"></div>
+            </div>
+            <div class="sub-text" id="timeline-order-note" data-i18n="timeline_order_note">Reverse event order · check Processes for live status</div>
+          </div>
+          <div id="timeline-banners" class="timeline-banners"></div>
+          <div id="timeline-body" class="timeline-body"></div>
+          <div id="timeline-footer" class="timeline-footer"></div>
+        </section>
       </div>
     </div>
   </section>
@@ -1248,7 +2079,7 @@
 
   const I18N = {
     zh: {
-      page_title: "AGY 调用日志 — 本机活动观测台",
+      page_title: "AGY 观测台 — 本机只读监控",
       input_title: "输入大小",
       input_trim: "冷重放原正文 {before} · 省略最早 {rounds} 轮（{messages} 条消息）",
       input_trim_wire: "冷重放原正文 {before} · 原 NDJSON {wire} 超限 · 省略最早 {rounds} 轮（{messages} 条消息）",
@@ -1328,11 +2159,22 @@
       diag_pool_stale: "配置已变化",
       diag_pool_invalid: "领取校验失败，已丢弃",
       diag_pool_starting: "匹配进程正在启动",
-      brand_title: "AGY 调用日志",
+      brand_title: "AGY 观测台",
       readonly_pill: "127.0.0.1 · 只读",
       server_connecting: "连接中...",
+      server_loading: "加载中...",
       server_connected: "启动于 {started} · 更新于 {time}",
+      server_connected_no_start: "更新于 {time}",
+      server_stale: "上次更新 {time}（可能过期）· {error}",
       server_error: "连接异常: {error}",
+      retry_btn: "重试",
+      stale_banner: "刷新失败，当前显示上次快照（更新于 {time}）：{error}",
+      nav_tabs_aria: "观测台页面",
+      tab_calls: "调用日志",
+      tab_processes: "进程监控",
+      tab_sessions: "会话追踪",
+      calls_summary_title: "调用统计",
+      calls_window_scope: "统计时窗仅影响调用统计，不裁剪进程监控与会话追踪",
       live_title: "连接状态",
       live_live: "实时",
       live_paused: "已暂停",
@@ -1380,6 +2222,102 @@
       pool_session_dead: "已退出",
       pool_session_turns: "轮次:{turns}",
       pool_session_idle: "空闲:{idle}s",
+      proc_stat_providers: "活跃服务商",
+      proc_readonly_note: "实时运行态快照 · 仅只读展示",
+      proc_stat_warm: "暖会话",
+      proc_stat_warm_sub: "共 {providers} 个受管服务商",
+      proc_stat_standby: "预备池（就绪 / 启动中）",
+      proc_stat_standby_partial: "已报告 {known} / {total} 个服务商",
+      proc_stat_breakers: "熔断器",
+      proc_stat_breakers_ok: "全部闭合正常",
+      proc_stat_breakers_open: "{count} 个熔断开启",
+      proc_snapshot_time: "快照更新于 {time}",
+      proc_snapshot_stale: "快照已过期 · {time}",
+      proc_snapshot_pending: "等待快照...",
+      pool_warm_label: "暖会话",
+      pool_standby_ready_label: "预备就绪",
+      pool_standby_starting_label: "预备启动中",
+      pool_value_unknown: "未知",
+      pool_standby_summary: "{ready} 预备就绪 · {starting} 启动中",
+      pool_no_warm_sessions: "当前无活跃暖会话",
+      sessions_aria: "会话追踪",
+      sessions_index_title: "会话索引",
+      sessions_count: "共 {n} 个会话",
+      sessions_filter_q_placeholder: "搜索会话尾号或引用...",
+      sessions_filter_q_aria: "搜索会话尾号或引用",
+      sessions_filter_provider_aria: "按服务商筛选会话",
+      sessions_latest_label: "最近事件",
+      sessions_loading: "正在加载会话列表...",
+      sessions_empty_never: "尚未记录到暖会话事件。开启调用日志并产生有状态会话后，这里会按会话展示生命周期轨迹。",
+      sessions_empty_filtered: "没有符合当前筛选条件的会话。",
+      sessions_load_error: "加载会话列表失败：{error}",
+      sessions_unavailable_title: "会话追踪暂不可用",
+      sessions_unavailable_desc: "当前服务端版本未提供会话追踪接口（HTTP 404）。调用日志与进程监控仍可正常使用。",
+      timeline_aria: "会话生命周期时间线",
+      timeline_back_list: "返回会话列表",
+      timeline_order_note: "按事件序号倒序 · 在线状态请以「进程监控」快照为准",
+      timeline_direct_jump_badge: "直达定位 · 不受左侧筛选限制",
+      timeline_empty_select: "请从左侧选择一个会话，查看暖会话生命周期时间线。",
+      timeline_empty_events: "该会话暂无留存事件。",
+      timeline_loading: "正在加载会话时间线...",
+      timeline_loading_older: "正在加载更早事件...",
+      timeline_load_older: "加载更早",
+      timeline_end_of_history: "已加载全部留存事件",
+      timeline_frozen_banner: "正在浏览历史片段，自动刷新不会覆盖当前位置。",
+      timeline_new_events_banner: "检测到新事件（最新 #{seq}），当前停留在历史位置。",
+      timeline_back_latest: "回到最新",
+      timeline_target_badge: "定位目标",
+      timeline_target_expired: "目标事件 #{seq} 已过期或已清理，当前显示最接近的留存事件。",
+      timeline_target_expired_empty: "目标事件 #{seq} 及更早事件已过期或已清理。",
+      timeline_session_pruned: "该会话记录已清理或不存在。",
+      timeline_invalid_cursor: "时间线游标无效，请回到最新重新加载。",
+      timeline_load_error: "加载时间线失败：{error}",
+      timeline_older_error: "加载更早事件失败：{error}",
+      timeline_view_call: "查看调用 #{seq}",
+      timeline_view_call_unnumbered: "查看调用",
+      event_kind_cold_start: "冷启动",
+      event_kind_prewarmed: "预热命中",
+      event_kind_warm_hit: "暖命中",
+      event_kind_retired: "暖会话回收",
+      event_kind_other: "其他事件 ({raw})",
+      event_field_retire_reason: "回收原因",
+      event_field_warm_reason: "本轮未复用",
+      event_field_standby: "预备池",
+      event_field_pid: "PID",
+      event_field_gen: "代次",
+      event_field_turns: "已完成轮数",
+      event_field_idle: "空闲时长",
+      event_unknown_value: "未知 ({raw})",
+      retire_reason_idle_timeout: "空闲超时",
+      retire_reason_capacity: "容量淘汰",
+      retire_reason_process_dead: "检测到进程退出",
+      retire_reason_max_turns_reached: "已达最大轮次",
+      retire_reason_config_changed: "配置已变更",
+      retire_reason_conversation_changed: "会话已切换",
+      retire_reason_system_prompt_changed: "系统提示词变更",
+      retire_reason_prefix_mismatch: "上下文前缀不匹配",
+      retire_reason_cancelled_before_write: "写入前取消并离池",
+      retire_reason_cancelled_after_write: "写入后取消并离池",
+      retire_reason_timeout: "请求超时",
+      retire_reason_turn_error: "请求异常",
+      retire_reason_effort_retry: "调整推理强度换进程",
+      retire_reason_bridge_invalid: "Bridge 不可再用",
+      retire_reason_workspace_invalid: "工作区校验失败",
+      retire_reason_reset: "管理重置",
+      retire_reason_shutdown: "正常关闭",
+      retire_reason_unknown: "已确认回收（原因未知）",
+      trace_section_title: "暖会话追踪",
+      trace_prev_retire: "上次暖会话回收",
+      trace_no_prev_retire: "无可核验的回收记录",
+      trace_event_ref: "本轮会话事件",
+      trace_view_session: "查看会话",
+      return_to_call_btn: "返回原调用 #{seq}",
+      return_to_call_btn_unnumbered: "返回原调用",
+      return_to_call_hint: "已从调用 #{callSeq} 定位至事件 #{eventSeq}",
+      return_to_call_hint_simple: "已从调用详情跳转至此会话",
+      return_dismiss_aria: "关闭返回提示",
+      drawer_step_disabled_sessions: "从会话时间线打开时停用调用表上下条切换",
+      drawer_not_found_pruned: "该调用记录已清理或不存在。",
       filters_aria: "日志筛选",
       filter_q_placeholder: "搜索消息关联码、Prompt、回复、错误、会话或调用 ID...",
       filter_q_aria: "搜索日志",
@@ -1557,7 +2495,7 @@
       detail_raw_empty: "未记录到原始上下文快照。",
     },
     en: {
-      page_title: "AGY Call Logs — Local Activity Viewer",
+      page_title: "AGY Observatory — Local Read-Only Monitor",
       input_title: "Input size",
       input_trim: "Cold replay originally {before} · Omitted the first {rounds} rounds ({messages} messages)",
       input_trim_wire: "Original body {before} · NDJSON exceeded the limit at {wire} · Omitted the first {rounds} rounds ({messages} messages)",
@@ -1637,11 +2575,22 @@
       diag_pool_stale: "Configuration changed",
       diag_pool_invalid: "Claim validation failed, discarded",
       diag_pool_starting: "Matching standby starting",
-      brand_title: "AGY Call Logs",
+      brand_title: "AGY Observatory",
       readonly_pill: "127.0.0.1 · Read-Only",
       server_connecting: "Connecting...",
+      server_loading: "Loading...",
       server_connected: "Started {started} · Updated {time}",
+      server_connected_no_start: "Updated {time}",
+      server_stale: "Last updated {time} (stale) · {error}",
       server_error: "Connection error: {error}",
+      retry_btn: "Retry",
+      stale_banner: "Refresh failed; showing stale snapshot from {time}: {error}",
+      nav_tabs_aria: "Observatory views",
+      tab_calls: "Calls",
+      tab_processes: "Processes",
+      tab_sessions: "Sessions",
+      calls_summary_title: "Call Summary",
+      calls_window_scope: "Time window applies to call summary metrics only",
       live_title: "Connection status",
       live_live: "Live",
       live_paused: "Paused",
@@ -1689,6 +2638,102 @@
       pool_session_dead: "dead",
       pool_session_turns: "turns:{turns}",
       pool_session_idle: "idle:{idle}s",
+      proc_stat_providers: "Active Providers",
+      proc_readonly_note: "Live runtime snapshot · read-only",
+      proc_stat_warm: "Warm Sessions",
+      proc_stat_warm_sub: "{providers} managed provider(s)",
+      proc_stat_standby: "Standby Pool (Ready / Starting)",
+      proc_stat_standby_partial: "Reported by {known} / {total} provider(s)",
+      proc_stat_breakers: "Circuit Breakers",
+      proc_stat_breakers_ok: "All closed",
+      proc_stat_breakers_open: "{count} breaker(s) open",
+      proc_snapshot_time: "Snapshot updated {time}",
+      proc_snapshot_stale: "Stale snapshot · {time}",
+      proc_snapshot_pending: "Waiting for snapshot...",
+      pool_warm_label: "Warm",
+      pool_standby_ready_label: "Standby Ready",
+      pool_standby_starting_label: "Starting",
+      pool_value_unknown: "Unknown",
+      pool_standby_summary: "{ready} standby ready · {starting} starting",
+      pool_no_warm_sessions: "No active warm sessions",
+      sessions_aria: "Session tracing",
+      sessions_index_title: "Sessions",
+      sessions_count: "{n} session(s)",
+      sessions_filter_q_placeholder: "Search session tail or ref...",
+      sessions_filter_q_aria: "Search session tail or ref",
+      sessions_filter_provider_aria: "Filter sessions by provider",
+      sessions_latest_label: "Latest event",
+      sessions_loading: "Loading sessions...",
+      sessions_empty_never: "No warm session events recorded yet. Lifecycle timelines appear here once call logging is enabled and stateful sessions run.",
+      sessions_empty_filtered: "No sessions match the current filters.",
+      sessions_load_error: "Failed to load sessions: {error}",
+      sessions_unavailable_title: "Session Tracking Unavailable",
+      sessions_unavailable_desc: "This server version does not expose session tracking routes (HTTP 404). Calls and Processes continue to work normally.",
+      timeline_aria: "Session lifecycle timeline",
+      timeline_back_list: "Back to sessions",
+      timeline_order_note: "Reverse event order · check Processes for live status",
+      timeline_direct_jump_badge: "Direct jump · outside current filter",
+      timeline_empty_select: "Select a session on the left to inspect its warm-session lifecycle timeline.",
+      timeline_empty_events: "No retained events for this session.",
+      timeline_loading: "Loading session timeline...",
+      timeline_loading_older: "Loading older events...",
+      timeline_load_older: "Load older",
+      timeline_end_of_history: "End of retained events",
+      timeline_frozen_banner: "Browsing history; auto-refresh will not overwrite your view.",
+      timeline_new_events_banner: "New events available (latest #{seq}) while browsing history.",
+      timeline_back_latest: "Back to latest",
+      timeline_target_badge: "Target",
+      timeline_target_expired: "Target event #{seq} has expired or been pruned; showing nearest retained events.",
+      timeline_target_expired_empty: "Target event #{seq} and earlier events have expired or been pruned.",
+      timeline_session_pruned: "This session record has been pruned or does not exist.",
+      timeline_invalid_cursor: "Invalid timeline cursor. Return to latest to reload.",
+      timeline_load_error: "Failed to load timeline: {error}",
+      timeline_older_error: "Failed to load older events: {error}",
+      timeline_view_call: "View Call #{seq}",
+      timeline_view_call_unnumbered: "View Call",
+      event_kind_cold_start: "Cold Start",
+      event_kind_prewarmed: "Prewarmed",
+      event_kind_warm_hit: "Warm Hit",
+      event_kind_retired: "Retired",
+      event_kind_other: "Other event ({raw})",
+      event_field_retire_reason: "Retirement reason",
+      event_field_warm_reason: "Reuse check",
+      event_field_standby: "Standby pool",
+      event_field_pid: "PID",
+      event_field_gen: "Generation",
+      event_field_turns: "Turns",
+      event_field_idle: "Idle time",
+      event_unknown_value: "Unknown ({raw})",
+      retire_reason_idle_timeout: "Idle timeout",
+      retire_reason_capacity: "Capacity eviction",
+      retire_reason_process_dead: "Process exited",
+      retire_reason_max_turns_reached: "Max turns reached",
+      retire_reason_config_changed: "Config changed",
+      retire_reason_conversation_changed: "Conversation changed",
+      retire_reason_system_prompt_changed: "System prompt changed",
+      retire_reason_prefix_mismatch: "Prefix mismatch",
+      retire_reason_cancelled_before_write: "Cancelled before write",
+      retire_reason_cancelled_after_write: "Cancelled after write",
+      retire_reason_timeout: "Request timeout",
+      retire_reason_turn_error: "Turn error",
+      retire_reason_effort_retry: "Effort retry swap",
+      retire_reason_bridge_invalid: "Bridge invalid",
+      retire_reason_workspace_invalid: "Workspace invalid",
+      retire_reason_reset: "Admin reset",
+      retire_reason_shutdown: "Normal shutdown",
+      retire_reason_unknown: "Retired (reason unknown)",
+      trace_section_title: "Warm Session Trace",
+      trace_prev_retire: "Previous warm retirement",
+      trace_no_prev_retire: "No verifiable retirement record",
+      trace_event_ref: "Session event",
+      trace_view_session: "View Session",
+      return_to_call_btn: "Back to Call #{seq}",
+      return_to_call_btn_unnumbered: "Back to Call",
+      return_to_call_hint: "Jumped from Call #{callSeq} to event #{eventSeq}",
+      return_to_call_hint_simple: "Jumped here from call details",
+      return_dismiss_aria: "Dismiss return banner",
+      drawer_step_disabled_sessions: "Row stepping disabled when opened from session timeline",
+      drawer_not_found_pruned: "Call record not found or has been pruned.",
       filters_aria: "Activity filters",
       filter_q_placeholder: "Search event reference, prompt, response, error, session, call ID...",
       filter_q_aria: "Search logs",
@@ -1882,6 +2927,36 @@
     prefix_mismatch: "cold_reason_prefix_mismatch",
   };
 
+  const EVENT_KIND_KEYS = {
+    cold_start: "event_kind_cold_start",
+    prewarmed: "event_kind_prewarmed",
+    warm_hit: "event_kind_warm_hit",
+    retired: "event_kind_retired",
+  };
+
+  const RETIRE_REASON_KEYS = {
+    idle_timeout: "retire_reason_idle_timeout",
+    capacity: "retire_reason_capacity",
+    process_dead: "retire_reason_process_dead",
+    max_turns_reached: "retire_reason_max_turns_reached",
+    config_changed: "retire_reason_config_changed",
+    conversation_changed: "retire_reason_conversation_changed",
+    system_prompt_changed: "retire_reason_system_prompt_changed",
+    prefix_mismatch: "retire_reason_prefix_mismatch",
+    cancelled_before_write: "retire_reason_cancelled_before_write",
+    cancelled_after_write: "retire_reason_cancelled_after_write",
+    timeout: "retire_reason_timeout",
+    turn_error: "retire_reason_turn_error",
+    effort_retry: "retire_reason_effort_retry",
+    bridge_invalid: "retire_reason_bridge_invalid",
+    workspace_invalid: "retire_reason_workspace_invalid",
+    reset: "retire_reason_reset",
+    shutdown: "retire_reason_shutdown",
+    unknown: "retire_reason_unknown",
+  };
+
+  const TAB_ORDER = ["calls", "processes", "sessions"];
+
   const STATUS_KEYS = {
     success: "status_success",
     error: "status_error",
@@ -1904,8 +2979,15 @@
 
   const state = {
     lang: "en",
+    activeTab: "calls",
     window: "24h",
     refreshMs: 3000,
+    startedAt: "",
+    tabMeta: {
+      calls: { status: "idle", lastUpdatedAt: null, timeStr: "", errorMsg: "" },
+      processes: { status: "idle", lastUpdatedAt: null, timeStr: "", errorMsg: "" },
+      sessions: { status: "idle", lastUpdatedAt: null, timeStr: "", errorMsg: "", unavailable404: false },
+    },
     offset: 0,
     total: 0,
     items: [],
@@ -1919,17 +3001,59 @@
     selectedCallId: null,
     selectedDetail: null,
     drawerState: "closed",
+    drawerSource: "calls",
+    drawerEventSeq: null,
     drawerError: "",
     lastStatusData: null,
     lastCallsData: null,
+    lastProvidersRenderSig: "",
+    lastSessionsIndexRenderSig: "",
+    lastTimelineRenderSig: "",
     liveMode: "live",
     liveKey: "live_live",
-    serverInfoState: { kind: "connecting", startedAt: "", timeStr: "", errorMsg: "" },
     expandedProviders: new Set(),
+    sessions: {
+      filters: { q: "", provider_id: "" },
+      offset: 0,
+      total: 0,
+      items: [],
+      providers: [],
+      selectedRef: null,
+      lastIndexData: null,
+      searchDebounceId: null,
+      mobileDetailOpen: false,
+      unavailable404: false,
+      loading: false,
+      errorMsg: "",
+    },
+    timeline: {
+      sessionRef: null,
+      session: null,
+      items: [],
+      nextBeforeSeq: null,
+      loading: false,
+      loadingOlder: false,
+      errorKind: "",
+      errorMsg: "",
+      olderErrorMsg: "",
+      loadedOlder: false,
+      anchorSeq: null,
+      highlightSeq: null,
+      expiredTargetSeq: null,
+      hasNewerEvents: false,
+      latestKnownSeq: null,
+      scrolledHighlightKey: "",
+      reqSeq: 0,
+      abort: null,
+      olderAbort: null,
+    },
+    returnToCall: null,
     timerId: null,
     statusAbort: null,
     callsAbort: null,
+    sessionsAbort: null,
     detailAbort: null,
+    detailReqSeq: 0,
     refreshInFlight: false,
     refreshSeq: 0,
     searchDebounceId: null,
@@ -1959,6 +3083,84 @@
     const raw = String(reason || "");
     const key = COLD_REASON_KEYS[raw];
     return key ? t(key) : raw;
+  }
+
+  function formatEventKind(kind) {
+    const raw = String(kind ?? "");
+    const key = EVENT_KIND_KEYS[raw];
+    return key ? t(key) : t("event_kind_other", { raw });
+  }
+
+  function eventKindBadgeClass(kind) {
+    switch (String(kind || "")) {
+      case "warm_hit": return "badge badge-green";
+      case "prewarmed": return "badge badge-purple";
+      case "cold_start": return "badge badge-amber";
+      case "retired": return "badge badge-red";
+      default: return "badge badge-neutral";
+    }
+  }
+
+  function formatRetireReason(reason) {
+    if (reason === null || reason === undefined || reason === "") return "";
+    const raw = String(reason);
+    const key = RETIRE_REASON_KEYS[raw];
+    return key ? t(key) : t("event_unknown_value", { raw });
+  }
+
+  function formatWarmReasonField(reason) {
+    if (reason === null || reason === undefined || reason === "") return "";
+    const raw = String(reason);
+    const key = COLD_REASON_KEYS[raw];
+    return key ? t(key) : t("event_unknown_value", { raw });
+  }
+
+  function formatStandbyField(standby) {
+    if (standby === null || standby === undefined || standby === "") return "";
+    const raw = String(standby);
+    const key = "diag_pool_" + raw;
+    return Object.hasOwn(I18N.en, key) ? t(key) : t("event_unknown_value", { raw });
+  }
+
+  function parseOptionalCount(val) {
+    if (typeof val === "number" && Number.isFinite(val)) return val;
+    return null;
+  }
+
+  function formatIdleSeconds(sec) {
+    const num = parseOptionalCount(sec);
+    if (num === null) return "—";
+    const rounded = Number.isInteger(num) ? String(num) : num.toFixed(1);
+    if (num < 60) return `${rounded}s`;
+    const totalSec = Math.round(num);
+    if (totalSec < 3600) {
+      const m = Math.floor(totalSec / 60);
+      const s = totalSec % 60;
+      const human = state.lang === "zh"
+        ? `${m}分${s ? `${s}秒` : ""}`
+        : `${m}m${s ? ` ${s}s` : ""}`;
+      return `${human} (${rounded}s)`;
+    }
+    const hrs = Math.floor(totalSec / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+    const human = state.lang === "zh"
+      ? `${hrs}小时${mins ? `${mins}分` : ""}`
+      : `${hrs}h${mins ? ` ${mins}m` : ""}`;
+    return `${human} (${rounded}s)`;
+  }
+
+  function formatLocalDateTime(epochSec, isoStr) {
+    const tsMs = parseTimestampMs(epochSec, isoStr);
+    if (Number.isNaN(tsMs)) return isoStr || "—";
+    const d = new Date(tsMs);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
+  function shortCode(val, len = 8) {
+    const s = String(val || "");
+    if (!s) return "—";
+    return s.length > len ? s.slice(0, len) : s;
   }
 
   function blockDescription(item) {
@@ -2114,6 +3316,14 @@
     refreshBtn: document.getElementById("refresh-btn"),
     themeBtn: document.getElementById("theme-btn"),
     langBtn: document.getElementById("lang-btn"),
+    tabCalls: document.getElementById("tab-calls"),
+    tabProcesses: document.getElementById("tab-processes"),
+    tabSessions: document.getElementById("tab-sessions"),
+    panelCalls: document.getElementById("panel-calls"),
+    panelProcesses: document.getElementById("panel-processes"),
+    panelSessions: document.getElementById("panel-sessions"),
+    callsBanner: document.getElementById("calls-banner"),
+    processesBanner: document.getElementById("processes-banner"),
     windowBtns: Array.from(document.querySelectorAll("[data-window]")),
     mTotalCalls: document.getElementById("m-total-calls"),
     mTotalSub: document.getElementById("m-total-sub"),
@@ -2125,6 +3335,14 @@
     mTokensSub: document.getElementById("m-tokens-sub"),
     mLatency: document.getElementById("m-latency"),
     mLatencySub: document.getElementById("m-latency-sub"),
+    procStatProviders: document.getElementById("proc-stat-providers"),
+    procStatWarm: document.getElementById("proc-stat-warm"),
+    procStatWarmSub: document.getElementById("proc-stat-warm-sub"),
+    procStatStandby: document.getElementById("proc-stat-standby"),
+    procStatStandbySub: document.getElementById("proc-stat-standby-sub"),
+    procStatBreakers: document.getElementById("proc-stat-breakers"),
+    procStatBreakersSub: document.getElementById("proc-stat-breakers-sub"),
+    poolSnapshotTime: document.getElementById("pool-snapshot-time"),
     poolGrid: document.getElementById("pool-grid"),
     poolSummaryNote: document.getElementById("pool-summary-note"),
     filterQ: document.getElementById("filter-q"),
@@ -2140,6 +3358,31 @@
     pageIndicator: document.getElementById("page-indicator"),
     prevPage: document.getElementById("prev-page"),
     nextPage: document.getElementById("next-page"),
+    sessionsReturnBar: document.getElementById("sessions-return-bar"),
+    sessionsUnavailable: document.getElementById("sessions-unavailable"),
+    sessionsUnavailableRetry: document.getElementById("sessions-unavailable-retry"),
+    sessionsWorkspace: document.getElementById("sessions-workspace"),
+    sessionsIndexBanner: document.getElementById("sessions-index-banner"),
+    sessionsFilterQ: document.getElementById("sessions-filter-q"),
+    sessionsFilterQClear: document.getElementById("sessions-filter-q-clear"),
+    sessionsFilterProvider: document.getElementById("sessions-filter-provider"),
+    sessionsFilterReset: document.getElementById("sessions-filter-reset"),
+    sessionsSplit: document.getElementById("sessions-split"),
+    sessionsIndexPane: document.getElementById("sessions-index-pane"),
+    sessionsIndexCount: document.getElementById("sessions-index-count"),
+    sessionsList: document.getElementById("sessions-list"),
+    sessionsListState: document.getElementById("sessions-list-state"),
+    sessionsPaginationInfo: document.getElementById("sessions-pagination-info"),
+    sessionsPrevPage: document.getElementById("sessions-prev-page"),
+    sessionsPageIndicator: document.getElementById("sessions-page-indicator"),
+    sessionsNextPage: document.getElementById("sessions-next-page"),
+    sessionsDetailPane: document.getElementById("sessions-detail-pane"),
+    sessionsMobileBack: document.getElementById("sessions-mobile-back"),
+    timelineSessionMeta: document.getElementById("timeline-session-meta"),
+    timelineOrderNote: document.getElementById("timeline-order-note"),
+    timelineBanners: document.getElementById("timeline-banners"),
+    timelineBody: document.getElementById("timeline-body"),
+    timelineFooter: document.getElementById("timeline-footer"),
     drawerBackdrop: document.getElementById("drawer-backdrop"),
     drawer: document.getElementById("detail-drawer"),
     drawerTitleRow: document.getElementById("drawer-title-row"),
@@ -2148,6 +3391,12 @@
     drawerPrev: document.getElementById("drawer-prev"),
     drawerNext: document.getElementById("drawer-next"),
     drawerClose: document.getElementById("drawer-close"),
+  };
+
+  const tabDomMap = {
+    calls: { tab: dom.tabCalls, panel: dom.panelCalls },
+    processes: { tab: dom.tabProcesses, panel: dom.panelProcesses },
+    sessions: { tab: dom.tabSessions, panel: dom.panelSessions },
   };
 
   // Theme handling
@@ -2203,16 +3452,69 @@
   }
 
   function renderServerInfo() {
-    const info = state.serverInfoState;
-    if (info.kind === "connected") {
-      dom.serverInfo.textContent = t("server_connected", {
-        started: info.startedAt || "—",
-        time: info.timeStr || "—",
+    const meta = state.tabMeta[state.activeTab] || state.tabMeta.calls;
+    if (meta.status === "ok") {
+      if (state.startedAt) {
+        dom.serverInfo.textContent = t("server_connected", {
+          started: state.startedAt,
+          time: meta.timeStr || "—",
+        });
+      } else {
+        dom.serverInfo.textContent = t("server_connected_no_start", {
+          time: meta.timeStr || "—",
+        });
+      }
+    } else if (meta.status === "stale") {
+      dom.serverInfo.textContent = t("server_stale", {
+        time: meta.timeStr || "—",
+        error: meta.errorMsg || "",
       });
-    } else if (info.kind === "error") {
-      dom.serverInfo.textContent = t("server_error", { error: info.errorMsg || "" });
+    } else if (meta.status === "unavailable") {
+      dom.serverInfo.textContent = t("sessions_unavailable_title");
+    } else if (meta.status === "error") {
+      dom.serverInfo.textContent = t("server_error", { error: meta.errorMsg || "" });
     } else {
-      dom.serverInfo.textContent = t("server_connecting");
+      dom.serverInfo.textContent = state.startedAt ? t("server_loading") : t("server_connecting");
+    }
+  }
+
+  function renderTabBanner(bannerEl, tabKey, onRetry) {
+    if (!bannerEl) return;
+    const meta = state.tabMeta[tabKey];
+    clearNode(bannerEl);
+    if (!meta || (meta.status !== "stale" && meta.status !== "error")) {
+      bannerEl.hidden = true;
+      return;
+    }
+    bannerEl.hidden = false;
+    bannerEl.className = meta.status === "stale" ? "status-banner is-warn" : "status-banner is-error";
+    const msg = meta.status === "stale"
+      ? t("stale_banner", { time: meta.timeStr || "—", error: meta.errorMsg || "" })
+      : t("server_error", { error: meta.errorMsg || "" });
+    bannerEl.appendChild(
+      h("div", { className: "status-banner-main" }, h("span", { text: msg }))
+    );
+    bannerEl.appendChild(
+      h(
+        "div",
+        { className: "status-banner-actions" },
+        h("button", { type: "button", className: "btn btn-sm", text: t("retry_btn"), onClick: onRetry })
+      )
+    );
+  }
+
+  function renderProcessesSnapshotBadge() {
+    if (!dom.poolSnapshotTime) return;
+    const meta = state.tabMeta.processes;
+    if (meta.status === "stale" && meta.timeStr) {
+      dom.poolSnapshotTime.className = "badge badge-amber mono num";
+      dom.poolSnapshotTime.textContent = t("proc_snapshot_stale", { time: meta.timeStr });
+    } else if (meta.timeStr) {
+      dom.poolSnapshotTime.className = "badge badge-neutral mono num";
+      dom.poolSnapshotTime.textContent = t("proc_snapshot_time", { time: meta.timeStr });
+    } else {
+      dom.poolSnapshotTime.className = "badge badge-neutral mono num";
+      dom.poolSnapshotTime.textContent = t("proc_snapshot_pending");
     }
   }
 
@@ -2283,29 +3585,66 @@
 
   // Rendering: Runtime Pool & Circuit Breakers (strictly read-only)
   function renderProviders(providers) {
-    clearNode(dom.poolGrid);
+    renderProcessesSnapshotBadge();
+    renderTabBanner(dom.processesBanner, "processes", () => refreshAll({ manual: true }));
     const list = Array.isArray(providers) ? providers : [];
+    const renderSig = JSON.stringify([
+      state.lang,
+      Array.from(state.expandedProviders).sort(),
+      list,
+    ]);
+    if (renderSig === state.lastProvidersRenderSig && dom.poolGrid.children.length > 0) {
+      return;
+    }
+    state.lastProvidersRenderSig = renderSig;
+    const focusedProvider = document.activeElement?.dataset?.providerToggle;
+    const scrollY = focusedProvider ? window.scrollY : 0;
+    let toggleToFocus = null;
+    clearNode(dom.poolGrid);
     if (list.length === 0) {
+      dom.procStatProviders.textContent = "0";
+      dom.procStatWarm.textContent = "0";
+      dom.procStatWarmSub.textContent = t("pool_empty_note");
+      dom.procStatStandby.textContent = "—";
+      dom.procStatStandbySub.textContent = t("pool_empty_note");
+      dom.procStatBreakers.textContent = "0";
+      dom.procStatBreakersSub.textContent = t("proc_stat_breakers_ok");
       dom.poolSummaryNote.textContent = t("pool_empty_note");
       dom.poolGrid.appendChild(
-        h("div", { className: "sub-text", text: t("pool_empty_body") })
+        h("div", { className: "empty-state", text: t("pool_empty_body") })
       );
       return;
     }
 
     let totalWarm = 0;
     let openBreakers = 0;
+    let totalStandbyReady = null;
+    let totalStandbyStarting = null;
+    let standbyKnownCount = 0;
+    let warmKnown = true;
+    let breakersKnown = true;
 
     for (const p of list) {
       const pid = String(p.id || "agy_cli");
       const pool = p.pool && typeof p.pool === "object" ? p.pool : p;
-      const warmCount = Number(pool.warm_count || 0);
       const warmSessions = Array.isArray(pool.warm_sessions) ? pool.warm_sessions : [];
+      const warmCount = parseOptionalCount(pool.warm_count)
+        ?? (Array.isArray(pool.warm_sessions) ? warmSessions.length : null);
+      const standbyObj = pool.standby && typeof pool.standby === "object" ? pool.standby : null;
+      const standbyReady = standbyObj ? parseOptionalCount(standbyObj.ready) : null;
+      const standbyStarting = standbyObj ? parseOptionalCount(standbyObj.starting) : null;
+      if (standbyReady !== null && standbyStarting !== null) standbyKnownCount += 1;
+      if (standbyReady !== null) totalStandbyReady = (totalStandbyReady ?? 0) + standbyReady;
+      if (standbyStarting !== null) totalStandbyStarting = (totalStandbyStarting ?? 0) + standbyStarting;
+
       const cb = pool.circuit_breaker && typeof pool.circuit_breaker === "object"
         ? pool.circuit_breaker
         : {};
-      const cbOpen = Boolean(cb.open);
-      totalWarm += warmCount;
+      const cbOpen = cb.open === true;
+      const cbKnown = typeof cb.open === "boolean";
+      if (!cbKnown) breakersKnown = false;
+      if (warmCount === null) warmKnown = false;
+      else totalWarm += warmCount;
       if (cbOpen) openBreakers += 1;
 
       const cbBadge = cbOpen
@@ -2314,12 +3653,14 @@
             title: cb.reason ? String(cb.reason) : t("pool_cb_open_title"),
             text: t("pool_cb_open", { sec: Number(cb.remaining_seconds || 0).toFixed(1) }),
           })
-        : h("span", { className: "badge badge-green", text: t("pool_cb_closed") });
+        : cbKnown
+        ? h("span", { className: "badge badge-green", text: t("pool_cb_closed") })
+        : h("span", { className: "badge badge-neutral", text: t("pool_value_unknown") });
 
       const badges = h(
         "div",
         { className: "provider-badges" },
-        h("span", { className: "badge badge-cyan num", text: t("pool_warm_badge", { count: warmCount }) }),
+        h("span", { className: "badge badge-cyan num", text: t("pool_warm_badge", { count: warmCount ?? "—" }) }),
         cbBadge
       );
 
@@ -2329,17 +3670,40 @@
         h(
           "div",
           { className: "provider-id-row" },
-          h("span", { className: "provider-name mono", text: pid }),
+          h("span", { className: "provider-name mono", text: pid, title: pid }),
           p.model ? h("span", { className: "badge badge-neutral mono", text: String(p.model) }) : null
         ),
         badges
       );
 
-      const cardChildren = [topRow];
+      const makePoolStatBox = (labelKey, val, toneClass) => {
+        const isKnown = val !== null;
+        return h(
+          "div",
+          { className: "provider-stat-box" },
+          h("span", { className: "provider-stat-label", text: t(labelKey) }),
+          h("span", {
+            className: isKnown
+              ? `provider-stat-val mono num${val > 0 && toneClass ? " " + toneClass : ""}`
+              : "provider-stat-val is-muted",
+            text: isKnown ? formatInt(val) : `— (${t("pool_value_unknown")})`,
+          })
+        );
+      };
+
+      const statsGrid = h(
+        "div",
+        { className: "provider-stats" },
+        makePoolStatBox("pool_warm_label", warmCount, "is-cyan"),
+        makePoolStatBox("pool_standby_ready_label", standbyReady, "is-green"),
+        makePoolStatBox("pool_standby_starting_label", standbyStarting, "is-amber")
+      );
+
+      const cardChildren = [topRow, statsGrid];
 
       if (cbOpen && cb.reason) {
         cardChildren.push(
-          h("div", { className: "sub-text", style: "color: var(--red);", text: t("pool_cb_reason", { reason: cb.reason }) })
+          h("div", { className: "provider-cb-alert", text: t("pool_cb_reason", { reason: cb.reason }) })
         );
       }
 
@@ -2348,6 +3712,8 @@
         const toggleBtn = h("button", {
           type: "button",
           className: "sessions-toggle",
+          dataset: { providerToggle: pid },
+          "aria-expanded": isExpanded ? "true" : "false",
           text: isExpanded
             ? t("pool_sessions_hide", { count: warmSessions.length })
             : t("pool_sessions_show", { count: warmSessions.length }),
@@ -2364,37 +3730,77 @@
 
         if (isExpanded) {
           const rows = warmSessions.map((ws) => {
-            const tail = ws.session_tail || ws.session_id || "—";
+            const tail = ws.session_tail || "—";
             const cid = ws.agy_cid_prefix || ws.cid || "—";
-            const turns = ws.num_turns ?? ws.turns ?? 0;
-            const idle = ws.idle_seconds ?? ws.idle ?? 0;
-            const alive = ws.alive !== false;
+            const turnsVal = parseOptionalCount(ws.num_turns ?? ws.turns);
+            const idleVal = parseOptionalCount(ws.idle_seconds ?? ws.idle);
+            const pidVal = parseOptionalCount(ws.pid);
+            const alive = ws.alive === true;
             return h(
               "div",
               { className: "session-row mono num" },
-              h("span", {
+              typeof ws.alive !== "boolean" ? h("span", {
+                className: "badge badge-neutral", text: t("pool_value_unknown"),
+              }) : h("span", {
                 className: alive ? "badge badge-green" : "badge badge-red",
                 text: alive ? t("pool_session_alive") : t("pool_session_dead"),
               }),
-              h("span", { text: `sess:${tail}` }),
-              h("span", { text: `pid:${ws.pid ?? 0}` }),
+              h("span", { text: `sess:${tail}`, title: String(tail) }),
+              h("span", { text: `pid:${pidVal !== null ? pidVal : "—"}` }),
               h("span", { text: `cid:${cid}` }),
-              h("span", { text: t("pool_session_turns", { turns }) }),
-              h("span", { text: t("pool_session_idle", { idle }) })
+              h("span", { text: t("pool_session_turns", { turns: turnsVal !== null ? turnsVal : "—" }) }),
+              h("span", { text: t("pool_session_idle", { idle: idleVal !== null ? idleVal : "—" }) })
             );
           });
           cardChildren.push(h("div", { className: "sessions-list" }, rows));
         }
+      } else {
+        cardChildren.push(h("div", {
+          className: "sub-text",
+          text: t(warmCount === 0 ? "pool_no_warm_sessions" : "pool_value_unknown"),
+        }));
       }
 
-      dom.poolGrid.appendChild(h("div", { className: "provider-card" }, cardChildren));
+      const card = h("div", { className: "provider-card" }, cardChildren);
+      dom.poolGrid.appendChild(card);
+      if (focusedProvider === pid) toggleToFocus = card.querySelector?.(".sessions-toggle");
     }
 
-    dom.poolSummaryNote.textContent = t("pool_summary_note", {
+    dom.procStatProviders.textContent = formatInt(list.length);
+    dom.procStatWarm.textContent = warmKnown ? formatInt(totalWarm) : "—";
+    dom.procStatWarmSub.textContent = t("proc_stat_warm_sub", { providers: formatInt(list.length) });
+    const ready = totalStandbyReady === null ? "—" : formatInt(totalStandbyReady);
+    const starting = totalStandbyStarting === null ? "—" : formatInt(totalStandbyStarting);
+    const standbySummary = t("pool_standby_summary", { ready, starting });
+    const hasStandby = totalStandbyReady !== null || totalStandbyStarting !== null;
+    if (!hasStandby) {
+      dom.procStatStandby.textContent = "—";
+      dom.procStatStandbySub.textContent = t("pool_value_unknown");
+    } else {
+      dom.procStatStandby.textContent = `${ready} / ${starting}`;
+      dom.procStatStandbySub.textContent = standbyKnownCount < list.length
+        ? `${standbySummary} · ${t("proc_stat_standby_partial", { known: standbyKnownCount, total: list.length })}`
+        : standbySummary;
+    }
+    dom.procStatBreakers.textContent = breakersKnown ? formatInt(openBreakers) : "—";
+    dom.procStatBreakersSub.textContent = openBreakers > 0
+      ? t("proc_stat_breakers_open", { count: formatInt(openBreakers) })
+      : t(breakersKnown ? "proc_stat_breakers_ok" : "pool_value_unknown");
+
+    const baseSummary = t("pool_summary_note", {
       providers: list.length,
-      warm: totalWarm,
-      breakers: openBreakers,
+      warm: warmKnown ? totalWarm : "—",
+      breakers: breakersKnown ? openBreakers : "—",
     });
+    dom.poolSummaryNote.textContent = hasStandby
+      ? `${baseSummary} · ${standbySummary}`
+      : baseSummary;
+
+    // Focusing a partially rebuilt grid can clamp the viewport to its temporary height.
+    if (toggleToFocus) {
+      toggleToFocus.focus?.({ preventScroll: true });
+      if (window.scrollY !== scrollY) window.scrollTo(window.scrollX, scrollY);
+    }
   }
 
   // Rendering: Filter options
@@ -2448,6 +3854,9 @@
       state.filters.provider_id
     );
 
+    const focusedRow = document.activeElement?.dataset?.callId;
+    const scrollY = focusedRow ? window.scrollY : 0;
+    let rowToFocus = null;
     clearNode(dom.callsTbody);
     if (items.length === 0) {
       dom.tableEmpty.hidden = false;
@@ -2458,6 +3867,13 @@
         const tr = h("tr", {
           className: isSelected ? "selected" : "",
           dataset: { callId: item.id },
+          tabindex: "0",
+          onKeydown: ev => {
+            if (ev.key === "Enter" || ev.key === " ") {
+              ev.preventDefault();
+              openDetail(item.id);
+            }
+          },
           onClick: () => openDetail(item.id),
         });
 
@@ -2617,7 +4033,14 @@
         );
 
         dom.callsTbody.appendChild(tr);
+        if (focusedRow === item.id) rowToFocus = tr;
       }
+    }
+
+    // Focusing a partial table forces layout and can clamp the page scroll offset.
+    if (rowToFocus) {
+      rowToFocus.focus?.({ preventScroll: true });
+      if (window.scrollY !== scrollY) window.scrollTo(window.scrollX, scrollY);
     }
 
     // Pagination UI
@@ -2656,7 +4079,33 @@
     );
   }
 
-  function inputSizeBlock(writes) {
+  function makeCollapsibleBlock({
+    section,
+    title,
+    extra = null,
+    body,
+    bodyClass = "detail-block-body",
+    blockClass = "",
+    open = true,
+  }) {
+    return h(
+      "details",
+      {
+        className: blockClass ? `detail-block collapsible ${blockClass}` : "detail-block collapsible",
+        open: Boolean(open),
+        dataset: section ? { section } : undefined,
+      },
+      h(
+        "summary",
+        { className: "detail-block-head" },
+        h("span", { className: "summary-chevron", text: title }),
+        extra
+      ),
+      h("div", { className: bodyClass }, body)
+    );
+  }
+
+  function inputSizeBlock(writes, open = true) {
     const bytes = n => Number.isFinite(n) ? formatInt(n) + " B" : t("input_skipped");
     const reasons = {
       unverified_source: "input_unverified", protected_input_too_large: "input_protected",
@@ -2691,14 +4140,20 @@
           text: (writes.length > 1 ? "#" + (index + 1) + " · " : "") + t("input_" + w.action) }),
         notes.map(text => h("div", {className:"sub-text input-summary", text})));
     });
-    return h("div", {className:"detail-block"},
-      h("div", {className:"detail-block-head",text:t("input_title")}),
-      h("div", {className:"detail-block-body cap-body"}, rows,
-        h("div", {className:"sub-text",text:t("input_note")})));
+    return makeCollapsibleBlock({
+      section: "input_size",
+      title: t("input_title"),
+      body: [...rows, h("div", { className: "sub-text", text: t("input_note") })],
+      bodyClass: "detail-block-body cap-body",
+      open,
+    });
   }
 
-  function diagnosticsBlock(detail) {
-    const d = detail.diagnostics;
+  function diagnosticsBlock(detail, open = true) {
+    const d = detail.diagnostics && typeof detail.diagnostics === "object" ? detail.diagnostics : {};
+    const trace = detail.session_trace && typeof detail.session_trace === "object" && detail.session_trace.session_ref
+      ? detail.session_trace
+      : null;
     const checkpoints = Array.isArray(d.checkpoints) ? d.checkpoints.filter(Boolean) : [];
     const label = (group, value) => {
       const k = "diag_" + group + "_" + value;
@@ -2709,14 +4164,16 @@
       ["checkpoint", checkpoints[0]?.elapsed_ms],
       ["end", detail.latency_ms]
     ].filter(([, ms]) => Number.isFinite(ms)).sort((a,b) => a[1]-b[1]);
-    const timeline = h("div", { className: "time-list" }, milestones.map(([name, ms]) => {
-      const width = Math.max(0, Math.min(100, 100 * ms / (detail.latency_ms || 1)));
-      return h("div", { className: "time-row" },
-        h("span", { text: t("diag_" + name) }),
-        h("div", { className: "time-track", "aria-hidden": "true" },
-          h("div", { style: "width:" + width + "%" })),
-        h("span", { className: "num mono", text: formatMs(ms) }));
-    }));
+    const timeline = milestones.length
+      ? h("div", { className: "time-list" }, milestones.map(([name, ms]) => {
+          const width = Math.max(0, Math.min(100, 100 * ms / (detail.latency_ms || 1)));
+          return h("div", { className: "time-row" },
+            h("span", { text: t("diag_" + name) }),
+            h("div", { className: "time-track", "aria-hidden": "true" },
+              h("div", { style: "width:" + width + "%" })),
+            h("span", { className: "num mono", text: formatMs(ms) }));
+        }))
+      : null;
     const grid = h("div", { className: "meta-grid" });
     const item = (key, text) => grid.appendChild(makeMetaItem(t("diag_" + key), text));
     if (d.caption_source) item("caption", label("caption", d.caption_source));
@@ -2742,83 +4199,159 @@
     checkpoints.forEach((step, i) => grid.appendChild(makeMetaItem(
       t("diag_checkpoint_step", {n:i+1}), (step.state || "—") + " / " + formatMs(step.duration_ms)
     )));
-    return h("div", { className: "detail-block" },
-      h("div", { className: "detail-block-head" },
-        h("span", {text:t("diag_title")}), h("span", {className:"sub-text",text:t("diag_order")})),
-      h("div", {className:"detail-block-body"}, timeline, grid,
+
+    let traceCard = null;
+    if (trace) {
+      const prev = trace.previous_retirement && typeof trace.previous_retirement === "object"
+        ? trace.previous_retirement
+        : null;
+      const traceGrid = h("div", { className: "session-trace-grid" });
+      if (prev) {
+        const parts = [];
+        if (prev.reason) parts.push(formatRetireReason(prev.reason));
+        if (prev.created_at != null) parts.push(formatLocalDateTime(prev.created_at));
+        if (prev.seq != null) parts.push(`#${prev.seq}`);
+        traceGrid.appendChild(
+          makeMetaItem(
+            t("trace_prev_retire"),
+            parts.join(" · ") || "—",
+            prev.reason ? String(prev.reason) : undefined
+          )
+        );
+      } else if (!detail.warm_hit) {
+        traceGrid.appendChild(
+          makeMetaItem(t("trace_prev_retire"), t("trace_no_prev_retire"))
+        );
+      }
+      if (trace.event_seq != null) {
+        traceGrid.appendChild(makeMetaItem(t("trace_event_ref"), `#${trace.event_seq}`));
+      }
+      const jumpBtn = h("button", {
+        type: "button",
+        className: "btn btn-sm btn-accent session-jump-btn",
+        dataset: {
+          sessionRef: String(trace.session_ref),
+          eventSeq: trace.event_seq != null ? String(trace.event_seq) : "",
+        },
+        text: t("trace_view_session"),
+        onClick: () => jumpToSessionFromCall(trace.session_ref, trace.event_seq, {
+          callId: detail.id,
+          callSeq: detail.seq,
+        }),
+      });
+      traceCard = h(
+        "div",
+        { className: "session-trace-card" },
+        h(
+          "div",
+          { className: "session-trace-head" },
+          h("span", { className: "session-trace-title", text: t("trace_section_title") }),
+          jumpBtn
+        ),
+        traceGrid.children.length > 0 ? traceGrid : null
+      );
+    }
+
+    return makeCollapsibleBlock({
+      section: "diagnostics",
+      title: t("diag_title"),
+      extra: h("span", { className: "sub-text", text: t("diag_order") }),
+      body: [
+        timeline,
+        grid.children.length > 0 ? grid : null,
+        traceCard,
         checkpoints.length ? h("div", {className:"sub-text", style:"margin-top:8px",
           text:t("diag_checkpoint_note") + (d.checkpoints_truncated
             ? " " + t("diag_checkpoint_more", {n:checkpoints.length}) : "")}) : null,
-        d.paired_tools ? h("div", {className:"sub-text", style:"margin-top:8px",text:t("diag_note")}) : null));
+        d.paired_tools ? h("div", {className:"sub-text", style:"margin-top:8px",text:t("diag_note")}) : null,
+      ],
+      open,
+    });
   }
 
-  function capabilityBlock(cap) {
-    const head = h("div", { className: "detail-block-head" },
-      h("span", { text: t("cap_title") }),
-      cap?.revision != null ? h("span", {
-        className: "badge badge-neutral num", text: t("cap_revision", { n: cap.revision })
-      }) : null
-    );
-    const body = h("div", { className: "detail-block-body cap-body" });
-    const block = h("div", { className: "detail-block" }, head, body);
+  function capabilityBlock(cap, open = true) {
+    const bodyChildren = [];
     if (!cap) {
-      body.appendChild(h("div", { className: "sub-text", text: t("cap_missing") }));
-      return block;
-    }
-    body.appendChild(h("div", { className: "cap-line" },
-      cap.profile ? h("strong", { text: cap.profile }) : null,
-      h("span", { className: "sub-text", text: cap.source ? t("cap_source_" + cap.source) : t("cap_unavailable") })
-    ));
-    const switches = ["image_read", "read_url", "search_web", "video", "audio", "file"]
-      .filter(key => typeof cap[key] === "boolean");
-    if (switches.length) {
-      body.appendChild(h("div", { className: "cap-line" }, switches.map(key => {
-        const inherit = key === "search_web" && cap[key];
-        return h("span", {
-          className: "badge " + (inherit ? "badge-neutral" : cap[key] ? "badge-green" : "badge-amber"),
-          text: t("cap_" + key) + " · " + t(inherit ? "cap_guard_inherit" : cap[key] ? "cap_allow" : "cap_deny")
-        });
-      })));
-    }
-    const checks = [];
-    if (cap.image_read && cap.image_limit) checks.push(t("cap_limit", { n: cap.image_limit }));
-    if (cap.guard && cap.guard !== "inherit") checks.push(t("cap_guard_" + cap.guard));
-    if (checks.length) body.appendChild(h("div", { text: checks.join(" · ") }));
-    if (cap.images) {
-      const counts = ["received", "allowed", "blocked", "failed"].map(key =>
-        h("span", { className: "num", text: t("cap_" + key, { n: formatInt(cap.images[key]) }) })
-      );
-      body.appendChild(h("div", null,
-        h("strong", { text: t("cap_images") }),
-        h("div", { className: "cap-counts" }, counts),
-        h("div", { className: "sub-text", text: t("cap_origin", cap.images) }),
-        h("div", { className: "sub-text", text: t("cap_images_note") })
+      bodyChildren.push(h("div", { className: "sub-text", text: t("cap_missing") }));
+    } else {
+      bodyChildren.push(h("div", { className: "cap-line" },
+        cap.profile ? h("strong", { text: cap.profile }) : null,
+        h("span", { className: "sub-text", text: cap.source ? t("cap_source_" + cap.source) : t("cap_unavailable") })
       ));
-    }
-    if ("agent_tools" in cap) {
-      const rows = ["mcp_servers", "bridge_tools", "agent_tools"].map(key => {
-        const names = cap[key];
-        const count = cap[key + "_count"] ?? names?.length;
-        let text = t("cap_none");
-        if (count == null) text = t("cap_default");
-        else if (count && !Array.isArray(names)) text = t("cap_hidden", { n: count });
-        else if (count) {
-          text = names.join(", ");
-          if (count > names.length) text += " · " + t("cap_more", { n: count - names.length });
-        }
-        return h("div", { className: "cap-line" },
-          h("span", { className: "meta-label", text: t("cap_" + key) }),
-          h("span", { className: "mono", text })
+      const switches = ["image_read", "read_url", "search_web", "video", "audio", "file"]
+        .filter(key => typeof cap[key] === "boolean");
+      if (switches.length) {
+        bodyChildren.push(h("div", { className: "cap-line" }, switches.map(key => {
+          const inherit = key === "search_web" && cap[key];
+          return h("span", {
+            className: "badge " + (inherit ? "badge-neutral" : cap[key] ? "badge-green" : "badge-amber"),
+            text: t("cap_" + key) + " · " + t(inherit ? "cap_guard_inherit" : cap[key] ? "cap_allow" : "cap_deny")
+          });
+        })));
+      }
+      const checks = [];
+      if (cap.image_read && cap.image_limit) checks.push(t("cap_limit", { n: cap.image_limit }));
+      if (cap.guard && cap.guard !== "inherit") checks.push(t("cap_guard_" + cap.guard));
+      if (checks.length) bodyChildren.push(h("div", { text: checks.join(" · ") }));
+      if (cap.images) {
+        const counts = ["received", "allowed", "blocked", "failed"].map(key =>
+          h("span", { className: "num", text: t("cap_" + key, { n: formatInt(cap.images[key]) }) })
         );
-      });
-      body.appendChild(h("div", { className: "cap-tools" }, rows,
-        h("div", { className: "sub-text", text: t("cap_note") })
-      ));
+        bodyChildren.push(h("div", null,
+          h("strong", { text: t("cap_images") }),
+          h("div", { className: "cap-counts" }, counts),
+          h("div", { className: "sub-text", text: t("cap_origin", cap.images) }),
+          h("div", { className: "sub-text", text: t("cap_images_note") })
+        ));
+      }
+      if ("agent_tools" in cap) {
+        const rows = ["mcp_servers", "bridge_tools", "agent_tools"].map(key => {
+          const names = cap[key];
+          const count = cap[key + "_count"] ?? names?.length;
+          let text = t("cap_none");
+          if (count == null) text = t("cap_default");
+          else if (count && !Array.isArray(names)) text = t("cap_hidden", { n: count });
+          else if (count) {
+            text = names.join(", ");
+            if (count > names.length) text += " · " + t("cap_more", { n: count - names.length });
+          }
+          return h("div", { className: "cap-line" },
+            h("span", { className: "meta-label", text: t("cap_" + key) }),
+            h("span", { className: "mono", text })
+          );
+        });
+        bodyChildren.push(h("div", { className: "cap-tools" }, rows,
+          h("div", { className: "sub-text", text: t("cap_note") })
+        ));
+      }
     }
-    return block;
+    return makeCollapsibleBlock({
+      section: "capabilities",
+      title: t("cap_title"),
+      extra: cap?.revision != null ? h("span", {
+        className: "badge badge-neutral num", text: t("cap_revision", { n: cap.revision })
+      }) : null,
+      body: bodyChildren,
+      bodyClass: "detail-block-body cap-body",
+      open,
+    });
   }
 
   function renderDetailDrawer(detail) {
+    const preservedOpen = new Map();
+    if (detail && state.selectedDetail && state.selectedDetail.id === detail.id) {
+      for (const el of dom.drawerBody.children) {
+        if (el.tagName === "DETAILS" && el.dataset && el.dataset.section) {
+          preservedOpen.set(
+            el.dataset.section,
+            typeof el.open === "boolean" ? el.open : el.getAttribute("open") !== null
+          );
+        }
+      }
+    }
+    const resolveOpen = (section, defaultOpen) =>
+      preservedOpen.has(section) ? preservedOpen.get(section) : Boolean(defaultOpen);
+
     state.selectedDetail = detail;
     state.drawerState = detail ? "detail" : "not_found";
     state.drawerError = "";
@@ -2827,7 +4360,12 @@
 
     if (!detail) {
       dom.drawerSubtitle.textContent = "";
-      dom.drawerBody.appendChild(h("div", { className: "empty-state", text: t("drawer_not_found") }));
+      dom.drawerBody.appendChild(
+        h("div", {
+          className: "empty-state",
+          text: state.drawerSource === "sessions" ? t("drawer_not_found_pruned") : t("drawer_not_found"),
+        })
+      );
       return;
     }
 
@@ -2850,10 +4388,12 @@
 
     const blocked = detail.status === "blocked";
     if (blocked) {
-      dom.drawerBody.appendChild(h("div", { className: "detail-block" },
-        h("div", { className: "detail-block-head", text: blockDescription(detail) }),
-        h("div", { className: "detail-block-body", text: t("blocked_hint") })
-      ));
+      dom.drawerBody.appendChild(makeCollapsibleBlock({
+        section: "blocked",
+        title: blockDescription(detail),
+        body: t("blocked_hint"),
+        open: resolveOpen("blocked", true),
+      }));
     }
     const isActualError = !blocked && Boolean(
       (detail.status && detail.status !== "success")
@@ -2862,7 +4402,7 @@
     );
     const hasStderr = Array.isArray(detail.stderr_lines) && detail.stderr_lines.length > 0;
 
-    // 1. Error & Stderr section (red at top if actual error, neutral block if harmless stderr only)
+    // Alert: Error & Stderr section (red at top if actual error, neutral block if harmless stderr only)
     if (isActualError) {
       const errChildren = [];
       if (detail.error_kind || detail.error_message) {
@@ -2890,44 +4430,25 @@
           )
         );
       }
-      dom.drawerBody.appendChild(
-        h(
-          "div",
-          { className: "detail-block error-highlight" },
-          h(
-            "div",
-            { className: "detail-block-head" },
-            h("span", { text: t("detail_err_stderr_title") }),
-            detail.error_kind ? h("span", { className: "badge badge-red mono", text: detail.error_kind }) : null
-          ),
-          h("div", { className: "detail-block-body" }, errChildren)
-        )
-      );
+      dom.drawerBody.appendChild(makeCollapsibleBlock({
+        section: "error",
+        title: t("detail_err_stderr_title"),
+        extra: detail.error_kind ? h("span", { className: "badge badge-red mono", text: detail.error_kind }) : null,
+        body: errChildren,
+        blockClass: "error-highlight",
+        open: resolveOpen("error", true),
+      }));
     } else if (hasStderr) {
-      dom.drawerBody.appendChild(
-        h(
-          "div",
-          { className: "detail-block" },
-          h(
-            "div",
-            { className: "detail-block-head" },
-            h("span", { text: t("detail_stderr_title") }),
-            h("span", { className: "badge badge-neutral num", text: t("detail_stderr_lines", { n: detail.stderr_lines.length }) })
-          ),
-          h(
-            "div",
-            { className: "detail-block-body" },
-            h("pre", { className: "code-block", text: detail.stderr_lines.join("\n") })
-          )
-        )
-      );
+      dom.drawerBody.appendChild(makeCollapsibleBlock({
+        section: "stderr",
+        title: t("detail_stderr_title"),
+        extra: h("span", { className: "badge badge-neutral num", text: t("detail_stderr_lines", { n: detail.stderr_lines.length }) }),
+        body: h("pre", { className: "code-block", text: detail.stderr_lines.join("\n") }),
+        open: resolveOpen("stderr", true),
+      }));
     }
 
-    const writes = detail.diagnostics?.prompt_writes;
-    if (Array.isArray(writes) && writes.length) dom.drawerBody.appendChild(inputSizeBlock(writes));
-    if (detail.diagnostics) dom.drawerBody.appendChild(diagnosticsBlock(detail));
-    dom.drawerBody.appendChild(capabilityBlock(detail.capabilities));
-    // 2. Metadata Grid
+    // 1. Metadata Grid
     const retriesText = t("meta_retries_val", {
       empty: Number(detail.empty_retry_used || 0),
       effort: detail.effort_retried ? t("bool_true") : t("bool_false"),
@@ -2988,157 +4509,152 @@
       )
     );
 
-    dom.drawerBody.appendChild(
-      h(
-        "div",
-        { className: "detail-block" },
-        h("div", { className: "detail-block-head" }, h("span", { text: t("detail_meta_title") })),
-        h("div", { className: "detail-block-body" }, metaGrid)
-      )
-    );
+    dom.drawerBody.appendChild(makeCollapsibleBlock({
+      section: "meta",
+      title: t("detail_meta_title"),
+      body: metaGrid,
+      open: resolveOpen("meta", true),
+    }));
+
+    // 2. Processes & Timing
+    if (detail.diagnostics || (detail.session_trace && detail.session_trace.session_ref)) {
+      dom.drawerBody.appendChild(diagnosticsBlock(detail, resolveOpen("diagnostics", true)));
+    }
+
+    if (!blocked) {
+      // 3. Stdin Prompt
+      const promptDisabled = flags.prompt === false;
+      const promptText = detail.stdin_prompt;
+      const promptBody = promptDisabled
+        ? makeMutedNotice(t("detail_disabled_notice"))
+        : (promptText !== null && promptText !== undefined
+            ? h("pre", { className: "code-block", text: promptText || t("detail_prompt_empty") })
+            : makeMutedNotice(t("detail_prompt_none")));
+
+      dom.drawerBody.appendChild(makeCollapsibleBlock({
+        section: "prompt",
+        title: t("detail_prompt_title", {
+          chars: formatInt(detail.prompt_chars ?? (promptText ? promptText.length : 0)),
+        }),
+        extra: !promptDisabled && promptText ? makeCopyButton(promptText) : null,
+        body: promptBody,
+        open: resolveOpen("prompt", true),
+      }));
+
+      // 4. Final Response & Pre-tool Progress Segments
+      const respDisabled = flags.response === false;
+      const respChildren = [];
+      if (respDisabled) {
+        respChildren.push(makeMutedNotice(t("detail_disabled_notice")));
+      } else {
+        const segs = Array.isArray(detail.progress_segments) ? detail.progress_segments : [];
+        if (segs.length > 0) {
+          segs.forEach((seg, idx) => {
+            respChildren.push(
+              h(
+                "div",
+                { className: "progress-seg" },
+                h("div", { className: "progress-seg-label", text: t("detail_progress_seg", { idx: idx + 1 }) }),
+                h("pre", { className: "code-block", text: String(seg) })
+              )
+            );
+          });
+        }
+        if (detail.final_response !== null && detail.final_response !== undefined) {
+          respChildren.push(
+            h("pre", { className: "code-block", text: detail.final_response || t("detail_resp_empty") })
+          );
+        } else {
+          respChildren.push(makeMutedNotice(t("detail_resp_none")));
+        }
+      }
+
+      dom.drawerBody.appendChild(makeCollapsibleBlock({
+        section: "response",
+        title: t("detail_resp_title", { chars: formatInt(detail.response_chars ?? 0) }),
+        extra: !respDisabled && detail.final_response ? makeCopyButton(detail.final_response) : null,
+        body: respChildren,
+        open: resolveOpen("response", true),
+      }));
+
+      // 5. Tools & MCP Trace Timeline
+      const toolsDisabled = flags.tools === false;
+      const toolEvents = Array.isArray(detail.tool_events) ? detail.tool_events : [];
+      let toolsBody;
+      if (toolsDisabled) {
+        toolsBody = makeMutedNotice(t("detail_disabled_notice"));
+      } else if (toolEvents.length === 0) {
+        toolsBody = h("div", { className: "sub-text", text: t("detail_tools_empty") });
+      } else {
+        toolsBody = h(
+          "div",
+          { className: "timeline" },
+          toolEvents.map((ev) => {
+            const isToolErr = String(ev.kind || "").toUpperCase() === "TOOL_ERROR"
+              || String(ev.state || "").toLowerCase().includes("error")
+              || String(ev.state || "").toLowerCase().includes("fail");
+            return h(
+              "div",
+              { className: isToolErr ? "tool-item is-error" : "tool-item" },
+              h(
+                "div",
+                { className: "tool-head" },
+                h(
+                  "div",
+                  { className: "tool-title" },
+                  ev.step_id ? h("span", { className: "badge badge-neutral mono", text: `#${ev.step_id}` }) : null,
+                  h("span", { className: "mono", text: ev.tool_name || ev.kind || "tool" }),
+                  ev.mcp_server ? h("span", { className: "badge badge-cyan mono", text: `mcp:${ev.mcp_server}` }) : null
+                ),
+                h(
+                  "div",
+                  { className: "cell-inline" },
+                  ev.state ? h("span", { className: isToolErr ? "badge badge-red" : "badge badge-neutral", text: ev.state }) : null,
+                  ev.elapsed_ms !== undefined && ev.elapsed_ms !== null
+                    ? h("span", { className: "sub-text mono num", text: formatMs(ev.elapsed_ms) })
+                    : null
+                )
+              ),
+              ev.detail ? h("pre", { className: "code-block", text: String(ev.detail) }) : null
+            );
+          })
+        );
+      }
+
+      dom.drawerBody.appendChild(makeCollapsibleBlock({
+        section: "tools",
+        title: t("detail_tools_title"),
+        extra: h(
+          "span",
+          { className: "cell-inline" },
+          h("span", {
+            className: "badge badge-neutral num",
+            text: t("detail_tools_calls", { n: formatInt(detail.tool_call_count || 0) }),
+          }),
+          Number(detail.tool_error_count || 0) > 0
+            ? h("span", {
+                className: "badge badge-red num",
+                text: t("detail_tools_errors", { n: formatInt(detail.tool_error_count) }),
+              })
+            : null
+        ),
+        body: toolsBody,
+        open: resolveOpen("tools", true),
+      }));
+    }
+
+    // 6. Permissions & Capabilities
+    dom.drawerBody.appendChild(capabilityBlock(detail.capabilities, resolveOpen("capabilities", true)));
+
+    // 7. Input Size
+    const writes = detail.diagnostics?.prompt_writes;
+    if (Array.isArray(writes) && writes.length) {
+      dom.drawerBody.appendChild(inputSizeBlock(writes, resolveOpen("input_size", true)));
+    }
 
     if (blocked) return;
-    // 3. Stdin Prompt
-    const promptDisabled = flags.prompt === false;
-    const promptText = detail.stdin_prompt;
-    const promptBody = promptDisabled
-      ? makeMutedNotice(t("detail_disabled_notice"))
-      : (promptText !== null && promptText !== undefined
-          ? h("pre", { className: "code-block", text: promptText || t("detail_prompt_empty") })
-          : makeMutedNotice(t("detail_prompt_none")));
 
-    dom.drawerBody.appendChild(
-      h(
-        "div",
-        { className: "detail-block" },
-        h(
-          "div",
-          { className: "detail-block-head" },
-          h("span", {
-            text: t("detail_prompt_title", {
-              chars: formatInt(detail.prompt_chars ?? (promptText ? promptText.length : 0)),
-            }),
-          }),
-          !promptDisabled && promptText ? makeCopyButton(promptText) : null
-        ),
-        h("div", { className: "detail-block-body" }, promptBody)
-      )
-    );
-
-    // 4. Final Response & Pre-tool Progress Segments
-    const respDisabled = flags.response === false;
-    const respChildren = [];
-    if (respDisabled) {
-      respChildren.push(makeMutedNotice(t("detail_disabled_notice")));
-    } else {
-      const segs = Array.isArray(detail.progress_segments) ? detail.progress_segments : [];
-      if (segs.length > 0) {
-        segs.forEach((seg, idx) => {
-          respChildren.push(
-            h(
-              "div",
-              { className: "progress-seg" },
-              h("div", { className: "progress-seg-label", text: t("detail_progress_seg", { idx: idx + 1 }) }),
-              h("pre", { className: "code-block", text: String(seg) })
-            )
-          );
-        });
-      }
-      if (detail.final_response !== null && detail.final_response !== undefined) {
-        respChildren.push(
-          h("pre", { className: "code-block", text: detail.final_response || t("detail_resp_empty") })
-        );
-      } else {
-        respChildren.push(makeMutedNotice(t("detail_resp_none")));
-      }
-    }
-
-    dom.drawerBody.appendChild(
-      h(
-        "div",
-        { className: "detail-block" },
-        h(
-          "div",
-          { className: "detail-block-head" },
-          h("span", { text: t("detail_resp_title", { chars: formatInt(detail.response_chars ?? 0) }) }),
-          !respDisabled && detail.final_response ? makeCopyButton(detail.final_response) : null
-        ),
-        h("div", { className: "detail-block-body" }, respChildren)
-      )
-    );
-
-    // 5. Tools & MCP Trace Timeline
-    const toolsDisabled = flags.tools === false;
-    const toolEvents = Array.isArray(detail.tool_events) ? detail.tool_events : [];
-    let toolsBody;
-    if (toolsDisabled) {
-      toolsBody = makeMutedNotice(t("detail_disabled_notice"));
-    } else if (toolEvents.length === 0) {
-      toolsBody = h("div", { className: "sub-text", text: t("detail_tools_empty") });
-    } else {
-      toolsBody = h(
-        "div",
-        { className: "timeline" },
-        toolEvents.map((ev) => {
-          const isToolErr = String(ev.kind || "").toUpperCase() === "TOOL_ERROR"
-            || String(ev.state || "").toLowerCase().includes("error")
-            || String(ev.state || "").toLowerCase().includes("fail");
-          return h(
-            "div",
-            { className: isToolErr ? "tool-item is-error" : "tool-item" },
-            h(
-              "div",
-              { className: "tool-head" },
-              h(
-                "div",
-                { className: "tool-title" },
-                ev.step_id ? h("span", { className: "badge badge-neutral mono", text: `#${ev.step_id}` }) : null,
-                h("span", { className: "mono", text: ev.tool_name || ev.kind || "tool" }),
-                ev.mcp_server ? h("span", { className: "badge badge-cyan mono", text: `mcp:${ev.mcp_server}` }) : null
-              ),
-              h(
-                "div",
-                { className: "cell-inline" },
-                ev.state ? h("span", { className: isToolErr ? "badge badge-red" : "badge badge-neutral", text: ev.state }) : null,
-                ev.elapsed_ms !== undefined && ev.elapsed_ms !== null
-                  ? h("span", { className: "sub-text mono num", text: formatMs(ev.elapsed_ms) })
-                  : null
-              )
-            ),
-            ev.detail ? h("pre", { className: "code-block", text: String(ev.detail) }) : null
-          );
-        })
-      );
-    }
-
-    dom.drawerBody.appendChild(
-      h(
-        "div",
-        { className: "detail-block" },
-        h(
-          "div",
-          { className: "detail-block-head" },
-          h("span", { text: t("detail_tools_title") }),
-          h(
-            "span",
-            { className: "cell-inline" },
-            h("span", {
-              className: "badge badge-neutral num",
-              text: t("detail_tools_calls", { n: formatInt(detail.tool_call_count || 0) }),
-            }),
-            Number(detail.tool_error_count || 0) > 0
-              ? h("span", {
-                  className: "badge badge-red num",
-                  text: t("detail_tools_errors", { n: formatInt(detail.tool_error_count) }),
-                })
-              : null
-          )
-        ),
-        h("div", { className: "detail-block-body" }, toolsBody)
-      )
-    );
-
-    // 6. Thinking / Reasoning (collapsible)
+    // 8. Thinking / Reasoning
     const thinkingDisabled = flags.thinking === false;
     const thinkingBody = thinkingDisabled
       ? makeMutedNotice(t("detail_disabled_notice"))
@@ -3146,21 +4662,15 @@
           ? h("pre", { className: "code-block", text: detail.thinking_text })
           : h("div", { className: "sub-text", text: t("detail_thinking_empty") }));
 
-    dom.drawerBody.appendChild(
-      h(
-        "details",
-        { className: "detail-block collapsible", open: Boolean(detail.thinking_text) },
-        h(
-          "summary",
-          { className: "detail-block-head" },
-          h("span", { className: "summary-chevron", text: t("detail_thinking_title") }),
-          !thinkingDisabled && detail.thinking_text ? makeCopyButton(detail.thinking_text) : null
-        ),
-        h("div", { className: "detail-block-body" }, thinkingBody)
-      )
-    );
+    dom.drawerBody.appendChild(makeCollapsibleBlock({
+      section: "thinking",
+      title: t("detail_thinking_title"),
+      extra: !thinkingDisabled && detail.thinking_text ? makeCopyButton(detail.thinking_text) : null,
+      body: thinkingBody,
+      open: resolveOpen("thinking", Boolean(detail.thinking_text)),
+    }));
 
-    // 7. Raw AstrBot Contexts (collapsible)
+    // 9. Raw AstrBot Contexts
     const rawDisabled = flags.raw_contexts === false;
     let rawBody;
     let rawJsonText = "";
@@ -3173,23 +4683,26 @@
       rawBody = h("div", { className: "sub-text", text: t("detail_raw_empty") });
     }
 
-    dom.drawerBody.appendChild(
-      h(
-        "details",
-        { className: "detail-block collapsible" },
-        h(
-          "summary",
-          { className: "detail-block-head" },
-          h("span", { className: "summary-chevron", text: t("detail_raw_title") }),
-          rawJsonText ? makeCopyButton(rawJsonText) : null
-        ),
-        h("div", { className: "detail-block-body" }, rawBody)
-      )
-    );
+    dom.drawerBody.appendChild(makeCollapsibleBlock({
+      section: "raw_contexts",
+      title: t("detail_raw_title"),
+      extra: rawJsonText ? makeCopyButton(rawJsonText) : null,
+      body: rawBody,
+      open: resolveOpen("raw_contexts", false),
+    }));
   }
 
   // Drawer open/close/step
   function updateDrawerStepButtons() {
+    if (state.drawerSource !== "calls") {
+      dom.drawerPrev.disabled = true;
+      dom.drawerNext.disabled = true;
+      dom.drawerPrev.setAttribute("title", t("drawer_step_disabled_sessions"));
+      dom.drawerNext.setAttribute("title", t("drawer_step_disabled_sessions"));
+      return;
+    }
+    dom.drawerPrev.setAttribute("title", t("drawer_prev_title"));
+    dom.drawerNext.setAttribute("title", t("drawer_next_title"));
     if (!state.selectedCallId || state.items.length === 0) {
       dom.drawerPrev.disabled = true;
       dom.drawerNext.disabled = true;
@@ -3202,25 +4715,36 @@
 
   function highlightSelectedRow() {
     for (const row of dom.callsTbody.querySelectorAll("tr")) {
-      row.classList.toggle("selected", row.dataset.callId === state.selectedCallId);
+      row.classList.toggle(
+        "selected",
+        state.drawerSource === "calls" && row.dataset.callId === state.selectedCallId
+      );
     }
     updateDrawerStepButtons();
   }
 
-  async function openDetail(callId) {
+  async function openDetail(callId, { source = "calls", eventSeq = null } = {}) {
     if (!callId) return;
+    const reqSeq = ++state.detailReqSeq;
     state.selectedCallId = callId;
+    state.drawerSource = source === "sessions" ? "sessions" : "calls";
+    state.drawerEventSeq = eventSeq;
     state.selectedDetail = null;
     state.drawerState = "loading";
     state.drawerError = "";
     highlightSelectedRow();
     dom.drawerBackdrop.classList.add("open");
     dom.drawer.classList.add("open");
+    document.getElementById("app-shell").inert = true;
+    dom.drawerClose.focus?.({ preventScroll: true });
+    dom.drawerBody.scrollTop = 0;
 
     if (state.detailAbort) state.detailAbort.abort();
     const controller = new AbortController();
     state.detailAbort = controller;
 
+    clearNode(dom.drawerTitleRow);
+    dom.drawerSubtitle.textContent = "";
     clearNode(dom.drawerBody);
     dom.drawerBody.appendChild(h("div", { className: "sub-text", text: t("drawer_loading") }));
 
@@ -3229,15 +4753,19 @@
         signal: controller.signal,
         cache: "no-store",
       });
+      if (reqSeq !== state.detailReqSeq || state.selectedCallId !== callId) return;
+      if (resp.status === 404) {
+        renderDetailDrawer(null);
+        return;
+      }
       if (!resp.ok) {
         throw new Error(`HTTP ${resp.status}`);
       }
       const data = await resp.json();
-      if (state.selectedCallId === callId) {
-        renderDetailDrawer(data.item || null);
-      }
+      if (reqSeq !== state.detailReqSeq || state.selectedCallId !== callId) return;
+      renderDetailDrawer(data.item || null);
     } catch (err) {
-      if (err && err.name === "AbortError") return;
+      if ((err && err.name === "AbortError") || reqSeq !== state.detailReqSeq) return;
       state.drawerState = "error";
       state.drawerError = err.message || String(err);
       clearNode(dom.drawerBody);
@@ -3248,27 +4776,980 @@
   }
 
   function closeDetail() {
+    const origin = state.drawerSource === "sessions" ? dom.timelineBody : dom.callsTbody;
+    // Retries can link more than one generation to the same call.
+    const trigger = Array.from(origin.querySelectorAll("[data-call-id]")).find(node =>
+      node.dataset.callId === state.selectedCallId &&
+      (state.drawerEventSeq == null || node.dataset.originSeq === String(state.drawerEventSeq))
+    );
     if (state.detailAbort) state.detailAbort.abort();
+    state.detailReqSeq += 1;
     state.selectedCallId = null;
     state.selectedDetail = null;
     state.drawerState = "closed";
+    state.drawerSource = "calls";
+    state.drawerEventSeq = null;
     state.drawerError = "";
     dom.drawerBackdrop.classList.remove("open");
     dom.drawer.classList.remove("open");
+    document.getElementById("app-shell").inert = false;
+    (trigger || tabDomMap[state.activeTab].tab).focus?.({ preventScroll: true });
     highlightSelectedRow();
   }
 
   function stepDetail(delta) {
+    if (state.drawerSource !== "calls") return;
     if (!state.selectedCallId || state.items.length === 0) return;
     const idx = state.items.findIndex((it) => it.id === state.selectedCallId);
     if (idx < 0) return;
     const nextIdx = idx + delta;
     if (nextIdx >= 0 && nextIdx < state.items.length) {
-      openDetail(state.items[nextIdx].id);
+      openDetail(state.items[nextIdx].id, { source: "calls" });
     }
   }
 
-  // Data fetching
+  // Rendering: Sessions Page (Index + Timeline)
+  function mergeTimelineItems(existing, incoming) {
+    const bySeq = new Map();
+    for (const item of Array.isArray(existing) ? existing : []) {
+      if (item && item.seq != null) bySeq.set(Number(item.seq), item);
+    }
+    for (const item of Array.isArray(incoming) ? incoming : []) {
+      if (item && item.seq != null) bySeq.set(Number(item.seq), item);
+    }
+    return Array.from(bySeq.values()).sort((a, b) => Number(b.seq) - Number(a.seq));
+  }
+
+  function isTimelineFrozen() {
+    return Boolean(state.timeline.loadedOlder || state.timeline.anchorSeq !== null);
+  }
+
+  function syncMobileSplitClass() {
+    dom.sessionsSplit.classList.toggle("mobile-detail-open", Boolean(state.sessions.mobileDetailOpen));
+  }
+
+  function renderSessionsReturnBar() {
+    clearNode(dom.sessionsReturnBar);
+    const ctx = state.returnToCall;
+    if (!ctx || !ctx.callId) {
+      dom.sessionsReturnBar.hidden = true;
+      return;
+    }
+    dom.sessionsReturnBar.hidden = false;
+    const hasSeq = ctx.callSeq !== null && ctx.callSeq !== undefined && ctx.callSeq !== "";
+    const hasEv = ctx.eventSeq !== null && ctx.eventSeq !== undefined && ctx.eventSeq !== "";
+    const btnLabel = hasSeq
+      ? t("return_to_call_btn", { seq: ctx.callSeq })
+      : t("return_to_call_btn_unnumbered");
+    const hintText = hasSeq && hasEv
+      ? t("return_to_call_hint", { callSeq: ctx.callSeq, eventSeq: ctx.eventSeq })
+      : t("return_to_call_hint_simple");
+
+    dom.sessionsReturnBar.appendChild(
+      h(
+        "div",
+        { className: "status-banner-main" },
+        h("button", {
+          type: "button",
+          className: "btn btn-sm btn-accent",
+          dataset: { returnCallId: String(ctx.callId) },
+          text: `← ${btnLabel}`,
+          onClick: () => returnToOriginCall(),
+        }),
+        h("span", { className: "sub-text", text: hintText })
+      )
+    );
+    dom.sessionsReturnBar.appendChild(
+      h(
+        "div",
+        { className: "status-banner-actions" },
+        h("button", {
+          type: "button",
+          className: "btn btn-sm",
+          "aria-label": t("return_dismiss_aria"),
+          text: "×",
+          onClick: () => {
+            state.returnToCall = null;
+            renderSessionsReturnBar();
+          },
+        })
+      )
+    );
+  }
+
+  function renderSessionsIndex() {
+    const s = state.sessions;
+    dom.sessionsUnavailable.hidden = !s.unavailable404;
+    dom.sessionsWorkspace.hidden = s.unavailable404;
+    renderSessionsReturnBar();
+    syncMobileSplitClass();
+    if (s.unavailable404) {
+      state.lastSessionsIndexRenderSig = "";
+      return;
+    }
+
+    renderTabBanner(dom.sessionsIndexBanner, "sessions", () => refreshAll({ manual: true }));
+    syncSelectOptions(
+      dom.sessionsFilterProvider,
+      t("filter_provider_all"),
+      s.providers,
+      s.filters.provider_id
+    );
+    dom.sessionsIndexCount.textContent = t("sessions_count", { n: formatInt(s.total) });
+
+    const hasActiveFilter = Boolean(s.filters.q || s.filters.provider_id);
+    const listRenderSig = JSON.stringify([
+      state.lang,
+      s.selectedRef,
+      s.offset,
+      s.total,
+      s.loading,
+      s.errorMsg,
+      Boolean(s.lastIndexData),
+      hasActiveFilter,
+      s.items,
+    ]);
+    if (
+      listRenderSig === state.lastSessionsIndexRenderSig
+      && (dom.sessionsList.children.length > 0 || !dom.sessionsListState.hidden)
+    ) {
+      return;
+    }
+    state.lastSessionsIndexRenderSig = listRenderSig;
+
+    const focusedRef = document.activeElement?.dataset?.sessionRef;
+    clearNode(dom.sessionsList);
+    clearNode(dom.sessionsListState);
+    if (s.loading && !s.lastIndexData) {
+      dom.sessionsListState.hidden = false;
+      dom.sessionsListState.appendChild(h("div", { text: t("sessions_loading") }));
+    } else if (s.errorMsg && !s.lastIndexData) {
+      dom.sessionsListState.hidden = false;
+      dom.sessionsListState.appendChild(
+        h("div", { text: t("sessions_load_error", { error: s.errorMsg }) })
+      );
+      dom.sessionsListState.appendChild(
+        h("button", {
+          type: "button",
+          className: "btn btn-sm",
+          text: t("retry_btn"),
+          onClick: () => refreshAll({ manual: true }),
+        })
+      );
+    } else if (s.items.length === 0) {
+      dom.sessionsListState.hidden = false;
+      dom.sessionsListState.appendChild(
+        h("div", { text: hasActiveFilter ? t("sessions_empty_filtered") : t("sessions_empty_never") })
+      );
+      if (hasActiveFilter) {
+        dom.sessionsListState.appendChild(
+          h("button", {
+            type: "button",
+            className: "btn btn-sm",
+            text: t("filter_reset"),
+            onClick: () => resetSessionsFilters(),
+          })
+        );
+      }
+    } else {
+      dom.sessionsListState.hidden = true;
+      for (const item of s.items) {
+        const ref = String(item.session_ref || "");
+        const isSelected = Boolean(s.selectedRef && s.selectedRef === ref);
+        const latest = item.latest && typeof item.latest === "object" ? item.latest : {};
+        const latestTime = latest.created_at != null ? formatLocalDateTime(latest.created_at) : "—";
+        const latestRel = latest.created_at != null ? formatRelativeTime(latest.created_at) : "";
+        const retireBadge = latest.kind === "retired" && latest.reason
+          ? h("span", {
+              className: "badge badge-neutral",
+              title: String(latest.reason),
+              text: formatRetireReason(latest.reason),
+            })
+          : null;
+
+        const btn = h(
+          "button",
+          {
+            type: "button",
+            className: isSelected ? "session-index-item selected" : "session-index-item",
+            "aria-current": isSelected ? "true" : "false",
+            dataset: { sessionRef: ref },
+            onClick: () => selectSession(ref),
+          },
+          h(
+            "div",
+            { className: "session-index-top" },
+            h("span", {
+              className: "badge badge-neutral mono",
+              title: String(item.provider_id || ""),
+              text: String(item.provider_id || "—"),
+            }),
+            h("span", {
+              className: eventKindBadgeClass(latest.kind),
+              text: formatEventKind(latest.kind),
+            })
+          ),
+          h("div", {
+            className: "session-index-tail mono",
+            title: String(item.session_tail || ref || ""),
+            text: String(item.session_tail || "—"),
+          }),
+          h(
+            "div",
+            { className: "session-index-meta" },
+            h("span", { className: "mono", title: ref, text: `ref:${shortCode(ref, 8)}` }),
+            latest.seq != null ? h("span", { className: "mono num", text: `#${latest.seq}` }) : null,
+            retireBadge
+          ),
+          h(
+            "div",
+            { className: "session-index-latest" },
+            h("span", { text: `${t("sessions_latest_label")}: ${latestTime}` }),
+            latestRel ? h("span", { className: "num", text: latestRel }) : null
+          )
+        );
+        dom.sessionsList.appendChild(btn);
+        if (ref === focusedRef) btn.focus?.({ preventScroll: true });
+      }
+    }
+
+    const total = Number(s.total || 0);
+    const startIdx = (total === 0 || s.items.length === 0) ? 0 : s.offset + 1;
+    const endIdx = s.items.length === 0 ? 0 : Math.min(total, s.offset + s.items.length);
+    const totalPages = Math.max(1, Math.ceil(total / PAGE_LIMIT));
+    const currentPage = Math.min(totalPages, Math.floor(s.offset / PAGE_LIMIT) + 1);
+    dom.sessionsPaginationInfo.textContent = t("pagination_info", {
+      start: formatInt(startIdx),
+      end: formatInt(endIdx),
+      total: formatInt(total),
+    });
+    dom.sessionsPageIndicator.textContent = t("page_indicator", {
+      cur: currentPage,
+      total: totalPages,
+    });
+    dom.sessionsPrevPage.disabled = s.offset <= 0;
+    dom.sessionsNextPage.disabled = s.offset + s.items.length >= total;
+  }
+
+  function renderSessionTimeline() {
+    const tl = state.timeline;
+    const selectedRef = state.sessions.selectedRef;
+    syncMobileSplitClass();
+
+    const indexMatch = selectedRef
+      ? (state.sessions.items.find((it) => it.session_ref === selectedRef) || null)
+      : null;
+    const metaSession = tl.session || indexMatch || (selectedRef ? { session_ref: selectedRef } : null);
+    const outsideCurrentFilter = Boolean(
+      selectedRef
+      && state.sessions.lastIndexData
+      && !indexMatch
+      && (state.sessions.filters.q || state.sessions.filters.provider_id)
+    );
+    const tlRenderSig = JSON.stringify([
+      state.lang,
+      selectedRef,
+      metaSession,
+      outsideCurrentFilter,
+      tl.loading,
+      tl.loadingOlder,
+      tl.errorKind,
+      tl.errorMsg,
+      tl.olderErrorMsg,
+      tl.loadedOlder,
+      tl.anchorSeq,
+      tl.highlightSeq,
+      tl.expiredTargetSeq,
+      tl.hasNewerEvents,
+      tl.latestKnownSeq,
+      tl.nextBeforeSeq,
+      tl.items,
+    ]);
+    if (
+      tlRenderSig === state.lastTimelineRenderSig
+      && (dom.timelineBody.children.length > 0 || dom.timelineBanners.children.length > 0)
+    ) {
+      return;
+    }
+    state.lastTimelineRenderSig = tlRenderSig;
+
+    const focusedEvent = document.activeElement?.dataset?.originSeq;
+    clearNode(dom.timelineSessionMeta);
+    clearNode(dom.timelineBanners);
+    clearNode(dom.timelineBody);
+    clearNode(dom.timelineFooter);
+
+    if (!selectedRef) {
+      dom.timelineBody.appendChild(
+        h("div", { className: "empty-state", text: t("timeline_empty_select") })
+      );
+      return;
+    }
+
+    const tailText = metaSession.session_tail || shortCode(selectedRef, 12);
+    const providerText = metaSession.provider_id || "";
+
+    dom.timelineSessionMeta.appendChild(
+      h("span", { className: "timeline-session-tail mono", text: String(tailText), title: String(tailText) })
+    );
+    if (providerText) {
+      dom.timelineSessionMeta.appendChild(
+        h("span", { className: "badge badge-neutral mono", text: String(providerText), title: String(providerText) })
+      );
+    }
+    dom.timelineSessionMeta.appendChild(
+      h("span", { className: "badge badge-neutral mono", text: `ref:${shortCode(selectedRef, 8)}`, title: String(selectedRef) })
+    );
+    dom.timelineSessionMeta.appendChild(makeCopyButton(String(selectedRef)));
+    if (outsideCurrentFilter) {
+      dom.timelineSessionMeta.appendChild(
+        h("span", { className: "badge badge-accent", text: t("timeline_direct_jump_badge") })
+      );
+    }
+
+    // Contextual banners
+    if (tl.expiredTargetSeq !== null) {
+      const expiredText = tl.items.length > 0
+        ? t("timeline_target_expired", { seq: tl.expiredTargetSeq })
+        : t("timeline_target_expired_empty", { seq: tl.expiredTargetSeq });
+      dom.timelineBanners.appendChild(
+        h(
+          "div",
+          { className: "status-banner is-warn" },
+          h("div", { className: "status-banner-main" }, h("span", { text: expiredText })),
+          h(
+            "div",
+            { className: "status-banner-actions" },
+            h("button", {
+              type: "button",
+              className: "btn btn-sm btn-accent",
+              text: t("timeline_back_latest"),
+              onClick: () => returnToLatestTimeline(),
+            })
+          )
+        )
+      );
+    }
+
+    if (isTimelineFrozen() && tl.errorKind === "" && (tl.expiredTargetSeq === null || tl.hasNewerEvents)) {
+      const frozenMsg = tl.hasNewerEvents && tl.latestKnownSeq !== null
+        ? t("timeline_new_events_banner", { seq: tl.latestKnownSeq })
+        : t("timeline_frozen_banner");
+      dom.timelineBanners.appendChild(
+        h(
+          "div",
+          { className: tl.hasNewerEvents ? "status-banner is-accent" : "status-banner" },
+          h("div", { className: "status-banner-main" }, h("span", { text: frozenMsg })),
+          h(
+            "div",
+            { className: "status-banner-actions" },
+            h("button", {
+              type: "button",
+              className: "btn btn-sm btn-accent",
+              text: t("timeline_back_latest"),
+              onClick: () => returnToLatestTimeline(),
+            })
+          )
+        )
+      );
+    }
+
+    if (tl.errorKind === "error" && tl.items.length > 0) {
+      dom.timelineBanners.appendChild(
+        h(
+          "div",
+          { className: "status-banner is-warn" },
+          h("div", { className: "status-banner-main" }, h("span", { text: t("timeline_load_error", { error: tl.errorMsg }) })),
+          h(
+            "div",
+            { className: "status-banner-actions" },
+            h("button", {
+              type: "button",
+              className: "btn btn-sm",
+              text: t("retry_btn"),
+              onClick: () => loadSessionTimeline(selectedRef, { atSeq: tl.anchorSeq, silent: false }),
+            })
+          )
+        )
+      );
+    }
+
+    // Body states
+    if (tl.loading && tl.items.length === 0) {
+      dom.timelineBody.appendChild(h("div", { className: "empty-state", text: t("timeline_loading") }));
+      return;
+    }
+
+    if (tl.errorKind === "not_found") {
+      dom.timelineBody.appendChild(
+        h(
+          "div",
+          { className: "sessions-state-box" },
+          h("div", { text: t("timeline_session_pruned") }),
+          h("button", {
+            type: "button",
+            className: "btn btn-sm",
+            text: t("refresh_btn"),
+            onClick: () => loadSessionTimeline(selectedRef, { atSeq: tl.anchorSeq }),
+          })
+        )
+      );
+      return;
+    }
+
+    if (tl.errorKind === "invalid_cursor") {
+      dom.timelineBody.appendChild(
+        h(
+          "div",
+          { className: "sessions-state-box" },
+          h("div", { text: t("timeline_invalid_cursor") }),
+          h("button", {
+            type: "button",
+            className: "btn btn-sm btn-accent",
+            text: t("timeline_back_latest"),
+            onClick: () => returnToLatestTimeline(),
+          })
+        )
+      );
+      return;
+    }
+
+    if (tl.errorKind === "error" && tl.items.length === 0) {
+      dom.timelineBody.appendChild(
+        h(
+          "div",
+          { className: "sessions-state-box" },
+          h("div", { text: t("timeline_load_error", { error: tl.errorMsg }) }),
+          h("button", {
+            type: "button",
+            className: "btn btn-sm",
+            text: t("retry_btn"),
+            onClick: () => loadSessionTimeline(selectedRef, { atSeq: tl.anchorSeq, silent: false }),
+          })
+        )
+      );
+      return;
+    }
+
+    if (tl.items.length === 0) {
+      if (tl.expiredTargetSeq === null) {
+        dom.timelineBody.appendChild(
+          h("div", { className: "empty-state", text: t("timeline_empty_events") })
+        );
+      }
+      return;
+    }
+
+    const listEl = h("div", { className: "session-timeline" });
+    let highlightedCard = null;
+
+    for (const ev of tl.items) {
+      const kindStr = String(ev.kind || "");
+      const knownKind = Object.prototype.hasOwnProperty.call(EVENT_KIND_KEYS, kindStr);
+      const isHighlighted = tl.highlightSeq !== null && Number(ev.seq) === Number(tl.highlightSeq);
+      const cardClasses = [
+        "timeline-event-card",
+        knownKind ? `kind-${kindStr}` : "kind-other",
+        isHighlighted ? "is-highlighted" : "",
+      ].filter(Boolean).join(" ");
+
+      const tags = [
+        h("span", { className: eventKindBadgeClass(kindStr), text: formatEventKind(kindStr) }),
+      ];
+      if (kindStr === "retired" && ev.reason != null && ev.reason !== "") {
+        tags.push(
+          h("span", {
+            className: "badge badge-amber",
+            title: String(ev.reason),
+            text: formatRetireReason(ev.reason),
+          })
+        );
+      }
+      if (ev.seq != null) {
+        tags.push(h("span", { className: "badge badge-neutral mono num", text: `#${ev.seq}` }));
+      }
+      if (isHighlighted) {
+        tags.push(h("span", { className: "badge badge-accent", text: t("timeline_target_badge") }));
+      }
+
+      const dtStr = formatLocalDateTime(ev.created_at);
+      const relStr = formatRelativeTime(ev.created_at);
+
+      // Separated facts: retirement reason, warm_reason, standby (Spec §1 & §3.2)
+      const factNodes = [];
+      if (kindStr === "retired" && ev.reason != null && ev.reason !== "") {
+        factNodes.push(
+          makeMetaItem(t("event_field_retire_reason"), formatRetireReason(ev.reason), String(ev.reason))
+        );
+      }
+      if (ev.warm_reason != null && ev.warm_reason !== "") {
+        factNodes.push(
+          makeMetaItem(t("event_field_warm_reason"), formatWarmReasonField(ev.warm_reason), String(ev.warm_reason))
+        );
+      }
+      if (ev.standby != null && ev.standby !== "") {
+        factNodes.push(
+          makeMetaItem(t("event_field_standby"), formatStandbyField(ev.standby), String(ev.standby))
+        );
+      }
+
+      // Runtime chips: PID, generation, turns (0 vs null), idle_seconds (0 vs null)
+      const pidVal = parseOptionalCount(ev.pid);
+      const turnsVal = parseOptionalCount(ev.turns);
+      const idleVal = parseOptionalCount(ev.idle_seconds);
+      const genFull = ev.generation ? String(ev.generation) : "";
+
+      const chips = [
+        h(
+          "span",
+          { className: "event-chip mono num" },
+          h("span", { text: `${t("event_field_pid")}:` }),
+          h("strong", { text: pidVal !== null ? String(pidVal) : "—" })
+        ),
+        h(
+          "span",
+          { className: "event-chip mono", title: genFull || undefined },
+          h("span", { text: `${t("event_field_gen")}:` }),
+          h("strong", { text: genFull ? shortCode(genFull, 8) : "—" })
+        ),
+        h(
+          "span",
+          { className: "event-chip mono num" },
+          h("span", { text: `${t("event_field_turns")}:` }),
+          h("strong", { text: turnsVal !== null ? formatInt(turnsVal) : "—" })
+        ),
+      ];
+      if (idleVal !== null || kindStr === "retired") {
+        chips.push(
+          h(
+            "span",
+            {
+              className: "event-chip mono num",
+              title: idleVal !== null ? `${idleVal}s` : undefined,
+            },
+            h("span", { text: `${t("event_field_idle")}:` }),
+            h("strong", { text: idleVal !== null ? formatIdleSeconds(idleVal) : "—" })
+          )
+        );
+      }
+
+      const callInfo = ev.call && typeof ev.call === "object" && ev.call.id ? ev.call : null;
+      const footRow = callInfo
+        ? h(
+            "div",
+            { className: "timeline-event-foot" },
+            h(
+              "div",
+              { className: "cell-inline" },
+              callInfo.status
+                ? h("span", {
+                    className: statusBadgeClass(callInfo.status),
+                    text: formatStatusLabel(callInfo.status),
+                  })
+                : null
+            ),
+            h("button", {
+              type: "button",
+              className: "btn btn-sm btn-accent timeline-call-btn",
+              dataset: {
+                callId: String(callInfo.id), callSeq: callInfo.seq != null ? String(callInfo.seq) : "",
+                originSeq: String(ev.seq),
+              },
+              text: callInfo.seq != null
+                ? t("timeline_view_call", { seq: callInfo.seq })
+                : t("timeline_view_call_unnumbered"),
+              onClick: () => openDetail(String(callInfo.id), { source: "sessions", eventSeq: ev.seq }),
+            })
+          )
+        : null;
+
+      const card = h(
+        "article",
+        {
+          className: cardClasses,
+          dataset: { seq: ev.seq != null ? String(ev.seq) : "" },
+        },
+        h(
+          "div",
+          { className: "timeline-event-head" },
+          h("div", { className: "timeline-event-tags" }, tags),
+          h(
+            "div",
+            { className: "timeline-event-time mono num", title: ev.created_at != null ? String(ev.created_at) : "" },
+            h("span", { text: dtStr }),
+            h("span", { className: "sub-text", text: relStr })
+          )
+        ),
+        factNodes.length > 0 ? h("div", { className: "event-facts-grid" }, factNodes) : null,
+        h("div", { className: "event-chips" }, chips),
+        footRow
+      );
+
+      if (isHighlighted) highlightedCard = card;
+      listEl.appendChild(card);
+    }
+
+    dom.timelineBody.appendChild(listEl);
+    if (focusedEvent) {
+      Array.from(listEl.querySelectorAll("[data-origin-seq]"))
+        .find(node => node.dataset.originSeq === focusedEvent)?.focus?.({ preventScroll: true });
+    }
+
+    if (highlightedCard && typeof highlightedCard.scrollIntoView === "function") {
+      const scrollKey = `${selectedRef}:${tl.highlightSeq}`;
+      if (tl.scrolledHighlightKey !== scrollKey) {
+        tl.scrolledHighlightKey = scrollKey;
+        try {
+          highlightedCard.scrollIntoView({ block: "center", behavior: "smooth" });
+        } catch (_err) {}
+      }
+    }
+
+    // Footer: Load older or End of history
+    if (tl.olderErrorMsg) {
+      dom.timelineFooter.appendChild(
+        h("span", { className: "sub-text", style: "color: var(--red);", text: t("timeline_older_error", { error: tl.olderErrorMsg }) })
+      );
+    }
+    if (tl.nextBeforeSeq !== null && tl.nextBeforeSeq !== undefined) {
+      dom.timelineFooter.appendChild(
+        h("button", {
+          type: "button",
+          className: "btn btn-sm",
+          disabled: tl.loadingOlder,
+          text: tl.loadingOlder ? t("timeline_loading_older") : t("timeline_load_older"),
+          onClick: () => loadOlderTimelineEvents(),
+        })
+      );
+    } else {
+      dom.timelineFooter.appendChild(
+        h("span", { className: "sub-text", text: t("timeline_end_of_history") })
+      );
+    }
+  }
+
+  function resetTimelineState(sessionRef = null) {
+    if (state.timeline.abort) state.timeline.abort.abort();
+    if (state.timeline.olderAbort) state.timeline.olderAbort.abort();
+    state.timeline.reqSeq += 1;
+    state.timeline.sessionRef = sessionRef;
+    state.timeline.session = null;
+    state.timeline.items = [];
+    state.timeline.nextBeforeSeq = null;
+    state.timeline.loading = false;
+    state.timeline.loadingOlder = false;
+    state.timeline.errorKind = "";
+    state.timeline.errorMsg = "";
+    state.timeline.olderErrorMsg = "";
+    state.timeline.loadedOlder = false;
+    state.timeline.anchorSeq = null;
+    state.timeline.highlightSeq = null;
+    state.timeline.expiredTargetSeq = null;
+    state.timeline.hasNewerEvents = false;
+    state.timeline.latestKnownSeq = null;
+    state.timeline.scrolledHighlightKey = "";
+    state.timeline.abort = null;
+    state.timeline.olderAbort = null;
+  }
+
+  async function loadSessionTimeline(sessionRef, { atSeq = null, silent = false } = {}) {
+    if (!sessionRef) return;
+    if (state.timeline.abort) state.timeline.abort.abort();
+    if (state.timeline.olderAbort) state.timeline.olderAbort.abort();
+
+    const tReqSeq = ++state.timeline.reqSeq;
+    const controller = new AbortController();
+    state.timeline.abort = controller;
+    state.timeline.olderAbort = null;
+    state.timeline.sessionRef = sessionRef;
+    state.timeline.loadingOlder = false;
+    state.timeline.olderErrorMsg = "";
+
+    const parsedAnchor = Number.isInteger(Number(atSeq)) && Number(atSeq) > 0 ? Number(atSeq) : null;
+    state.timeline.anchorSeq = parsedAnchor;
+
+    if (!silent) {
+      state.timeline.loading = true;
+      state.timeline.errorKind = "";
+      state.timeline.errorMsg = "";
+      state.timeline.items = [];
+      state.timeline.nextBeforeSeq = null;
+      state.timeline.loadedOlder = false;
+      state.timeline.highlightSeq = null;
+      state.timeline.expiredTargetSeq = null;
+      state.timeline.hasNewerEvents = false;
+      state.timeline.latestKnownSeq = null;
+      state.timeline.scrolledHighlightKey = "";
+      const idxMatch = state.sessions.items.find((it) => it.session_ref === sessionRef) || null;
+      state.timeline.session = idxMatch
+        ? { session_ref: idxMatch.session_ref, provider_id: idxMatch.provider_id, session_tail: idxMatch.session_tail }
+        : { session_ref: sessionRef };
+      renderSessionTimeline();
+    }
+
+    const params = new URLSearchParams();
+    params.set("limit", String(PAGE_LIMIT));
+    if (parsedAnchor !== null) {
+      params.set("at_seq", String(parsedAnchor));
+    }
+
+    try {
+      const resp = await fetch(
+        `/api/sessions/${encodeURIComponent(sessionRef)}/events?${params.toString()}`,
+        { signal: controller.signal, cache: "no-store" }
+      );
+      if (tReqSeq !== state.timeline.reqSeq || state.timeline.sessionRef !== sessionRef) return;
+
+      if (resp.status === 404) {
+        state.timeline.loading = false;
+        state.timeline.errorKind = "not_found";
+        state.timeline.errorMsg = "HTTP 404";
+        state.timeline.items = [];
+        state.timeline.nextBeforeSeq = null;
+        renderSessionTimeline();
+        return;
+      }
+
+      if (resp.status === 400) {
+        state.timeline.loading = false;
+        state.timeline.errorKind = "invalid_cursor";
+        state.timeline.errorMsg = "HTTP 400";
+        renderSessionTimeline();
+        return;
+      }
+
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+
+      const data = await resp.json();
+      if (tReqSeq !== state.timeline.reqSeq || state.timeline.sessionRef !== sessionRef) return;
+
+      const sorted = mergeTimelineItems([], data.items);
+      state.timeline.loading = false;
+      state.timeline.errorKind = "";
+      state.timeline.errorMsg = "";
+      state.timeline.session = data.session || state.timeline.session;
+      state.timeline.items = sorted;
+      state.timeline.nextBeforeSeq = data.next_before_seq ?? null;
+
+      if (parsedAnchor !== null) {
+        if (sorted.length > 0 && Number(sorted[0].seq) === parsedAnchor) {
+          state.timeline.highlightSeq = parsedAnchor;
+          state.timeline.expiredTargetSeq = null;
+        } else {
+          state.timeline.highlightSeq = null;
+          state.timeline.expiredTargetSeq = parsedAnchor;
+        }
+      } else {
+        state.timeline.highlightSeq = null;
+        state.timeline.expiredTargetSeq = null;
+      }
+
+      // Check whether index already knows a newer event than our anchor view
+      const idxMatch = state.sessions.items.find((it) => it.session_ref === sessionRef);
+      const maxLoaded = sorted.length > 0 ? Number(sorted[0].seq) : 0;
+      if (isTimelineFrozen() && idxMatch?.latest?.seq != null && Number(idxMatch.latest.seq) > maxLoaded) {
+        state.timeline.hasNewerEvents = true;
+        state.timeline.latestKnownSeq = Number(idxMatch.latest.seq);
+      } else {
+        state.timeline.hasNewerEvents = false;
+        state.timeline.latestKnownSeq = null;
+      }
+
+      renderSessionTimeline();
+    } catch (err) {
+      if ((err && err.name === "AbortError") || tReqSeq !== state.timeline.reqSeq) return;
+      state.timeline.loading = false;
+      state.timeline.errorKind = "error";
+      state.timeline.errorMsg = err.message || String(err);
+      renderSessionTimeline();
+    } finally {
+      if (tReqSeq === state.timeline.reqSeq) {
+        state.timeline.abort = null;
+      }
+    }
+  }
+
+  async function loadOlderTimelineEvents() {
+    const tl = state.timeline;
+    const sessionRef = tl.sessionRef;
+    const cursor = tl.nextBeforeSeq;
+    if (!sessionRef || cursor === null || cursor === undefined || tl.loadingOlder) return;
+
+    // A delayed background update must not replace the history the reader just requested.
+    if (tl.abort) tl.abort.abort();
+    tl.abort = null;
+    const controller = new AbortController();
+    const tReqSeq = ++tl.reqSeq;
+    tl.olderAbort = controller;
+    tl.loadingOlder = true;
+    tl.olderErrorMsg = "";
+    renderSessionTimeline();
+
+    const params = new URLSearchParams();
+    params.set("limit", String(PAGE_LIMIT));
+    params.set("before_seq", String(cursor));
+
+    try {
+      const resp = await fetch(
+        `/api/sessions/${encodeURIComponent(sessionRef)}/events?${params.toString()}`,
+        { signal: controller.signal, cache: "no-store" }
+      );
+      if (tReqSeq !== state.timeline.reqSeq || state.timeline.sessionRef !== sessionRef) return;
+
+      if (resp.status === 400) {
+        tl.loadingOlder = false;
+        tl.errorKind = "invalid_cursor";
+        renderSessionTimeline();
+        return;
+      }
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+
+      const data = await resp.json();
+      if (tReqSeq !== state.timeline.reqSeq || state.timeline.sessionRef !== sessionRef) return;
+
+      tl.loadingOlder = false;
+      tl.loadedOlder = true;
+      tl.items = mergeTimelineItems(tl.items, data.items);
+      tl.nextBeforeSeq = data.next_before_seq ?? null;
+      renderSessionTimeline();
+    } catch (err) {
+      if ((err && err.name === "AbortError") || tReqSeq !== state.timeline.reqSeq) return;
+      tl.loadingOlder = false;
+      tl.olderErrorMsg = err.message || String(err);
+      renderSessionTimeline();
+    } finally {
+      if (tReqSeq === state.timeline.reqSeq) {
+        tl.olderAbort = null;
+      }
+    }
+  }
+
+  function returnToLatestTimeline() {
+    const ref = state.sessions.selectedRef;
+    if (!ref) return;
+    state.timeline.loadedOlder = false;
+    state.timeline.anchorSeq = null;
+    state.timeline.highlightSeq = null;
+    state.timeline.expiredTargetSeq = null;
+    state.timeline.hasNewerEvents = false;
+    state.timeline.latestKnownSeq = null;
+    loadSessionTimeline(ref, { atSeq: null, silent: false });
+  }
+
+  function selectSession(sessionRef) {
+    if (!sessionRef) return;
+    state.sessions.selectedRef = sessionRef;
+    state.sessions.mobileDetailOpen = true;
+    renderSessionsIndex();
+    loadSessionTimeline(sessionRef, { atSeq: null, silent: false });
+    dom.sessionsDetailPane.focus?.({ preventScroll: true });
+  }
+
+  function jumpToSessionFromCall(sessionRef, eventSeq, returnCtx) {
+    if (!sessionRef) return;
+    const ref = String(sessionRef);
+    const parsedSeq = Number.isInteger(Number(eventSeq)) && Number(eventSeq) > 0 ? Number(eventSeq) : null;
+    state.returnToCall = returnCtx && returnCtx.callId
+      ? { callId: String(returnCtx.callId), callSeq: returnCtx.callSeq ?? null, eventSeq: parsedSeq }
+      : null;
+    closeDetail();
+    state.sessions.selectedRef = ref;
+    state.sessions.mobileDetailOpen = true;
+    state.sessions.unavailable404 = false;
+    state.timeline.anchorSeq = parsedSeq;
+    switchTab("sessions", { skipRefresh: true });
+    renderSessionsReturnBar();
+    renderSessionsIndex();
+    loadSessionTimeline(ref, { atSeq: parsedSeq, silent: false });
+    dom.sessionsDetailPane.focus?.({ preventScroll: true });
+    refreshAll({ manual: false, preserveSelection: true });
+  }
+
+  function returnToOriginCall() {
+    const ctx = state.returnToCall;
+    if (!ctx || !ctx.callId) return;
+    const callId = ctx.callId;
+    state.returnToCall = null;
+    renderSessionsReturnBar();
+    switchTab("calls");
+    openDetail(callId, { source: "calls" });
+  }
+
+  function clearSessionsSearchDebounce() {
+    if (state.sessions.searchDebounceId !== null) {
+      clearTimeout(state.sessions.searchDebounceId);
+      state.sessions.searchDebounceId = null;
+    }
+  }
+
+  function resetSessionsFilters() {
+    clearSessionsSearchDebounce();
+    dom.sessionsFilterQ.value = "";
+    dom.sessionsFilterQClear.classList.remove("visible");
+    dom.sessionsFilterProvider.value = "";
+    state.sessions.filters = { q: "", provider_id: "" };
+    state.sessions.offset = 0;
+    refreshAll({ filterChanged: true });
+  }
+
+  // Tab switching (WAI-ARIA Tabs Pattern)
+  function switchTab(nextTab, { focusTab = false, skipRefresh = false } = {}) {
+    if (!Object.prototype.hasOwnProperty.call(tabDomMap, nextTab)) return;
+    const prevTab = state.activeTab;
+    const changed = prevTab !== nextTab;
+    state.activeTab = nextTab;
+
+    if (changed && prevTab === "sessions") {
+      state.timeline.reqSeq += 1;
+      if (state.timeline.abort) {
+        state.timeline.abort.abort();
+        state.timeline.abort = null;
+        state.timeline.loading = false;
+      }
+      if (state.timeline.olderAbort) {
+        state.timeline.olderAbort.abort();
+        state.timeline.olderAbort = null;
+        state.timeline.loadingOlder = false;
+      }
+    }
+
+    for (const key of TAB_ORDER) {
+      const entry = tabDomMap[key];
+      const active = key === nextTab;
+      if (entry.tab) {
+        entry.tab.classList.toggle("active", active);
+        entry.tab.setAttribute("aria-selected", active ? "true" : "false");
+        entry.tab.setAttribute("tabindex", active ? "0" : "-1");
+        if (active && focusTab && typeof entry.tab.focus === "function") {
+          entry.tab.focus();
+        }
+      }
+      if (entry.panel) {
+        entry.panel.hidden = !active;
+      }
+    }
+
+    renderServerInfo();
+    if (nextTab === "processes") {
+      renderProcessesSnapshotBadge();
+      renderTabBanner(dom.processesBanner, "processes", () => refreshAll({ manual: true }));
+    } else if (nextTab === "sessions") {
+      renderSessionsIndex();
+      renderSessionTimeline();
+    } else {
+      renderTabBanner(dom.callsBanner, "calls", () => refreshAll({ manual: true }));
+    }
+
+    if (changed && !skipRefresh) {
+      refreshAll();
+    }
+  }
+
+  // Data fetching (per-tab minimal requests)
   function buildCallsQuery() {
     const params = new URLSearchParams();
     params.set("limit", String(PAGE_LIMIT));
@@ -3281,86 +5762,312 @@
     return params.toString();
   }
 
-  async function refreshAll({ manual = false, auto = false, clampDepth = 0 } = {}) {
+  function buildSessionsQuery() {
+    const params = new URLSearchParams();
+    params.set("limit", String(PAGE_LIMIT));
+    params.set("offset", String(state.sessions.offset));
+    if (state.sessions.filters.provider_id) {
+      params.set("provider_id", state.sessions.filters.provider_id);
+    }
+    if (state.sessions.filters.q) {
+      params.set("q", state.sessions.filters.q);
+    }
+    return params.toString();
+  }
+
+  function updateLiveAfterSuccess() {
+    if (document.hidden || state.refreshMs === 0) {
+      setLiveState("paused", state.refreshMs === 0 ? "live_manual" : "live_paused");
+    } else {
+      setLiveState("live", "live_live");
+    }
+  }
+
+  function abortActiveTabFetches() {
+    if (state.statusAbort) {
+      state.statusAbort.abort();
+      state.statusAbort = null;
+    }
+    if (state.callsAbort) {
+      state.callsAbort.abort();
+      state.callsAbort = null;
+    }
+    if (state.sessionsAbort) {
+      state.sessionsAbort.abort();
+      state.sessionsAbort = null;
+    }
+  }
+
+  async function refreshAll({
+    manual = false,
+    auto = false,
+    clampDepth = 0,
+    filterChanged = false,
+    preserveSelection = false,
+  } = {}) {
     if (auto && state.refreshInFlight) {
       return;
     }
+    const targetTab = state.activeTab;
     const reqSeq = ++state.refreshSeq;
     state.refreshInFlight = true;
     if (manual) {
       dom.refreshBtn.classList.add("spinning");
     }
-    if (state.statusAbort) state.statusAbort.abort();
-    if (state.callsAbort) state.callsAbort.abort();
-    const sCtrl = new AbortController();
-    const cCtrl = new AbortController();
-    state.statusAbort = sCtrl;
-    state.callsAbort = cCtrl;
+    abortActiveTabFetches();
 
     try {
-      const [statusResp, callsResp] = await Promise.all([
-        fetch(`/api/status?window=${encodeURIComponent(state.window)}`, {
+      if (targetTab === "calls") {
+        const sCtrl = new AbortController();
+        const cCtrl = new AbortController();
+        state.statusAbort = sCtrl;
+        state.callsAbort = cCtrl;
+
+        const [statusResp, callsResp] = await Promise.all([
+          fetch(`/api/status?window=${encodeURIComponent(state.window)}`, {
+            signal: sCtrl.signal,
+            cache: "no-store",
+          }),
+          fetch(`/api/calls?${buildCallsQuery()}`, {
+            signal: cCtrl.signal,
+            cache: "no-store",
+          }),
+        ]);
+
+        if (reqSeq !== state.refreshSeq) return;
+        if (!statusResp.ok || !callsResp.ok) {
+          throw new Error(`HTTP ${!statusResp.ok ? statusResp.status : callsResp.status}`);
+        }
+
+        const [statusData, callsData] = await Promise.all([
+          statusResp.json(),
+          callsResp.json(),
+        ]);
+
+        if (reqSeq !== state.refreshSeq) return;
+
+        state.lastStatusData = statusData;
+        state.lastCallsData = callsData;
+        if (statusData.started_at) state.startedAt = statusData.started_at;
+
+        const now = new Date();
+        const timeStr = now.toTimeString().slice(0, 8);
+        state.lastUpdatedAt = now;
+        state.tabMeta.calls = { status: "ok", lastUpdatedAt: now, timeStr, errorMsg: "" };
+
+        renderSummary(statusData.summary);
+        renderProviders(statusData.providers);
+        renderCallsTable(callsData, clampDepth);
+
+        if (reqSeq !== state.refreshSeq) return;
+
+        renderTabBanner(dom.callsBanner, "calls", () => refreshAll({ manual: true }));
+        renderServerInfo();
+        updateLiveAfterSuccess();
+      } else if (targetTab === "processes") {
+        const sCtrl = new AbortController();
+        state.statusAbort = sCtrl;
+
+        const statusResp = await fetch(`/api/status?window=${encodeURIComponent(state.window)}`, {
           signal: sCtrl.signal,
           cache: "no-store",
-        }),
-        fetch(`/api/calls?${buildCallsQuery()}`, {
-          signal: cCtrl.signal,
+        });
+
+        if (reqSeq !== state.refreshSeq) return;
+        if (!statusResp.ok) {
+          throw new Error(`HTTP ${statusResp.status}`);
+        }
+
+        const statusData = await statusResp.json();
+        if (reqSeq !== state.refreshSeq) return;
+
+        state.lastStatusData = statusData;
+        if (statusData.started_at) state.startedAt = statusData.started_at;
+
+        const now = new Date();
+        const timeStr = now.toTimeString().slice(0, 8);
+        state.lastUpdatedAt = now;
+        state.tabMeta.processes = { status: "ok", lastUpdatedAt: now, timeStr, errorMsg: "" };
+
+        renderProviders(statusData.providers);
+        renderServerInfo();
+        updateLiveAfterSuccess();
+      } else if (targetTab === "sessions") {
+        const sessCtrl = new AbortController();
+        state.sessionsAbort = sessCtrl;
+
+        if (!state.sessions.lastIndexData) {
+          state.sessions.loading = true;
+          state.sessions.errorMsg = "";
+          renderSessionsIndex();
+        }
+
+        const sessResp = await fetch(`/api/sessions?${buildSessionsQuery()}`, {
+          signal: sessCtrl.signal,
           cache: "no-store",
-        }),
-      ]);
+        });
 
-      if (reqSeq !== state.refreshSeq) return;
+        if (reqSeq !== state.refreshSeq) return;
 
-      if (!statusResp.ok || !callsResp.ok) {
-        throw new Error(`HTTP ${!statusResp.ok ? statusResp.status : callsResp.status}`);
-      }
+        if (sessResp.status === 404) {
+          state.sessions.loading = false;
+          state.sessions.unavailable404 = true;
+          state.sessions.errorMsg = "";
+          state.tabMeta.sessions = {
+            status: "unavailable",
+            lastUpdatedAt: null,
+            timeStr: "",
+            errorMsg: "HTTP 404",
+            unavailable404: true,
+          };
+          renderSessionsIndex();
+          renderServerInfo();
+          updateLiveAfterSuccess();
+          return;
+        }
 
-      const [statusData, callsData] = await Promise.all([
-        statusResp.json(),
-        callsResp.json(),
-      ]);
+        if (!sessResp.ok) {
+          throw new Error(`HTTP ${sessResp.status}`);
+        }
 
-      if (reqSeq !== state.refreshSeq) return;
+        const data = await sessResp.json();
+        if (reqSeq !== state.refreshSeq) return;
 
-      state.lastStatusData = statusData;
-      state.lastCallsData = callsData;
+        const items = Array.isArray(data?.items) ? data.items : [];
+        const total = Number(data?.total || 0);
+        if (total > 0 && state.sessions.offset >= total && clampDepth < 2) {
+          const clampedOffset = Math.floor((total - 1) / PAGE_LIMIT) * PAGE_LIMIT;
+          if (clampedOffset !== state.sessions.offset) {
+            state.sessions.offset = clampedOffset;
+            state.refreshInFlight = false;
+            refreshAll({ clampDepth: clampDepth + 1, filterChanged, preserveSelection });
+            return;
+          }
+        }
 
-      renderSummary(statusData.summary);
-      renderProviders(statusData.providers);
-      renderCallsTable(callsData, clampDepth);
+        state.sessions.loading = false;
+        state.sessions.unavailable404 = false;
+        state.sessions.errorMsg = "";
+        state.sessions.lastIndexData = data;
+        state.sessions.items = items;
+        state.sessions.total = total;
+        state.sessions.providers = Array.isArray(data?.filters?.providers) ? data.filters.providers : [];
 
-      if (reqSeq !== state.refreshSeq) return;
+        const now = new Date();
+        const timeStr = now.toTimeString().slice(0, 8);
+        state.lastUpdatedAt = now;
+        state.tabMeta.sessions = {
+          status: "ok",
+          lastUpdatedAt: now,
+          timeStr,
+          errorMsg: "",
+          unavailable404: false,
+        };
 
-      state.lastUpdatedAt = new Date();
-      const timeStr = state.lastUpdatedAt.toTimeString().slice(0, 8);
-      state.serverInfoState = {
-        kind: "connected",
-        startedAt: statusData.started_at || "—",
-        timeStr,
-        errorMsg: "",
-      };
-      renderServerInfo();
+        // Reconcile selection cleanly
+        const currentRef = state.sessions.selectedRef;
+        const currentInList = currentRef ? items.find((it) => it.session_ref === currentRef) : null;
+        let selectionChanged = false;
 
-      if (document.hidden || state.refreshMs === 0) {
-        setLiveState("paused", state.refreshMs === 0 ? "live_manual" : "live_paused");
-      } else {
-        setLiveState("live", "live_live");
+        if (preserveSelection && currentRef) {
+          // Direct jump from Calls: keep targeted session selected
+        } else if (!currentRef && items.length > 0) {
+          state.sessions.selectedRef = items[0].session_ref;
+          selectionChanged = true;
+        } else if (filterChanged && currentRef && !currentInList) {
+          if (items.length > 0) {
+            state.sessions.selectedRef = items[0].session_ref;
+            selectionChanged = true;
+          } else {
+            state.sessions.selectedRef = null;
+            state.sessions.mobileDetailOpen = false;
+            resetTimelineState(null);
+          }
+        }
+
+        renderSessionsIndex();
+        renderServerInfo();
+        updateLiveAfterSuccess();
+
+        const activeRef = state.sessions.selectedRef;
+        if (preserveSelection && activeRef) {
+          // Targeted timeline was already triggered by jumpToSessionFromCall; check if newer events exist
+          if (currentInList?.latest?.seq != null && state.timeline.items.length > 0) {
+            const maxLoaded = Number(state.timeline.items[0].seq);
+            if (isTimelineFrozen() && Number(currentInList.latest.seq) > maxLoaded) {
+              state.timeline.hasNewerEvents = true;
+              state.timeline.latestKnownSeq = Number(currentInList.latest.seq);
+            }
+          }
+          renderSessionTimeline();
+        } else if (activeRef) {
+          if (selectionChanged || state.timeline.sessionRef !== activeRef) {
+            loadSessionTimeline(activeRef, { atSeq: null, silent: false });
+          } else if (state.timeline.abort || state.timeline.olderAbort) {
+            // Refreshing the index must never starve an in-flight timeline request.
+            return;
+          } else if (isTimelineFrozen()) {
+            const matched = items.find((it) => it.session_ref === activeRef);
+            const maxLoaded = state.timeline.items.length > 0 ? Number(state.timeline.items[0].seq) : 0;
+            if (
+              state.timeline.items.length === 0
+              && !state.timeline.loading
+              && state.timeline.errorKind === ""
+              && state.timeline.expiredTargetSeq === null
+            ) {
+              loadSessionTimeline(activeRef, { atSeq: state.timeline.anchorSeq, silent: false });
+            } else if (matched?.latest?.seq != null && Number(matched.latest.seq) > maxLoaded) {
+              state.timeline.hasNewerEvents = true;
+              state.timeline.latestKnownSeq = Number(matched.latest.seq);
+              renderSessionTimeline();
+            } else if (manual && state.timeline.errorKind === "error") {
+              loadSessionTimeline(activeRef, { atSeq: state.timeline.anchorSeq, silent: false });
+            }
+          } else {
+            const silent = state.timeline.items.length > 0 && state.timeline.errorKind === "";
+            loadSessionTimeline(activeRef, { atSeq: null, silent });
+          }
+        } else {
+          renderSessionTimeline();
+        }
       }
     } catch (err) {
       if ((err && err.name === "AbortError") || reqSeq !== state.refreshSeq) return;
-      setLiveState("error", "live_offline");
-      state.serverInfoState = {
-        kind: "error",
-        startedAt: "",
-        timeStr: "",
-        errorMsg: err.message || String(err),
+      const errMsg = err.message || String(err);
+      const prevMeta = state.tabMeta[targetTab];
+      const hasCached = targetTab === "calls"
+        ? Boolean(state.lastCallsData)
+        : targetTab === "processes"
+        ? Boolean(state.lastStatusData && prevMeta.timeStr)
+        : Boolean(state.sessions.lastIndexData);
+
+      state.tabMeta[targetTab] = {
+        ...prevMeta,
+        status: hasCached ? "stale" : "error",
+        errorMsg: errMsg,
       };
-      renderServerInfo();
+
+      if (targetTab === "sessions") {
+        state.sessions.loading = false;
+        state.sessions.errorMsg = errMsg;
+        renderSessionsIndex();
+      } else if (targetTab === "processes") {
+        renderProcessesSnapshotBadge();
+        renderTabBanner(dom.processesBanner, "processes", () => refreshAll({ manual: true }));
+      } else {
+        renderTabBanner(dom.callsBanner, "calls", () => refreshAll({ manual: true }));
+      }
+
+      if (state.activeTab === targetTab) {
+        setLiveState("error", "live_offline");
+        renderServerInfo();
+      }
     } finally {
       if (reqSeq === state.refreshSeq) {
         state.refreshInFlight = false;
         state.statusAbort = null;
         state.callsAbort = null;
+        state.sessionsAbort = null;
         dom.refreshBtn.classList.remove("spinning");
       }
     }
@@ -3411,9 +6118,13 @@
   function rerenderCachedState() {
     renderServerInfo();
     renderLiveState();
+    renderTabBanner(dom.callsBanner, "calls", () => refreshAll({ manual: true }));
+    renderProcessesSnapshotBadge();
     if (state.lastStatusData) {
       renderSummary(state.lastStatusData.summary);
       renderProviders(state.lastStatusData.providers);
+    } else {
+      renderTabBanner(dom.processesBanner, "processes", () => refreshAll({ manual: true }));
     }
     if (state.lastCallsData) {
       renderCallsTable(state.lastCallsData, 0, { allowFetch: false });
@@ -3421,6 +6132,9 @@
       dom.paginationInfo.textContent = t("pagination_initial");
       dom.pageIndicator.textContent = t("page_initial");
     }
+    renderSessionsIndex();
+    renderSessionTimeline();
+    updateDrawerStepButtons();
     if (dom.drawer.classList.contains("open")) {
       if (state.drawerState === "detail" && state.selectedDetail) {
         renderDetailDrawer(state.selectedDetail);
@@ -3460,7 +6174,30 @@
     });
   }
 
-  // Event wiring
+  // Tab navigation wiring (click + WAI-ARIA keyboard navigation)
+  for (const key of TAB_ORDER) {
+    const tabBtn = tabDomMap[key].tab;
+    if (!tabBtn) continue;
+    tabBtn.addEventListener("click", () => switchTab(key));
+    tabBtn.addEventListener("keydown", (ev) => {
+      const curIdx = TAB_ORDER.indexOf(key);
+      if (ev.key === "ArrowRight") {
+        ev.preventDefault();
+        switchTab(TAB_ORDER[(curIdx + 1) % TAB_ORDER.length], { focusTab: true });
+      } else if (ev.key === "ArrowLeft") {
+        ev.preventDefault();
+        switchTab(TAB_ORDER[(curIdx - 1 + TAB_ORDER.length) % TAB_ORDER.length], { focusTab: true });
+      } else if (ev.key === "Home") {
+        ev.preventDefault();
+        switchTab(TAB_ORDER[0], { focusTab: true });
+      } else if (ev.key === "End") {
+        ev.preventDefault();
+        switchTab(TAB_ORDER[TAB_ORDER.length - 1], { focusTab: true });
+      }
+    });
+  }
+
+  // Event wiring: shared & Calls
   for (const btn of dom.windowBtns) {
     btn.addEventListener("click", () => {
       const win = btn.dataset.window || "24h";
@@ -3469,7 +6206,9 @@
       for (const b of dom.windowBtns) {
         b.classList.toggle("active", b === btn);
       }
-      refreshAll();
+      if (state.activeTab === "calls") {
+        refreshAll();
+      }
     });
   }
 
@@ -3566,6 +6305,60 @@
     refreshAll();
   });
 
+  // Event wiring: Sessions
+  dom.sessionsUnavailableRetry.addEventListener("click", () => {
+    state.sessions.unavailable404 = false;
+    refreshAll({ manual: true });
+  });
+
+  dom.sessionsFilterQ.addEventListener("input", () => {
+    const val = dom.sessionsFilterQ.value.trim();
+    dom.sessionsFilterQClear.classList.toggle("visible", dom.sessionsFilterQ.value.length > 0);
+    clearSessionsSearchDebounce();
+    state.sessions.searchDebounceId = setTimeout(() => {
+      state.sessions.searchDebounceId = null;
+      state.sessions.filters.q = val;
+      state.sessions.offset = 0;
+      refreshAll({ filterChanged: true });
+    }, 250);
+  });
+
+  dom.sessionsFilterQClear.addEventListener("click", () => {
+    clearSessionsSearchDebounce();
+    dom.sessionsFilterQ.value = "";
+    dom.sessionsFilterQClear.classList.remove("visible");
+    state.sessions.filters.q = "";
+    state.sessions.offset = 0;
+    refreshAll({ filterChanged: true });
+  });
+
+  dom.sessionsFilterProvider.addEventListener("change", () => {
+    state.sessions.filters.provider_id = dom.sessionsFilterProvider.value;
+    state.sessions.offset = 0;
+    refreshAll({ filterChanged: true });
+  });
+
+  dom.sessionsFilterReset.addEventListener("click", resetSessionsFilters);
+
+  dom.sessionsPrevPage.addEventListener("click", () => {
+    if (state.sessions.offset <= 0) return;
+    state.sessions.offset = Math.max(0, state.sessions.offset - PAGE_LIMIT);
+    refreshAll({ filterChanged: true });
+  });
+
+  dom.sessionsNextPage.addEventListener("click", () => {
+    if (state.sessions.offset + state.sessions.items.length >= state.sessions.total) return;
+    state.sessions.offset += PAGE_LIMIT;
+    refreshAll({ filterChanged: true });
+  });
+
+  dom.sessionsMobileBack.addEventListener("click", () => {
+    state.sessions.mobileDetailOpen = false;
+    syncMobileSplitClass();
+    (dom.sessionsList.querySelector?.(".selected") || dom.sessionsFilterQ).focus?.();
+  });
+
+  // Event wiring: Drawer
   dom.drawerBackdrop.addEventListener("click", closeDetail);
   dom.drawerClose.addEventListener("click", closeDetail);
   dom.drawerPrev.addEventListener("click", () => stepDetail(-1));
@@ -3579,9 +6372,11 @@
       ev.preventDefault();
       closeDetail();
     } else if (ev.key === "ArrowUp") {
+      if (state.drawerSource !== "calls") return;
       ev.preventDefault();
       stepDetail(-1);
     } else if (ev.key === "ArrowDown") {
+      if (state.drawerSource !== "calls") return;
       ev.preventDefault();
       stepDetail(1);
     }
@@ -3590,6 +6385,9 @@
   // Boot
   applyLanguage(detectInitialLang(), { persist: false, rerender: false });
   renderServerInfo();
+  renderProcessesSnapshotBadge();
+  renderSessionsIndex();
+  renderSessionTimeline();
   refreshAll();
   resetPollingTimer();
 })();

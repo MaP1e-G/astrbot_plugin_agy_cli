@@ -21,7 +21,7 @@ from astrbot.api import logger
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.provider.entities import LLMResponse
 
-from . import bridge_tools, search_guard
+from . import bridge_tools, cli_exec, search_guard
 from .attachment_notices import NoticeIndex
 from .attachments import ProactiveAttachment, TurnAttachmentManager
 from .bridge_context import BridgeChatIdentity, BridgeContext
@@ -29,6 +29,7 @@ from .bridge_service import ActiveTurnBinding, BridgeService, ProcessBridgeSessi
 from .call_log_telemetry import (
     CallLogRecorder,
     CallLogRecorderProtocol,
+    SessionTracker,
     TurnTelemetryCollector,
     get_shared_call_log_recorder,
     set_shared_call_log_recorder,
@@ -39,7 +40,6 @@ from .cli_exec import (
     build_subprocess_env,
     kill_process_tree,
     resolve_agy_command,
-    windows_no_window_kwargs,
 )
 from .config import (
     DEFAULT_MODEL_EFFORT_SENTINEL,
@@ -155,6 +155,7 @@ class SessionHandle:
     pending_token: str = field(default="", repr=False)
     media_binding: tuple[str, bool] | None = None
     from_standby: bool = False
+    trace_generation: str = ""
     search_guard: SearchGuard | None = None
 
     @property
@@ -334,6 +335,7 @@ class AgyProcessPool:
         self._settings_max_files = max(1, int(settings_max_files))
         self._settings_max_age_seconds = max(0.0, float(settings_max_age_seconds))
         self._call_log_recorder = call_log_recorder
+        self._session_tracker = SessionTracker(config_store, call_log_recorder)
 
         self.circuit_breaker = CircuitBreaker(clock=self._clock)
         self._warm_pool: OrderedDict[tuple[str, str], SessionHandle] = OrderedDict()
@@ -411,6 +413,9 @@ class AgyProcessPool:
                 await asyncio.wait_for(asyncio.shield(sp.stderr_task), timeout=timeout)
 
     async def _kill_process_tree(self, proc: Any) -> None:
+        if isinstance(proc, cli_exec.LinuxProcess):
+            await kill_process_tree(proc)
+            return
         if getattr(proc, "returncode", None) is not None:
             return
         if self._kill_process_tree_fn is not None:
@@ -459,6 +464,8 @@ class AgyProcessPool:
             await self._run_shielded(self._terminate_handle(sp))
             raise
         finally:
+            if isinstance(sp.proc, cli_exec.LinuxProcess):
+                sp.proc.close_pipes()
             if sp.stderr_task is not None:
                 sp.stderr_task.cancel()
                 await asyncio.gather(sp.stderr_task, return_exceptions=True)
@@ -511,18 +518,31 @@ class AgyProcessPool:
         ):
             self._session_locks.pop(key, None)
 
+    def _pop_warm(
+        self, key: tuple[str, str], reason: str, call_id: str | None = None
+    ) -> SessionHandle:
+        """Record only the handle actually leaving the pool, before asynchronous cleanup."""
+        handle = self._warm_pool.pop(key)
+        idle = None
+        if reason in {"idle_timeout", "capacity"}:
+            idle = round(max(0.0, self._clock() - handle.last_used_at), 1)
+        self._session_tracker.record(handle, reason=reason, idle_seconds=idle, call_id=call_id)
+        return handle
+
     async def _discard_warm_session(
         self,
         key: tuple[str, str],
         expected: SessionHandle | None = None,
         *,
         force: bool = True,
+        reason: str = "unknown",
+        call_id: str | None = None,
     ) -> None:
         target: SessionHandle | None = None
         async with self._pool_lock:
             current = self._warm_pool.get(key)
             if current is not None and (expected is None or current is expected):
-                target = self._warm_pool.pop(key)
+                target = self._pop_warm(key, reason, call_id)
             self._prune_session_lock(key)
         handle_to_close = target if target is not None else expected
         if handle_to_close is not None:
@@ -534,11 +554,15 @@ class AgyProcessPool:
         handle: SessionHandle | None,
         *,
         force: bool = True,
+        reason: str,
+        call_id: str | None = None,
     ) -> None:
         if handle is None:
             return
         if warm_key is not None:
-            await self._discard_warm_session(warm_key, handle, force=force)
+            await self._discard_warm_session(
+                warm_key, handle, force=force, reason=reason, call_id=call_id
+            )
         else:
             await self._close_handle(handle, force=force)
 
@@ -598,7 +622,8 @@ class AgyProcessPool:
                 if not self._is_session_locked(k) and self._is_handle_expired(sp, runtime_cfg)
             ]
             for k in expired_keys:
-                to_close.append(self._warm_pool.pop(k))
+                reason = "idle_timeout" if self._warm_pool[k].alive else "process_dead"
+                to_close.append(self._pop_warm(k, reason))
                 self._prune_session_lock(k)
 
             limit = runtime_cfg.max_warm_processes
@@ -613,7 +638,7 @@ class AgyProcessPool:
                 )
                 if evict_key is None:
                     break
-                to_close.append(self._warm_pool.pop(evict_key))
+                to_close.append(self._pop_warm(evict_key, "capacity"))
                 self._prune_session_lock(evict_key)
 
             if reserve_for_spawn and (len(self._warm_pool) + self._pending_warm_spawns) < limit:
@@ -693,18 +718,35 @@ class AgyProcessPool:
         *,
         is_stateless: bool,
         pooled: bool,
-        turn_completed: bool,
+        collector: TurnTelemetryCollector,
         reused: bool,
     ) -> None:
+        turn_completed = collector.turn_completed
         if not (is_stateless or not pooled or not turn_completed or self._closing):
             return
+        reason = self._turn_retirement_reason(collector, active_handle)
         await self._dispose_handle(
             warm_key if pooled else None,
             active_handle,
             force=not turn_completed or self._closing,
+            reason=reason,
+            call_id=collector.call_id if collector.attempt_written else None,
         )
         if reused and not turn_completed:
             logger.debug("Discarded interrupted warm session for %s", warm_key)
+
+    def _turn_retirement_reason(
+        self, collector: TurnTelemetryCollector, handle: SessionHandle | None
+    ) -> str:
+        if self._closing:
+            return "shutdown" if self._terminated else "reset"
+        if collector.terminal_status == "aborted":
+            return (
+                "cancelled_after_write" if collector.attempt_written else "cancelled_before_write"
+            )
+        if collector.terminal_status == "timeout":
+            return "timeout"
+        return "process_dead" if handle and not handle.alive else "turn_error"
 
     def _prepare_security_setup(
         self,
@@ -864,7 +906,7 @@ class AgyProcessPool:
             )
 
         try:
-            launch = self._process_factory or asyncio.create_subprocess_exec
+            launch = self._process_factory or cli_exec.spawn_managed_process
             subprocess_options = (
                 {}
                 if self._process_factory
@@ -872,7 +914,6 @@ class AgyProcessPool:
                     "stdin": asyncio.subprocess.PIPE,
                     "stdout": asyncio.subprocess.PIPE,
                     "stderr": asyncio.subprocess.PIPE,
-                    **windows_no_window_kwargs(),
                 }
             )
             proc = await launch(
@@ -1163,15 +1204,14 @@ class AgyProcessPool:
                 cand = self._warm_pool.get(warm_key)
                 if cand is not None:
                     slot = cand.bridge_slot
-                    if (
-                        self._is_handle_expired(cand, runtime_cfg)
-                        or cand.bridge_service is not bridge_service
-                        or (
-                            slot is not None
-                            and (slot.tainted or slot.revoked or slot.chat_scope != chat_scope)
-                        )
+                    if self._is_handle_expired(cand, runtime_cfg):
+                        reason = "idle_timeout" if cand.alive else "process_dead"
+                        expired_warm = self._pop_warm(warm_key, reason)
+                    elif cand.bridge_service is not bridge_service or (
+                        slot is not None
+                        and (slot.tainted or slot.revoked or slot.chat_scope != chat_scope)
                     ):
-                        expired_warm = self._warm_pool.pop(warm_key)
+                        expired_warm = self._pop_warm(warm_key, "bridge_invalid")
                     else:
                         existing_warm = cand
         warm_snapshot: WarmSessionSnapshot | None = None
@@ -1219,7 +1259,9 @@ class AgyProcessPool:
             return existing_warm, plan, True, True, setup
 
         if existing_warm is not None and warm_key is not None:
-            await self._discard_warm_session(warm_key, existing_warm, force=False)
+            await self._discard_warm_session(
+                warm_key, existing_warm, force=False, reason=plan.cold_reason or "unknown"
+            )
 
         reserved_slot = False
         if warm_key is not None:
@@ -1702,7 +1744,9 @@ class AgyProcessPool:
                                 )
                     except AgyProviderError:
                         if warm_key is not None:
-                            await self._discard_warm_session(warm_key, force=True)
+                            await self._discard_warm_session(
+                                warm_key, force=True, reason="workspace_invalid"
+                            )
                         raise
 
                     semaphore = self._get_semaphore(runtime_cfg)
@@ -1756,6 +1800,9 @@ class AgyProcessPool:
                                         generation,
                                     )
 
+                                    attempt_trace = (
+                                        {} if collector.effort_retried else collector.diagnostics
+                                    )
                                     (
                                         active_handle,
                                         plan,
@@ -1773,9 +1820,7 @@ class AgyProcessPool:
                                         launch=launch,
                                         allow_standby=allow_standby
                                         and not collector.effort_retried,
-                                        trace=collector.diagnostics
-                                        if not collector.effort_retried
-                                        else {},
+                                        trace=attempt_trace,
                                         setup=setup,
                                         chat_scope=bridge.chat.scope if bridge else None,
                                     )
@@ -1792,7 +1837,12 @@ class AgyProcessPool:
                                                 ephemeral_media_dir.rmdir()
                                             ephemeral_media_dir = setup.media_cache_dir
                                             ephemeral_settings_path = setup.settings_path
-                                    collector.bind_handle(active_handle, plan)
+                                    collector.bind_handle(
+                                        active_handle,
+                                        plan,
+                                        tracker=self._session_tracker if pooled else None,
+                                        standby=attempt_trace.get("standby"),
+                                    )
                                     if guard and not reused and not active_handle.from_standby:
                                         await self._verify_guard_init(
                                             active_handle, setup, resolved, deadline, abort_signal
@@ -1869,7 +1919,9 @@ class AgyProcessPool:
                                     except AgyProviderError:
                                         collector.release_handle()
                                         await self._dispose_handle(
-                                            warm_key if pooled else None, active_handle, force=True
+                                            warm_key if pooled else None,
+                                            active_handle,
+                                            reason="workspace_invalid",
                                         )
                                         active_handle = None
                                         raise
@@ -1906,7 +1958,9 @@ class AgyProcessPool:
                                         if not bridge_service.bind_turn(slot.slot_id, binding):
                                             collector.release_handle()
                                             await self._dispose_handle(
-                                                warm_key if pooled else None, active_handle
+                                                warm_key if pooled else None,
+                                                active_handle,
+                                                reason="bridge_invalid",
                                             )
                                             active_handle = None
                                             if reused:
@@ -2003,7 +2057,10 @@ class AgyProcessPool:
                                                 if not reusable:
                                                     collector.release_handle()
                                                     await self._dispose_handle(
-                                                        warm_key if pooled else None, active_handle
+                                                        warm_key if pooled else None,
+                                                        active_handle,
+                                                        reason="bridge_invalid",
+                                                        call_id=collector.call_id,
                                                     )
                                                     active_handle = None
                                             collector.mark_success(
@@ -2049,7 +2106,10 @@ class AgyProcessPool:
                                         )
                                         collector.release_handle()
                                         await self._dispose_handle(
-                                            warm_key if pooled else None, active_handle, force=True
+                                            warm_key if pooled else None,
+                                            active_handle,
+                                            reason="effort_retry",
+                                            call_id=collector.call_id,
                                         )
                                         active_handle = None
                                         continue
@@ -2068,7 +2128,14 @@ class AgyProcessPool:
                                 if terminal is not None:
                                     collector.release_handle()
                                     await self._dispose_handle(
-                                        warm_key if pooled else None, active_handle, force=True
+                                        warm_key if pooled else None,
+                                        active_handle,
+                                        reason=self._turn_retirement_reason(
+                                            collector, active_handle
+                                        ),
+                                        call_id=collector.call_id
+                                        if collector.attempt_written
+                                        else None,
                                     )
                                     active_handle = None
                                     collector.turn_completed = True
@@ -2087,7 +2154,7 @@ class AgyProcessPool:
                                             active_handle,
                                             is_stateless=is_stateless,
                                             pooled=pooled,
-                                            turn_completed=collector.turn_completed,
+                                            collector=collector,
                                             reused=reused,
                                         )
                                     )
@@ -2258,8 +2325,8 @@ class AgyProcessPool:
 
                 async def _sweep_once() -> int:
                     async with self._pool_lock:
-                        warm_handles = list(self._warm_pool.values())
-                        self._warm_pool.clear()
+                        reason = "shutdown" if self._terminated else "reset"
+                        warm_handles = [self._pop_warm(k, reason) for k in list(self._warm_pool)]
                         for key in list(self._session_locks):
                             self._prune_session_lock(key)
                     all_handles: dict[int, SessionHandle] = {id(sp): sp for sp in warm_handles}

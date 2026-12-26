@@ -65,6 +65,7 @@ async def test_blocked_stream_records_once_without_content(
         runtime.permissions = replace(runtime.permissions, store=PermissionStore(tmp_path / "data"))
     elif reason == "search_platform":
         monkeypatch.setattr(search_guard, "WINDOWS", False)
+        monkeypatch.setattr(search_guard, "LINUX", False)
     elif reason == "search_page_access":
         update(policies, {"search_web": False})
     elif reason == "search_executable":

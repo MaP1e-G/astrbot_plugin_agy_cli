@@ -105,7 +105,7 @@ async def test_probe_exit_wait_timeout_does_not_release_copy_before_handle_close
         kill_returned.set()
 
     monkeypatch.setattr(attachments.shutil, "which", lambda name: "review-ffprobe")
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(attachments.cli_exec, "spawn_managed_process", spawn)
     monkeypatch.setattr(attachments, "kill_process_tree", kill_with_wait_timeout)
 
     async def run():

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -358,7 +357,10 @@ async def test_index_serves_self_contained_html_and_headers(running_web_server) 
             assert resp.charset == "utf-8"
             _assert_security_headers(resp, is_html=True)
             body = await resp.text()
-            assert "AGY Call Logs" in body
+            assert "AGY Observatory" in body
+            assert 'id="tab-calls"' in body
+            assert 'id="tab-processes"' in body
+            assert 'id="tab-sessions"' in body
             assert "https://" not in body
             assert "http://" not in body.replace("http://www.w3.org/2000/svg", "")
             assert ".innerHTML" not in body
@@ -694,6 +696,17 @@ def test_ui_inline_scripts_syntax_and_dom_ids(tmp_path: Path) -> None:
         assert proc.returncode == 0, proc.stderr
 
 
+def _run_ui_harness(node: str, script: str, fixtures: dict[str, Any]) -> None:
+    # The UI exceeds Linux's per-string limit for both argv and environment entries.
+    proc = subprocess.run(
+        [node, "-"],
+        input=f"const fixtures = {json.dumps(fixtures)};\n{script}",
+        capture_output=True,
+        encoding="utf-8",
+    )
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+
+
 def test_ui_auto_refresh_skips_slow_inflight_and_user_refresh_wins() -> None:
     node = shutil.which("node")
     if node is None:
@@ -714,8 +727,7 @@ def test_ui_auto_refresh_skips_slow_inflight_and_user_refresh_wins() -> None:
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
 
-const mainScript = process.env.UI_MAIN_SCRIPT;
-const domIds = JSON.parse(process.env.UI_DOM_IDS);
+const { mainScript, domIds } = fixtures;
 
 class FakeNode {
   constructor(tag) {
@@ -1039,17 +1051,7 @@ const flushMicrotasks = async () => {
 });
 """
 
-    proc = subprocess.run(
-        [node, "-e", harness],
-        capture_output=True,
-        text=True,
-        env={
-            **os.environ,
-            "UI_MAIN_SCRIPT": main_script,
-            "UI_DOM_IDS": json.dumps(dom_ids),
-        },
-    )
-    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+    _run_ui_harness(node, harness, {"mainScript": main_script, "domIds": dom_ids})
 
 
 class _UiHtmlExtractor(HTMLParser):
@@ -1078,7 +1080,7 @@ class _UiHtmlExtractor(HTMLParser):
         is_interesting = bool(
             record["id"]
             or tag.lower() == "option"
-            or any(k.startswith("data-i18n") or k == "data-window" for k in attr_map)
+            or any(k.startswith("data-i18n") or k in ("data-window", "data-tab") for k in attr_map)
         )
         if is_interesting:
             self.nodes.append(record)
@@ -1121,10 +1123,7 @@ def test_ui_i18n_dictionary_parity_and_language_toggle() -> None:
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
 
-const headScript = process.env.UI_HEAD_SCRIPT;
-const mainScript = process.env.UI_MAIN_SCRIPT;
-const htmlNodes = JSON.parse(process.env.UI_HTML_NODES);
-const htmlI18nKeys = JSON.parse(process.env.UI_HTML_I18N_KEYS);
+const { headScript, mainScript, htmlNodes, htmlI18nKeys } = fixtures;
 
 class FakeNode {
   constructor(tag) {
@@ -1584,6 +1583,50 @@ const flushMicrotasks = async () => {
     collectAllText(enBoot.byId.get("drawer-body")).includes("Not recorded (disabled in config)")
   );
 
+  const drawerSections = enBoot.byId.get("drawer-body").children;
+  assert.deepEqual(
+    drawerSections.map((el) => el.dataset.section),
+    [
+      "error",
+      "meta",
+      "diagnostics",
+      "prompt",
+      "response",
+      "tools",
+      "capabilities",
+      "input_size",
+      "thinking",
+      "raw_contexts",
+    ],
+    "detail drawer sections must render in the configured order"
+  );
+  for (const el of drawerSections) {
+    assert.equal(el.tagName, "DETAILS", `section ${el.dataset.section} must be collapsible`);
+    assert.ok(el.classList.contains("detail-block") && el.classList.contains("collapsible"));
+    assert.equal(el.children[0].tagName, "SUMMARY");
+    assert.ok(el.children[0].classList.contains("detail-block-head"));
+    assert.ok(el.children[0].children[0].classList.contains("summary-chevron"));
+  }
+  assert.deepEqual(
+    drawerSections.map((el) => [el.dataset.section, el.getAttribute("open") !== null]),
+    [
+      ["error", true],
+      ["meta", true],
+      ["diagnostics", true],
+      ["prompt", true],
+      ["response", true],
+      ["tools", true],
+      ["capabilities", true],
+      ["input_size", true],
+      ["thinking", false],
+      ["raw_contexts", false],
+    ]
+  );
+
+  // Simulate collapsing meta and expanding raw_contexts before toggling language
+  delete drawerSections[1].attributes.open;
+  drawerSections[9].setAttribute("open", "");
+
   const fetchCountBeforeToggle = enBoot.fetchLog.length;
 
   // Toggle EN -> ZH via #lang-btn click: ZERO extra fetch() calls!
@@ -1608,6 +1651,32 @@ const flushMicrotasks = async () => {
   assert.ok(collectAllText(enBoot.byId.get("calls-tbody")).includes("42"));
   assert.ok(enBoot.byId.get("pagination-info").textContent.includes("显示第"));
   assert.ok(enBoot.byId.get("page-indicator").textContent.includes("第 1 / 1 页"));
+  const zhSections = enBoot.byId.get("drawer-body").children;
+  assert.deepEqual(
+    zhSections.map((el) => el.children[0].children[0].textContent),
+    [
+      "错误与 stderr",
+      "元数据",
+      "进程与耗时",
+      "发送 Prompt (5 字符)",
+      "最终回复与过渡句 (0 字符)",
+      "工具与 MCP 调用轨迹",
+      "权限与能力",
+      "输入大小",
+      "思考过程",
+      "原始 AstrBot 上下文",
+    ]
+  );
+  assert.equal(
+    zhSections[1].getAttribute("open"),
+    null,
+    "collapsed state should survive language toggle"
+  );
+  assert.equal(
+    zhSections[9].getAttribute("open"),
+    "",
+    "expanded state should survive language toggle"
+  );
   const drawerZhText = collectAllText(enBoot.byId.get("drawer-body"));
   assert.ok(drawerZhText.includes("元数据"));
   assert.ok(drawerZhText.includes("进程与耗时"));
@@ -1659,6 +1728,14 @@ const flushMicrotasks = async () => {
     error_message: "search_init · revision=42", model: "demo"
   }});
   await flushMicrotasks();
+  assert.deepEqual(
+    enBoot.byId.get("drawer-body").children.map((el) => el.dataset.section),
+    ["blocked", "meta", "capabilities"]
+  );
+  for (const el of enBoot.byId.get("drawer-body").children) {
+    assert.equal(el.tagName, "DETAILS");
+    assert.equal(el.getAttribute("open"), "");
+  }
   const blockedDetail = collectAllText(enBoot.byId.get("drawer-body"));
   assert.ok(blockedDetail.includes("No chat content was sent"));
   assert.ok(blockedDetail.includes("revision=42"));
@@ -1672,16 +1749,1625 @@ const flushMicrotasks = async () => {
 });
 """
 
-    proc = subprocess.run(
-        [node, "-e", harness],
-        capture_output=True,
-        text=True,
-        env={
-            **os.environ,
-            "UI_HEAD_SCRIPT": head_script,
-            "UI_MAIN_SCRIPT": main_script,
-            "UI_HTML_NODES": json.dumps(parser.nodes),
-            "UI_HTML_I18N_KEYS": json.dumps(sorted(html_i18n_keys)),
+    _run_ui_harness(
+        node,
+        harness,
+        {
+            "headScript": head_script,
+            "mainScript": main_script,
+            "htmlNodes": parser.nodes,
+            "htmlI18nKeys": sorted(html_i18n_keys),
         },
     )
-    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+
+
+def _run_observatory_ui_node_test(test_body: str) -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node executable not available")
+
+    html = _UI_HTML_PATH.read_text(encoding="utf-8")
+    scripts = _extract_ui_scripts()
+    assert len(scripts) == 2
+    head_script, main_script = scripts
+
+    parser = _UiHtmlExtractor()
+    parser.feed(html)
+    parser.close()
+
+    shared_harness = r"""
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+
+const { headScript, mainScript, htmlNodes } = fixtures;
+
+class FakeNode {
+  constructor(tag) {
+    this.tagName = String(tag || "div").toUpperCase();
+    this.children = [];
+    this.attributes = {};
+    this.dataset = {};
+    this.listeners = {};
+    this.value = "";
+    this.hidden = false;
+    this.disabled = false;
+    this.options = [];
+    this.style = {};
+    this.focused = false;
+    this.scrollIntoViewCalls = 0;
+    this._textContent = "";
+    this._classes = new Set();
+    const self = this;
+    this.classList = {
+      add(...cls) { for (const c of cls) if (c) self._classes.add(c); },
+      remove(...cls) { for (const c of cls) self._classes.delete(c); },
+      contains(c) { return self._classes.has(c); },
+      toggle(c, force) {
+        if (force === undefined) {
+          if (self._classes.has(c)) { self._classes.delete(c); return false; }
+          self._classes.add(c); return true;
+        }
+        if (force) self._classes.add(c); else self._classes.delete(c);
+        return Boolean(force);
+      },
+    };
+  }
+  get className() { return Array.from(this._classes).join(" "); }
+  set className(val) {
+    this._classes = new Set(String(val || "").split(/\s+/).filter(Boolean));
+  }
+  get firstChild() { return this.children[0] || null; }
+  get textContent() { return this._textContent; }
+  set textContent(v) { this._textContent = String(v ?? ""); }
+  focus() { this.focused = true; }
+  scrollIntoView() { this.scrollIntoViewCalls += 1; }
+  appendChild(child) {
+    this.children.push(child);
+    if (this.tagName === "SELECT" && child.tagName === "OPTION") {
+      this.options.push(child);
+    }
+    return child;
+  }
+  removeChild(child) {
+    const idx = this.children.indexOf(child);
+    if (idx >= 0) this.children.splice(idx, 1);
+    if (this.tagName === "SELECT") {
+      const oIdx = this.options.indexOf(child);
+      if (oIdx >= 0) this.options.splice(oIdx, 1);
+    }
+    return child;
+  }
+  setAttribute(k, v) {
+    this.attributes[k] = String(v);
+    if (k === "value") this.value = String(v);
+    if (k === "hidden") this.hidden = true;
+  }
+  getAttribute(k) {
+    return Object.prototype.hasOwnProperty.call(this.attributes, k)
+      ? this.attributes[k]
+      : null;
+  }
+  addEventListener(type, fn) {
+    (this.listeners[type] ||= []).push(fn);
+  }
+  dispatch(type, ev = {}) {
+    for (const fn of this.listeners[type] || []) {
+      fn({ target: this, preventDefault() {}, stopPropagation() {}, ...ev });
+    }
+  }
+  querySelectorAll(sel) {
+    const out = [];
+    const attrMatch = sel.match(/^\[([^\]]+)\]$/);
+    const classMatch = sel.match(/^\.([a-zA-Z0-9_-]+)$/);
+    const walk = (node) => {
+      for (const ch of node.children) {
+        if (attrMatch) {
+          if (ch.getAttribute(attrMatch[1]) !== null) out.push(ch);
+        } else if (classMatch) {
+          if (ch.classList.contains(classMatch[1])) out.push(ch);
+        } else if (ch.tagName.toLowerCase() === sel.toLowerCase()) {
+          out.push(ch);
+        }
+        walk(ch);
+      }
+    };
+    walk(this);
+    return out;
+  }
+}
+
+function collectAllText(node) {
+  const parts = [];
+  if (node._textContent) parts.push(node._textContent);
+  for (const ch of node.children) {
+    parts.push(collectAllText(ch));
+  }
+  return parts.filter(Boolean).join(" | ");
+}
+
+function findNodes(root, predicate) {
+  const out = [];
+  const walk = (node) => {
+    if (predicate(node)) out.push(node);
+    for (const ch of node.children) walk(ch);
+  };
+  walk(root);
+  return out;
+}
+
+async function flushMicrotasks() {
+  for (let i = 0; i < 12; i++) {
+    await Promise.resolve();
+  }
+}
+
+function createEnv({ navigatorLanguage = "en-US", initialStorage = {} } = {}) {
+  const storage = { ...initialStorage };
+  const byId = new Map();
+  const allStaticNodes = [];
+  const docRoot = new FakeNode("html");
+  const body = new FakeNode("body");
+
+  for (const spec of htmlNodes) {
+    const node = new FakeNode(spec.tag);
+    for (const [k, v] of Object.entries(spec.attrs)) {
+      if (k === "class") {
+        node.className = v;
+      } else {
+        node.setAttribute(k, v);
+      }
+      if (k.startsWith("data-")) {
+        const camel = k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+        node.dataset[camel] = v;
+      }
+    }
+    if (spec.text && spec.text.trim()) {
+      node.textContent = spec.text.trim();
+    }
+    if (spec.id) {
+      byId.set(spec.id, node);
+    }
+    if (spec.tag === "option" && spec.parent_select_id && byId.has(spec.parent_select_id)) {
+      const selectEl = byId.get(spec.parent_select_id);
+      selectEl.appendChild(node);
+      if (Object.prototype.hasOwnProperty.call(spec.attrs, "selected")) {
+        selectEl.value = node.value;
+      }
+    }
+    allStaticNodes.push(node);
+  }
+
+  const docListeners = {};
+  const scrollLog = [];
+  const origScroll = FakeNode.prototype.scrollIntoView;
+  FakeNode.prototype.scrollIntoView = function () {
+    scrollLog.push(this);
+    return origScroll.call(this);
+  };
+
+  const fakeDocument = {
+    hidden: false,
+    title: "",
+    documentElement: docRoot,
+    body,
+    getElementById(id) { return byId.get(id) || null; },
+    querySelectorAll(sel) {
+      const attrMatch = sel.match(/^\[([^\]]+)\]$/);
+      if (attrMatch) {
+        return allStaticNodes.filter((n) => n.getAttribute(attrMatch[1]) !== null);
+      }
+      return [];
+    },
+    createElement(tag) { return new FakeNode(tag); },
+    createElementNS(_ns, tag) { return new FakeNode(tag); },
+    createTextNode(txt) {
+      const n = new FakeNode("#text");
+      n.textContent = txt;
+      return n;
+    },
+    addEventListener(type, fn) { (docListeners[type] ||= []).push(fn); },
+    dispatch(type, ev = {}) {
+      for (const fn of docListeners[type] || []) {
+        fn({ preventDefault() {}, stopPropagation() {}, ...ev });
+      }
+    },
+  };
+
+  let nextTimerId = 1;
+  const intervals = new Map();
+  const timeouts = new Map();
+  const fetchLog = [];
+
+  function fakeFetch(url, opts = {}) {
+    const signal = opts.signal;
+    const entry = { url, signal, aborted: false, settled: false };
+    fetchLog.push(entry);
+    if (signal) {
+      signal.addEventListener("abort", () => { entry.aborted = true; });
+    }
+    return new Promise((resolve, reject) => {
+      entry.resolveJson = (data, status = 200) => {
+        if (entry.settled) return;
+        entry.settled = true;
+        resolve({
+          ok: status >= 200 && status < 300,
+          status,
+          async json() { return data; },
+        });
+      };
+      entry.rejectNetwork = (message = "network down") => {
+        if (entry.settled) return;
+        entry.settled = true;
+        reject(new Error(message));
+      };
+      if (signal) {
+        signal.addEventListener("abort", () => {
+          if (entry.settled) return;
+          entry.settled = true;
+          const err = new Error("Aborted");
+          err.name = "AbortError";
+          reject(err);
+        });
+      }
+    });
+  }
+
+  const ctx = vm.createContext({
+    document: fakeDocument,
+    Node: FakeNode,
+    AbortController,
+    URLSearchParams,
+    fetch: fakeFetch,
+    navigator: { language: navigatorLanguage },
+    localStorage: {
+      getItem(k) {
+        return Object.prototype.hasOwnProperty.call(storage, k) ? storage[k] : null;
+      },
+      setItem(k, v) { storage[k] = String(v); },
+    },
+    setInterval(fn, ms) {
+      const id = nextTimerId++;
+      intervals.set(id, { fn, ms });
+      return id;
+    },
+    clearInterval(id) { intervals.delete(id); },
+    setTimeout(fn, ms) {
+      const id = nextTimerId++;
+      timeouts.set(id, { fn, ms });
+      return id;
+    },
+    clearTimeout(id) { timeouts.delete(id); },
+    console,
+    Date,
+    Math,
+    Number,
+    String,
+    Array,
+    Object,
+    Map,
+    Set,
+    Boolean,
+    Promise,
+    Error,
+    JSON,
+    encodeURIComponent,
+  });
+
+  vm.runInContext(headScript, ctx);
+  vm.runInContext(mainScript, ctx);
+
+  return {
+    ctx,
+    doc: fakeDocument,
+    byId,
+    storage,
+    fetchLog,
+    scrollLog,
+    intervals,
+    timeouts,
+    flushTimeouts() {
+      const entries = Array.from(timeouts.entries());
+      timeouts.clear();
+      for (const [, tObj] of entries) tObj.fn();
+    },
+    tickIntervals() {
+      for (const [, iObj] of Array.from(intervals.entries())) iObj.fn();
+    },
+  };
+}
+"""
+    footer = "\n})().catch((err) => {\n  console.error(err);\n  process.exit(1);\n});\n"
+    full_script = shared_harness + "\n(async () => {\n" + test_body + footer
+    _run_ui_harness(
+        node,
+        full_script,
+        {"headScript": head_script, "mainScript": main_script, "htmlNodes": parser.nodes},
+    )
+
+
+def test_ui_observatory_tabs_and_processes_f1() -> None:
+    _run_observatory_ui_node_test(
+        r"""
+const env = createEnv({ navigatorLanguage: "en-US" });
+const tabCalls = env.byId.get("tab-calls");
+const tabProc = env.byId.get("tab-processes");
+const tabSess = env.byId.get("tab-sessions");
+const panelCalls = env.byId.get("panel-calls");
+const panelProc = env.byId.get("panel-processes");
+const panelSess = env.byId.get("panel-sessions");
+
+// Default tab is Calls; other two panels are hidden
+assert.equal(tabCalls.getAttribute("aria-selected"), "true");
+assert.equal(tabProc.getAttribute("aria-selected"), "false");
+assert.equal(tabSess.getAttribute("aria-selected"), "false");
+assert.equal(panelCalls.hidden, false);
+assert.equal(panelProc.hidden, true);
+assert.equal(panelSess.hidden, true);
+
+// Boot on Calls fires /api/status + /api/calls
+assert.equal(env.fetchLog.length, 2);
+assert.ok(env.fetchLog[0].url.startsWith("/api/status?window=24h"));
+assert.ok(env.fetchLog[1].url.startsWith("/api/calls?"));
+
+// Switching to Processes mid-refresh aborts Calls fetches and only fetches /api/status
+tabProc.dispatch("click");
+assert.equal(env.fetchLog[0].aborted, true, "calls status must abort on tab switch");
+assert.equal(env.fetchLog[1].aborted, true, "calls list must abort on tab switch");
+assert.equal(env.fetchLog.length, 3, "Processes tab must fetch only /api/status");
+assert.ok(env.fetchLog[2].url.startsWith("/api/status?"));
+assert.equal(panelCalls.hidden, true);
+assert.equal(panelProc.hidden, false);
+assert.equal(tabProc.getAttribute("aria-selected"), "true");
+
+// Cover standby states: positive (2/1), explicit zero (0/0), unknown (missing)
+env.fetchLog[2].resolveJson({
+  ok: true,
+  started_at: "2026-01-01T00:00:00Z",
+  providers: [
+    {
+      id: "agy-chat",
+      model: "gemini-4-hydrogen-low",
+      pool: {
+        warm_count: 1,
+        standby: { ready: 2, starting: 1 },
+        warm_sessions: [
+          {
+            provider_id: "agy-chat",
+            session_tail: "***123456",
+            pid: 40600,
+            agy_cid_prefix: "ab12cd34",
+            num_turns: 1,
+            idle_seconds: 16.2,
+            alive: true,
+          },
+        ],
+        circuit_breaker: {
+          open: false, remaining_seconds: 0, reason: "", kind: null,
+        },
+      },
+    },
+    {
+      id: "agy-zero",
+      model: "gemini-4-flash",
+      pool: {
+        warm_count: 0,
+        standby: { ready: 0, starting: 0 },
+        warm_sessions: [],
+        circuit_breaker: { open: true, remaining_seconds: 9.5, reason: "quota" },
+      },
+    },
+    {
+      id: "agy-unknown",
+      model: "gemini-4-pro",
+      pool: {
+        warm_count: 0,
+        warm_sessions: [],
+        circuit_breaker: { open: false, remaining_seconds: 0, reason: "" },
+      },
+    },
+  ],
+});
+await flushMicrotasks();
+
+assert.ok(env.byId.get("pool-snapshot-time").textContent.includes("Snapshot updated"));
+assert.ok(env.byId.get("server-info").textContent.includes("Started 2026-01-01T00:00:00Z"));
+assert.equal(env.byId.get("proc-stat-providers").textContent, "3");
+assert.equal(env.byId.get("proc-stat-warm").textContent, "1");
+assert.equal(env.byId.get("proc-stat-standby").textContent, "2 / 1");
+assert.equal(env.byId.get("proc-stat-breakers").textContent, "1");
+
+const cards = env.byId.get("pool-grid").children;
+assert.equal(cards.length, 3);
+assert.ok(collectAllText(cards[0]).includes("Standby Ready | 2"));
+assert.ok(collectAllText(cards[0]).includes("Starting | 1"));
+assert.ok(collectAllText(cards[1]).includes("Standby Ready | 0"));
+assert.ok(collectAllText(cards[1]).includes("Starting | 0"));
+assert.ok(!collectAllText(cards[1]).includes("Unknown"));
+assert.ok(collectAllText(cards[2]).includes("Unknown"));
+
+// Strictly read-only: only expand-warm-sessions toggle button exists inside pool-grid
+const buttonsInPool = findNodes(env.byId.get("pool-grid"), (n) => n.tagName === "BUTTON");
+assert.equal(buttonsInPool.length, 1);
+assert.ok(buttonsInPool[0].classList.contains("sessions-toggle"));
+
+// Expand agy-chat warm sessions and verify expanded state survives refresh
+buttonsInPool[0].dispatch("click");
+assert.ok(collectAllText(env.byId.get("pool-grid")).includes("sess:***123456"));
+assert.ok(collectAllText(env.byId.get("pool-grid")).includes("pid:40600"));
+assert.ok(collectAllText(env.byId.get("pool-grid")).includes("alive"));
+
+// Auto-refresh on Processes only fetches /api/status
+env.tickIntervals();
+assert.equal(env.fetchLog.length, 4);
+assert.ok(env.fetchLog[3].url.startsWith("/api/status?"));
+
+// Manual refresh while auto-refresh is in-flight wins and aborts slow auto-refresh
+env.byId.get("refresh-btn").dispatch("click");
+assert.equal(env.fetchLog[3].aborted, true);
+assert.equal(env.fetchLog.length, 5);
+env.fetchLog[4].resolveJson({
+  ok: true,
+  started_at: "2026-01-01T00:00:00Z",
+  providers: [
+    {
+      id: "agy-chat",
+      model: "gemini-4-hydrogen-low",
+      pool: {
+        warm_count: 1,
+        standby: { ready: 2, starting: 1 },
+        warm_sessions: [
+          {
+            session_tail: "***123456",
+            pid: 40600,
+            agy_cid_prefix: "ab12cd34",
+            num_turns: 2,
+            idle_seconds: 5.0,
+            alive: true,
+          },
+        ],
+        circuit_breaker: { open: false, remaining_seconds: 0, reason: "" },
+      },
+    },
+  ],
+});
+await flushMicrotasks();
+assert.ok(
+  collectAllText(env.byId.get("pool-grid")).includes("turns:2"),
+  "expanded state must persist across refresh"
+);
+
+// Unchanged auto-refresh preserves existing DOM nodes (no focus theft)
+const toggleBeforeSamePoll = findNodes(
+  env.byId.get("pool-grid"),
+  (n) => n.tagName === "BUTTON"
+)[0];
+env.tickIntervals();
+env.fetchLog.at(-1).resolveJson({
+  ok: true,
+  started_at: "2026-01-01T00:00:00Z",
+  providers: [
+    {
+      id: "agy-chat",
+      model: "gemini-4-hydrogen-low",
+      pool: {
+        warm_count: 1,
+        standby: { ready: 2, starting: 1 },
+        warm_sessions: [
+          {
+            session_tail: "***123456",
+            pid: 40600,
+            agy_cid_prefix: "ab12cd34",
+            num_turns: 2,
+            idle_seconds: 5.0,
+            alive: true,
+          },
+        ],
+        circuit_breaker: { open: false, remaining_seconds: 0, reason: "" },
+      },
+    },
+  ],
+});
+await flushMicrotasks();
+const toggleAfterSamePoll = findNodes(
+  env.byId.get("pool-grid"),
+  (n) => n.tagName === "BUTTON"
+)[0];
+assert.equal(
+  toggleAfterSamePoll,
+  toggleBeforeSamePoll,
+  "unchanged auto-refresh must not recreate DOM nodes or steal focus"
+);
+
+// Failure after existing snapshot shows stale notice and Retry button without wiping cards
+env.byId.get("refresh-btn").dispatch("click");
+env.fetchLog.at(-1).rejectNetwork("timeout");
+await flushMicrotasks();
+assert.equal(env.byId.get("processes-banner").hidden, false);
+assert.ok(collectAllText(env.byId.get("processes-banner")).includes("stale"));
+assert.ok(env.byId.get("pool-snapshot-time").textContent.includes("Stale snapshot"));
+assert.ok(collectAllText(env.byId.get("pool-grid")).includes("agy-chat"));
+
+// A partial snapshot must not present an absent metric as zero or healthy.
+env.byId.get("refresh-btn").dispatch("click");
+env.fetchLog.at(-1).resolveJson({providers: [{id: "partial", pool: {standby: {ready: 0}}}]});
+await flushMicrotasks();
+assert.equal(env.byId.get("proc-stat-standby").textContent, "0 / —");
+assert.equal(env.byId.get("proc-stat-warm").textContent, "—");
+assert.equal(env.byId.get("proc-stat-breakers").textContent, "—");
+env.byId.get("refresh-btn").dispatch("click");
+env.fetchLog.at(-1).rejectNetwork("timeout");
+await flushMicrotasks();
+
+// Retry with empty providers covers state #4 (no providers)
+const retryBtn = findNodes(
+  env.byId.get("processes-banner"),
+  (n) => n.tagName === "BUTTON"
+)[0];
+retryBtn.dispatch("click");
+env.fetchLog.at(-1).resolveJson({
+  ok: true, started_at: "2026-01-01T00:00:00Z", providers: [],
+});
+await flushMicrotasks();
+assert.equal(env.byId.get("processes-banner").hidden, true);
+assert.equal(env.byId.get("proc-stat-providers").textContent, "0");
+assert.ok(collectAllText(env.byId.get("pool-grid")).includes("No managed AGY providers"));
+
+// Switching language re-renders Processes without extra fetches
+const fetchesBeforeLang = env.fetchLog.length;
+env.byId.get("lang-btn").dispatch("click");
+assert.equal(env.fetchLog.length, fetchesBeforeLang);
+assert.ok(collectAllText(env.byId.get("pool-grid")).includes("暂无受管的 AGY 服务商"));
+assert.ok(env.byId.get("pool-snapshot-time").textContent.includes("快照更新于"));
+
+// Hidden page pauses polling
+env.doc.hidden = true;
+env.doc.dispatch("visibilitychange");
+assert.equal(env.intervals.size, 0);
+env.doc.hidden = false;
+env.doc.dispatch("visibilitychange");
+assert.equal(env.intervals.size, 1);
+
+// WAI-ARIA keyboard tab navigation: ArrowRight, Home, ArrowLeft
+tabProc.dispatch("keydown", { key: "ArrowRight" });
+assert.equal(tabSess.getAttribute("aria-selected"), "true");
+assert.equal(tabSess.focused, true);
+assert.equal(panelSess.hidden, false);
+// Server info must NOT reuse Processes' "更新于 HH:MM:SS" while Sessions is loading
+assert.ok(!env.byId.get("server-info").textContent.includes("更新于"));
+
+tabSess.dispatch("keydown", { key: "Home" });
+assert.equal(tabCalls.getAttribute("aria-selected"), "true");
+assert.equal(tabCalls.focused, true);
+
+tabCalls.dispatch("keydown", { key: "ArrowLeft" });
+assert.equal(tabSess.getAttribute("aria-selected"), "true");
+"""
+    )
+
+
+def test_ui_observatory_sessions_index_and_timeline_f2() -> None:
+    _run_observatory_ui_node_test(
+        r"""
+const env = createEnv({ navigatorLanguage: "en-US" });
+const tabSess = env.byId.get("tab-sessions");
+
+// Switch directly to Sessions (aborts Calls boot fetches; only fetches /api/sessions)
+tabSess.dispatch("click");
+const firstSessReq = env.fetchLog.at(-1);
+assert.ok(firstSessReq.url.startsWith("/api/sessions?"));
+assert.ok(!firstSessReq.url.includes("window="));
+
+// 1. Legacy backend 404 shows unavailable notice only on Sessions
+firstSessReq.resolveJson({ error: "not_found" }, 404);
+await flushMicrotasks();
+assert.equal(env.byId.get("sessions-unavailable").hidden, false);
+assert.equal(env.byId.get("sessions-workspace").hidden, true);
+assert.equal(env.byId.get("server-info").textContent, "Session Tracking Unavailable");
+const unavailTitleNode = env.doc
+  .querySelectorAll("[data-i18n]")
+  .find((n) => n.getAttribute("data-i18n") === "sessions_unavailable_title");
+assert.equal(unavailTitleNode.textContent, "Session Tracking Unavailable");
+
+// 2. Retry succeeds with empty DB (never recorded)
+env.byId.get("sessions-unavailable-retry").dispatch("click");
+env.fetchLog.at(-1).resolveJson({
+  items: [], total: 0, limit: 50, offset: 0, filters: { providers: [] },
+});
+await flushMicrotasks();
+assert.equal(env.byId.get("sessions-unavailable").hidden, true);
+assert.equal(env.byId.get("sessions-workspace").hidden, false);
+assert.ok(
+  collectAllText(env.byId.get("sessions-list-state")).includes(
+    "No warm session events recorded yet"
+  )
+);
+
+// 3. Populate Spec §4.2 index with 2 sessions (including uninstalled historical provider)
+env.byId.get("refresh-btn").dispatch("click");
+env.fetchLog.at(-1).resolveJson({
+  items: [
+    {
+      session_ref: "11111111111111111111111111111111",
+      provider_id: "agy-chat",
+      session_tail: "***123456",
+      latest: { seq: 103, created_at: 1767254400, kind: "prewarmed", reason: null },
+    },
+    {
+      session_ref: "22222222222222222222222222222222",
+      provider_id: "legacy-removed-provider-with-very-long-identifier",
+      session_tail: "***999999",
+      latest: { seq: 88, created_at: 1767240000, kind: "retired", reason: "capacity" },
+    },
+  ],
+  total: 60,
+  limit: 50,
+  offset: 0,
+  filters: {
+    providers: ["agy-chat", "legacy-removed-provider-with-very-long-identifier"],
+  },
+});
+await flushMicrotasks();
+
+// Index displays "Latest event" label (never claims Online), auto-selects first session
+const listText = collectAllText(env.byId.get("sessions-list"));
+assert.ok(listText.includes("Latest event"));
+assert.ok(!listText.includes("Online"));
+assert.ok(listText.includes("Capacity eviction"));
+assert.equal(env.byId.get("sessions-filter-provider").options.length, 3);
+assert.equal(env.byId.get("sessions-prev-page").disabled, true);
+assert.equal(env.byId.get("sessions-next-page").disabled, false);
+
+// Auto-selected session 1111... triggered timeline fetch
+const tlReqA = env.fetchLog.at(-1);
+assert.equal(
+  tlReqA.url,
+  "/api/sessions/11111111111111111111111111111111/events?limit=50"
+);
+
+// 4. Rapid A -> B switch: click B before A resolves; A aborts & must not overwrite B
+const sessionButtons = env.byId.get("sessions-list").children;
+sessionButtons[1].dispatch("click");
+assert.equal(tlReqA.aborted, true);
+assert.equal(
+  env.byId.get("sessions-split").classList.contains("mobile-detail-open"),
+  true
+);
+const tlReqB = env.fetchLog.at(-1);
+assert.equal(
+  tlReqB.url,
+  "/api/sessions/22222222222222222222222222222222/events?limit=50"
+);
+
+tlReqB.resolveJson({
+  session: {
+    session_ref: "22222222222222222222222222222222",
+    provider_id: "legacy-removed-provider-with-very-long-identifier",
+    session_tail: "***999999",
+  },
+  items: [
+    {
+      seq: 88,
+      created_at: 1767240000,
+      kind: "retired",
+      generation: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      pid: null,
+      turns: null,
+      idle_seconds: 0,
+      reason: "capacity",
+      warm_reason: null,
+      standby: null,
+      call: null,
+    },
+    {
+      seq: 87,
+      created_at: 1767239900,
+      kind: "future_unknown_kind",
+      generation: "ffffffffffffffffffffffffffffffff",
+      pid: 9999,
+      turns: 0,
+      idle_seconds: null,
+      reason: null,
+      warm_reason: "<b>raw_warm</b>",
+      standby: "future_pool_state",
+      call: null,
+    },
+  ],
+  next_before_seq: null,
+});
+await flushMicrotasks();
+
+// Verify B is displayed with 0 vs null, unknown enum fallback, literal text rendering
+const tlBText = collectAllText(env.byId.get("timeline-body"));
+assert.ok(tlBText.includes("Capacity eviction"));
+assert.ok(tlBText.includes("Idle time: | 0s"), "idle_seconds=0 must render 0s");
+assert.ok(tlBText.includes("PID: | —"), "pid=null must render —");
+assert.ok(tlBText.includes("Turns: | —"), "turns=null must render —");
+assert.ok(tlBText.includes("Turns: | 0"), "turns=0 must render 0");
+assert.ok(tlBText.includes("Other event (future_unknown_kind)"));
+assert.ok(tlBText.includes("Unknown (<b>raw_warm</b>)"));
+assert.ok(tlBText.includes("Unknown (future_pool_state)"));
+
+// Narrow-screen back button returns from detail to list
+env.byId.get("sessions-mobile-back").dispatch("click");
+assert.equal(
+  env.byId.get("sessions-split").classList.contains("mobile-detail-open"),
+  false
+);
+
+// 5. Select session A (Spec §4.3) with Load Older + seq dedupe + freeze + new events
+sessionButtons[0].dispatch("click");
+env.fetchLog.at(-1).resolveJson({
+  session: {
+    session_ref: "11111111111111111111111111111111",
+    provider_id: "agy-chat",
+    session_tail: "***123456",
+  },
+  items: [
+    {
+      seq: 103,
+      created_at: 1767254400,
+      kind: "prewarmed",
+      generation: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      pid: 40600,
+      turns: 0,
+      idle_seconds: null,
+      reason: null,
+      warm_reason: "no_warm_session",
+      standby: "hit",
+      call: { id: "cccccccccccccccccccccccccccccccc", seq: 302, status: "success" },
+    },
+    {
+      seq: 102,
+      created_at: 1767247200,
+      kind: "retired",
+      generation: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      pid: 38124,
+      turns: 8,
+      idle_seconds: 7200,
+      reason: "idle_timeout",
+      warm_reason: null,
+      standby: null,
+      call: null,
+    },
+  ],
+  next_before_seq: 102,
+});
+await flushMicrotasks();
+
+const tlAText = collectAllText(env.byId.get("timeline-body"));
+assert.ok(tlAText.includes("Prewarmed"));
+assert.ok(tlAText.includes("Reuse check | no_warm_session"));
+assert.ok(tlAText.includes("Standby pool | Claimed, refill requested"));
+assert.ok(tlAText.includes("Retirement reason | Idle timeout"));
+assert.ok(tlAText.includes("2h (7200s)"));
+assert.ok(tlAText.includes("View Call #302"));
+
+// Click Load older -> sends before_seq=102, dedupes seq 102, keeps strict seq DESC
+const loadOlderBtn = findNodes(
+  env.byId.get("timeline-footer"),
+  (n) => n.tagName === "BUTTON"
+)[0];
+assert.ok(loadOlderBtn);
+loadOlderBtn.dispatch("click");
+assert.equal(
+  env.fetchLog.at(-1).url,
+  "/api/sessions/11111111111111111111111111111111/events?limit=50&before_seq=102"
+);
+const olderRequest = env.fetchLog.at(-1);
+env.tickIntervals();
+const refreshIndex = env.fetchLog.at(-1);
+assert.ok(refreshIndex.url.startsWith("/api/sessions?"));
+refreshIndex.resolveJson({
+  items: [{session_ref: "11111111111111111111111111111111", latest: {seq: 103}}],
+  total: 60, limit: 50, offset: 0,
+});
+await flushMicrotasks();
+assert.equal(env.fetchLog.at(-1), refreshIndex, "poll must not replace a pending history page");
+olderRequest.resolveJson({
+  session: {
+    session_ref: "11111111111111111111111111111111",
+    provider_id: "agy-chat",
+    session_tail: "***123456",
+  },
+  items: [
+    // Duplicate seq 102 + out-of-order clock on 101 to verify seq dedupe & order
+    {
+      seq: 102, created_at: 1767247200, kind: "retired",
+      generation: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", pid: 38124, turns: 8,
+      idle_seconds: 7200, reason: "idle_timeout", warm_reason: null,
+      standby: null, call: null,
+    },
+    {
+      seq: 101, created_at: 1767299999, kind: "warm_hit",
+      generation: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", pid: 38124, turns: 7,
+      idle_seconds: null, reason: null, warm_reason: null, standby: "warm",
+      call: { id: "dddddddddddddddddddddddddddddddd", seq: 301, status: "success" },
+    },
+  ],
+  next_before_seq: null,
+});
+await flushMicrotasks();
+
+const cardsA = findNodes(env.byId.get("timeline-body"), (n) => n.tagName === "ARTICLE");
+assert.deepEqual(cardsA.map((c) => c.dataset.seq), ["103", "102", "101"]);
+
+// Auto-refresh while browsing history does NOT overwrite /events; flags new events
+const fetchesBeforeAuto = env.fetchLog.length;
+env.tickIntervals();
+assert.equal(env.fetchLog.length, fetchesBeforeAuto + 1);
+assert.ok(env.fetchLog.at(-1).url.startsWith("/api/sessions?"));
+env.fetchLog.at(-1).resolveJson({
+  items: [
+    {
+      session_ref: "11111111111111111111111111111111",
+      provider_id: "agy-chat",
+      session_tail: "***123456",
+      latest: { seq: 106, created_at: 1767260000, kind: "warm_hit", reason: null },
+    },
+  ],
+  total: 60,
+  limit: 50,
+  offset: 0,
+  filters: { providers: ["agy-chat"] },
+});
+await flushMicrotasks();
+assert.equal(
+  env.fetchLog.length,
+  fetchesBeforeAuto + 1,
+  "frozen timeline must not auto-fetch /events"
+);
+assert.ok(collectAllText(env.byId.get("timeline-banners")).includes("latest #106"));
+
+// Click Back to latest -> fetches fresh /events without cursor
+const backLatestBtn = findNodes(
+  env.byId.get("timeline-banners"),
+  (n) => n.tagName === "BUTTON"
+)[0];
+backLatestBtn.dispatch("click");
+assert.equal(
+  env.fetchLog.at(-1).url,
+  "/api/sessions/11111111111111111111111111111111/events?limit=50"
+);
+env.fetchLog.at(-1).resolveJson({
+  session: {
+    session_ref: "11111111111111111111111111111111",
+    provider_id: "agy-chat",
+    session_tail: "***123456",
+  },
+  items: [
+    {
+      seq: 106, created_at: 1767260000, kind: "warm_hit", generation: "bbbbbbbb",
+      pid: 40600, turns: 1, idle_seconds: null, reason: null, warm_reason: null,
+      standby: "warm", call: null,
+    },
+  ],
+  next_before_seq: null,
+});
+await flushMicrotasks();
+assert.equal(env.byId.get("timeline-banners").children.length, 0);
+
+// Unchanged auto-refresh on Sessions keeps exact DOM nodes intact (no focus loss)
+const sessItemBeforeSamePoll = env.byId.get("sessions-list").children[0];
+const tlCardBeforeSamePoll = findNodes(
+  env.byId.get("timeline-body"),
+  (n) => n.tagName === "ARTICLE"
+)[0];
+env.tickIntervals();
+env.fetchLog.at(-1).resolveJson({
+  items: [
+    {
+      session_ref: "11111111111111111111111111111111",
+      provider_id: "agy-chat",
+      session_tail: "***123456",
+      latest: { seq: 106, created_at: 1767260000, kind: "warm_hit", reason: null },
+    },
+  ],
+  total: 60,
+  limit: 50,
+  offset: 0,
+  filters: { providers: ["agy-chat"] },
+});
+await flushMicrotasks();
+env.fetchLog.at(-1).resolveJson({
+  session: {
+    session_ref: "11111111111111111111111111111111",
+    provider_id: "agy-chat",
+    session_tail: "***123456",
+  },
+  items: [
+    {
+      seq: 106, created_at: 1767260000, kind: "warm_hit", generation: "bbbbbbbb",
+      pid: 40600, turns: 1, idle_seconds: null, reason: null, warm_reason: null,
+      standby: "warm", call: null,
+    },
+  ],
+  next_before_seq: null,
+});
+await flushMicrotasks();
+assert.equal(env.byId.get("sessions-list").children[0], sessItemBeforeSamePoll);
+assert.equal(
+  findNodes(env.byId.get("timeline-body"), (n) => n.tagName === "ARTICLE")[0],
+  tlCardBeforeSamePoll
+);
+
+// 6. Index pagination (Next -> offset=50) and transient failure -> stale banner + retry
+env.byId.get("sessions-next-page").dispatch("click");
+assert.ok(env.fetchLog.at(-1).url.includes("offset=50"));
+env.fetchLog.at(-1).rejectNetwork("temporary failure");
+await flushMicrotasks();
+assert.equal(env.byId.get("sessions-index-banner").hidden, false);
+assert.ok(collectAllText(env.byId.get("sessions-index-banner")).includes("stale"));
+
+// 7. Search with special characters + filtered empty clears right timeline cleanly
+env.byId.get("sessions-filter-q").value = "***123&a=1";
+env.byId.get("sessions-filter-q").dispatch("input");
+env.flushTimeouts();
+assert.ok(
+  env.fetchLog.at(-1).url.includes("q=***123%26a%3D1")
+  || env.fetchLog.at(-1).url.includes("q=%2A%2A%2A123%26a%3D1")
+);
+env.fetchLog.at(-1).resolveJson({
+  items: [], total: 0, limit: 50, offset: 0, filters: { providers: ["agy-chat"] },
+});
+await flushMicrotasks();
+assert.ok(collectAllText(env.byId.get("sessions-list-state")).includes("No sessions match"));
+assert.ok(collectAllText(env.byId.get("timeline-body")).includes("Select a session"));
+
+// 8. Bilingual toggle re-renders Sessions with ZERO extra fetches
+const fetchesBeforeLang = env.fetchLog.length;
+env.byId.get("lang-btn").dispatch("click");
+assert.equal(env.fetchLog.length, fetchesBeforeLang);
+assert.ok(
+  collectAllText(env.byId.get("sessions-list-state")).includes(
+    "没有符合当前筛选条件的会话"
+  )
+);
+"""
+    )
+
+
+def test_ui_observatory_bidirectional_navigation_f3() -> None:
+    _run_observatory_ui_node_test(
+        r"""
+const env = createEnv({ navigatorLanguage: "en-US" });
+
+// Resolve initial Calls tab load with #302 and a stateless/legacy call #300
+env.fetchLog[0].resolveJson({
+  ok: true, started_at: "2026-01-01T00:00:00Z", summary: { total_calls: 2 }, providers: [],
+});
+env.fetchLog[1].resolveJson({
+  items: [
+    {
+      id: "cccccccccccccccccccccccccccccccc", seq: 302, created_at: 1767254400,
+      provider_id: "agy-chat", model: "gemini-4-hydrogen-low", status: "success",
+      warm_hit: false, cold_reason: "prewarmed", is_stream: true, is_stateless: false,
+    },
+    {
+      id: "legacy-call-300", seq: 300, created_at: 1767230000,
+      provider_id: "agy-chat", model: "gemini-4-hydrogen-low", status: "success",
+      warm_hit: false, cold_reason: "stateless", is_stream: false, is_stateless: true,
+    },
+  ],
+  total: 2, limit: 50, offset: 0,
+  filters: { models: ["gemini-4-hydrogen-low"], providers: ["agy-chat"] },
+});
+await flushMicrotasks();
+
+// Pre-apply an active Sessions filter that hides agy-chat, then return to Calls
+env.byId.get("tab-sessions").dispatch("click");
+env.fetchLog.at(-1).resolveJson({
+  items: [], total: 0, limit: 50, offset: 0, filters: { providers: ["other-provider"] },
+});
+await flushMicrotasks();
+env.byId.get("sessions-filter-provider").value = "other-provider";
+env.byId.get("sessions-filter-provider").dispatch("change");
+env.fetchLog.at(-1).resolveJson({
+  items: [], total: 0, limit: 50, offset: 0, filters: { providers: ["other-provider"] },
+});
+await flushMicrotasks();
+
+env.byId.get("tab-calls").dispatch("click");
+env.fetchLog.at(-2).resolveJson({
+  ok: true, started_at: "2026-01-01T00:00:00Z", summary: { total_calls: 2 }, providers: [],
+});
+env.fetchLog.at(-1).resolveJson({
+  items: [
+    {
+      id: "cccccccccccccccccccccccccccccccc", seq: 302, created_at: 1767254400,
+      provider_id: "agy-chat", model: "gemini-4-hydrogen-low", status: "success",
+      warm_hit: false, cold_reason: "prewarmed", is_stream: true,
+    },
+    {
+      id: "legacy-call-300", seq: 300, created_at: 1767230000,
+      provider_id: "agy-chat", model: "gemini-4-hydrogen-low", status: "success",
+      warm_hit: false, cold_reason: "stateless", is_stream: false, is_stateless: true,
+    },
+  ],
+  total: 2, limit: 50, offset: 0,
+  filters: { models: ["gemini-4-hydrogen-low"], providers: ["agy-chat"] },
+});
+await flushMicrotasks();
+
+// 1. Legacy/stateless call without session_trace renders NO jump button or fake trace
+env.byId.get("calls-tbody").children[1].dispatch("click");
+env.fetchLog.at(-1).resolveJson({
+  item: {
+    id: "legacy-call-300", seq: 300, status: "success", model: "gemini-4-hydrogen-low",
+    warm_hit: false, cold_reason: "stateless", is_stateless: true,
+    diagnostics: { warm_reason: "stateless", standby: "bypass" },
+  },
+});
+await flushMicrotasks();
+assert.equal(
+  findNodes(
+    env.byId.get("drawer-body"),
+    (n) => n.classList.contains("session-jump-btn")
+  ).length,
+  0
+);
+assert.ok(!collectAllText(env.byId.get("drawer-body")).includes("Previous warm retirement"));
+
+// 2. Call #302 with Spec §4.4 session_trace renders previous_retirement & View Session
+env.byId.get("calls-tbody").children[0].dispatch("click");
+env.fetchLog.at(-1).resolveJson({
+  item: {
+    id: "cccccccccccccccccccccccccccccccc", seq: 302,
+    created_at_iso: "2026-01-01T08:00:00Z", provider_id: "agy-chat",
+    model: "gemini-4-hydrogen-low", status: "success",
+    warm_hit: false, cold_reason: "prewarmed",
+    diagnostics: { warm_reason: "no_warm_session", standby: "hit" },
+    session_trace: {
+      session_ref: "11111111111111111111111111111111",
+      event_seq: 103,
+      previous_retirement: { seq: 102, created_at: 1767247200, reason: "idle_timeout" },
+    },
+  },
+});
+await flushMicrotasks();
+
+const drawerText = collectAllText(env.byId.get("drawer-body"));
+assert.ok(drawerText.includes("Previous warm retirement"));
+assert.ok(drawerText.includes("Idle timeout"));
+assert.ok(drawerText.includes("#102"));
+assert.ok(drawerText.includes("no_warm_session"));
+assert.ok(drawerText.includes("Claimed, refill requested"));
+
+// 3. Click View Session -> closes drawer, jumps directly to at_seq=103 despite filter
+const jumpBtn = findNodes(
+  env.byId.get("drawer-body"),
+  (n) => n.classList.contains("session-jump-btn")
+)[0];
+assert.ok(jumpBtn);
+jumpBtn.dispatch("click");
+
+assert.equal(env.byId.get("detail-drawer").classList.contains("open"), false);
+assert.equal(env.byId.get("tab-sessions").getAttribute("aria-selected"), "true");
+assert.equal(env.byId.get("sessions-return-bar").hidden, false);
+assert.ok(collectAllText(env.byId.get("sessions-return-bar")).includes("Back to Call #302"));
+
+const atSeqReq = env.fetchLog.find(
+  (r) => r.url.includes("/events?") && r.url.includes("at_seq=103")
+);
+assert.ok(atSeqReq, "must request timeline with at_seq=103");
+const indexReqAfterJump = env.fetchLog.at(-1);
+assert.ok(indexReqAfterJump.url.startsWith("/api/sessions?"));
+
+// Resolve filtered index (empty due to other-provider filter) and direct timeline
+indexReqAfterJump.resolveJson({
+  items: [], total: 0, limit: 50, offset: 0,
+  filters: { providers: ["other-provider", "agy-chat"] },
+});
+atSeqReq.resolveJson({
+  session: {
+    session_ref: "11111111111111111111111111111111",
+    provider_id: "agy-chat",
+    session_tail: "***123456",
+  },
+  items: [
+    {
+      seq: 103, created_at: 1767254400, kind: "prewarmed",
+      generation: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", pid: 40600, turns: 0,
+      idle_seconds: null, reason: null, warm_reason: "no_warm_session", standby: "hit",
+      call: { id: "cccccccccccccccccccccccccccccccc", seq: 302, status: "success" },
+    },
+    {
+      seq: 102, created_at: 1767247200, kind: "retired",
+      generation: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", pid: 38124, turns: 8,
+      idle_seconds: 7200, reason: "idle_timeout", warm_reason: null, standby: null,
+      call: null,
+    },
+    {
+      seq: 101, created_at: 1767240000, kind: "warm_hit",
+      generation: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", pid: 38124, turns: 7,
+      idle_seconds: null, reason: null, warm_reason: null, standby: "warm",
+      call: { id: "dddddddddddddddddddddddddddddddd", seq: 301, status: "success" },
+    },
+  ],
+  next_before_seq: null,
+});
+await flushMicrotasks();
+
+// Event #103 is highlighted & scrolled once; #102 has NO call button; #101 has Call #301
+const tlCards = findNodes(env.byId.get("timeline-body"), (n) => n.tagName === "ARTICLE");
+assert.equal(tlCards.length, 3);
+assert.equal(tlCards[0].classList.contains("is-highlighted"), true);
+assert.equal(env.scrollLog.length, 1);
+assert.equal(env.scrollLog[0].dataset.seq, "103");
+assert.equal(
+  findNodes(tlCards[1], (n) => n.classList.contains("timeline-call-btn")).length,
+  0,
+  "event #102 must have no call button"
+);
+assert.ok(collectAllText(env.byId.get("timeline-session-meta")).includes("Direct jump"));
+
+// 4. Click View Call #301 on event #101 -> fetches by call.id (NEVER seq 301!)
+const call301Btn = findNodes(
+  tlCards[2],
+  (n) => n.classList.contains("timeline-call-btn")
+)[0];
+assert.ok(call301Btn);
+call301Btn.dispatch("click");
+assert.equal(env.fetchLog.at(-1).url, "/api/calls/dddddddddddddddddddddddddddddddd");
+
+// Drawer opened from Sessions disables prev/next buttons AND ignores Up/Down arrow keys
+assert.equal(env.byId.get("drawer-prev").disabled, true);
+assert.equal(env.byId.get("drawer-next").disabled, true);
+const fetchesBeforeArrows = env.fetchLog.length;
+env.doc.dispatch("keydown", { key: "ArrowDown" });
+env.doc.dispatch("keydown", { key: "ArrowUp" });
+assert.equal(
+  env.fetchLog.length,
+  fetchesBeforeArrows,
+  "ArrowUp/Down must be ignored when opened from Sessions"
+);
+
+// Resolve Call #301 with previous_retirement: null (no guessed reason)
+env.fetchLog.at(-1).resolveJson({
+  item: {
+    id: "dddddddddddddddddddddddddddddddd", seq: 301, status: "success",
+    model: "gemini-4-hydrogen-low", warm_hit: false, cold_reason: "no_warm_session",
+    diagnostics: { warm_reason: "no_warm_session", standby: "empty" },
+    session_trace: {
+      session_ref: "11111111111111111111111111111111",
+      event_seq: 101,
+      previous_retirement: null,
+    },
+  },
+});
+await flushMicrotasks();
+assert.ok(
+  collectAllText(env.byId.get("drawer-body")).includes("No verifiable retirement record")
+);
+
+// Collapse diagnostics, toggle language -> collapsed state survives with zero fetches
+const diagSection = env.byId
+  .get("drawer-body")
+  .children.find((el) => el.dataset.section === "diagnostics");
+delete diagSection.attributes.open;
+const fetchesBeforeLangToggle = env.fetchLog.length;
+env.byId.get("lang-btn").dispatch("click");
+assert.equal(env.fetchLog.length, fetchesBeforeLangToggle);
+const diagSectionZh = env.byId
+  .get("drawer-body")
+  .children.find((el) => el.dataset.section === "diagnostics");
+assert.equal(
+  diagSectionZh.getAttribute("open"),
+  null,
+  "collapsed state must survive language toggle"
+);
+assert.ok(collectAllText(env.byId.get("drawer-body")).includes("无可核验的回收记录"));
+
+// Close drawer with Esc -> stays on Sessions tab at exact same timeline with zero fetches
+env.doc.dispatch("keydown", { key: "Escape" });
+assert.equal(env.byId.get("detail-drawer").classList.contains("open"), false);
+assert.equal(env.byId.get("tab-sessions").getAttribute("aria-selected"), "true");
+assert.equal(env.fetchLog.length, fetchesBeforeLangToggle);
+assert.equal(
+  findNodes(env.byId.get("timeline-body"), (n) => n.tagName === "ARTICLE").length,
+  3
+);
+
+// 5. Pruned call detail 404 shows pruned message; backdrop closes cleanly
+const firstTlCard = findNodes(
+  env.byId.get("timeline-body"),
+  (n) => n.tagName === "ARTICLE"
+)[0];
+const call302Btn = findNodes(
+  firstTlCard,
+  (n) => n.classList.contains("timeline-call-btn")
+)[0];
+call302Btn.dispatch("click");
+env.fetchLog.at(-1).resolveJson({ error: "not_found" }, 404);
+await flushMicrotasks();
+assert.ok(collectAllText(env.byId.get("drawer-body")).includes("该调用记录已清理或不存在"));
+env.byId.get("drawer-backdrop").dispatch("click");
+assert.equal(env.byId.get("detail-drawer").classList.contains("open"), false);
+assert.equal(
+  findNodes(env.byId.get("timeline-body"), (n) => n.tagName === "ARTICLE").length,
+  3
+);
+
+// 6. Click "Back to Call #302" -> switches back to Calls and reopens #302 by id
+const returnBtn = findNodes(
+  env.byId.get("sessions-return-bar"),
+  (n) => n.dataset && n.dataset.returnCallId
+)[0];
+assert.ok(returnBtn);
+returnBtn.dispatch("click");
+assert.equal(env.byId.get("tab-calls").getAttribute("aria-selected"), "true");
+assert.equal(env.byId.get("sessions-return-bar").hidden, true);
+const reopenedReq = env.fetchLog.at(-1);
+assert.equal(reopenedReq.url, "/api/calls/cccccccccccccccccccccccccccccccc");
+
+// 7. Expired at_seq jump (target 999 pruned -> server returns seq 103 as first item)
+reopenedReq.resolveJson({
+  item: {
+    id: "cccccccccccccccccccccccccccccccc", seq: 302, status: "success",
+    model: "gemini-4-hydrogen-low",
+    diagnostics: { warm_reason: "no_warm_session", standby: "hit" },
+    session_trace: {
+      session_ref: "11111111111111111111111111111111",
+      event_seq: 999,
+      previous_retirement: null,
+    },
+  },
+});
+await flushMicrotasks();
+findNodes(
+  env.byId.get("drawer-body"),
+  (n) => n.classList.contains("session-jump-btn")
+)[0].dispatch("click");
+const expiredReq = env.fetchLog.find((r) => r.url.includes("at_seq=999"));
+assert.ok(expiredReq);
+expiredReq.resolveJson({
+  session: {
+    session_ref: "11111111111111111111111111111111",
+    provider_id: "agy-chat",
+    session_tail: "***123456",
+  },
+  items: [
+    {
+      seq: 103, created_at: 1767254400, kind: "prewarmed", generation: "bbbbbbbb",
+      pid: 40600, turns: 0, idle_seconds: null, reason: null,
+      warm_reason: "no_warm_session", standby: "hit", call: null,
+    },
+  ],
+  next_before_seq: null,
+});
+await flushMicrotasks();
+assert.ok(
+  collectAllText(env.byId.get("timeline-banners")).includes("目标事件 #999 已过期")
+);
+assert.ok(collectAllText(env.byId.get("timeline-banners")).includes("回到最新"));
+assert.equal(
+  env.byId.get("timeline-banners").children.length,
+  1,
+  "expired target banner should not stack a duplicate frozen banner"
+);
+
+// 7b. Expired at_seq returning empty items: no misleading empty-session text, no poll loop
+const returnBtnEmpty = findNodes(
+  env.byId.get("sessions-return-bar"),
+  (n) => n.dataset && n.dataset.returnCallId
+)[0];
+returnBtnEmpty.dispatch("click");
+env.fetchLog.at(-1).resolveJson({
+  item: {
+    id: "cccccccccccccccccccccccccccccccc", seq: 302, status: "success",
+    model: "gemini-4-hydrogen-low",
+    session_trace: {
+      session_ref: "11111111111111111111111111111111",
+      event_seq: 50,
+      previous_retirement: null,
+    },
+  },
+});
+await flushMicrotasks();
+findNodes(
+  env.byId.get("drawer-body"),
+  (n) => n.classList.contains("session-jump-btn")
+)[0].dispatch("click");
+const expiredEmptyReq = env.fetchLog.find((r) => r.url.includes("at_seq=50"));
+assert.ok(expiredEmptyReq);
+const emptyJumpIndexReq = env.fetchLog.at(-1);
+assert.ok(emptyJumpIndexReq.url.startsWith("/api/sessions?"));
+emptyJumpIndexReq.resolveJson({
+  items: [], total: 0, limit: 50, offset: 0, filters: { providers: ["agy-chat"] },
+});
+expiredEmptyReq.resolveJson({
+  session: {
+    session_ref: "11111111111111111111111111111111",
+    provider_id: "agy-chat",
+    session_tail: "***123456",
+  },
+  items: [],
+  next_before_seq: null,
+});
+await flushMicrotasks();
+assert.ok(
+  collectAllText(env.byId.get("timeline-banners")).includes("目标事件 #50 及更早事件已过期")
+);
+assert.equal(env.byId.get("timeline-body").children.length, 0);
+const fetchesBeforeEmptyPoll = env.fetchLog.length;
+env.tickIntervals();
+assert.equal(env.fetchLog.length, fetchesBeforeEmptyPoll + 1);
+assert.ok(env.fetchLog.at(-1).url.startsWith("/api/sessions?"));
+env.fetchLog.at(-1).resolveJson({
+  items: [], total: 0, limit: 50, offset: 0, filters: { providers: ["agy-chat"] },
+});
+await flushMicrotasks();
+assert.equal(
+  env.fetchLog.length,
+  fetchesBeforeEmptyPoll + 1,
+  "expired empty at_seq must not re-fetch /events on auto-refresh"
+);
+
+// 8. Pruned session 404 when jumping from Call shows pruned message & keeps return bar
+const returnBtn2 = findNodes(
+  env.byId.get("sessions-return-bar"),
+  (n) => n.dataset && n.dataset.returnCallId
+)[0];
+returnBtn2.dispatch("click");
+env.fetchLog.at(-1).resolveJson({
+  item: {
+    id: "cccccccccccccccccccccccccccccccc", seq: 302, status: "success",
+    model: "gemini-4-hydrogen-low",
+    session_trace: {
+      session_ref: "99999999999999999999999999999999",
+      event_seq: 12,
+      previous_retirement: null,
+    },
+  },
+});
+await flushMicrotasks();
+findNodes(
+  env.byId.get("drawer-body"),
+  (n) => n.classList.contains("session-jump-btn")
+)[0].dispatch("click");
+const prunedSessReq = env.fetchLog.find((r) => r.url.includes("99999999999999999999999999999999"));
+assert.ok(prunedSessReq);
+prunedSessReq.resolveJson({ error: "not_found" }, 404);
+await flushMicrotasks();
+assert.ok(
+  collectAllText(env.byId.get("timeline-body")).includes("该会话记录已清理或不存在")
+);
+assert.equal(env.byId.get("sessions-return-bar").hidden, false);
+
+// Retrying the anchored 404 must reload the event, even with a frozen timeline.
+const beforeRetry = env.fetchLog.length;
+findNodes(env.byId.get("timeline-body"), (n) => n.tagName === "BUTTON")[0].dispatch("click");
+assert.equal(env.fetchLog.length, beforeRetry + 1);
+assert.equal(env.fetchLog.at(-1).url, prunedSessReq.url);
+assert.ok(env.fetchLog.at(-1).url.includes("at_seq=12"));
+env.fetchLog.at(-1).resolveJson({ error: "not_found" }, 404);
+await flushMicrotasks();
+
+// 9. Privacy check: localStorage never stores session_ref, tail, call IDs, or chat text
+const allowedStorageKeys = new Set(["agy_call_log_theme", "agy_call_log_lang"]);
+for (const k of Object.keys(env.storage)) {
+  assert.ok(allowedStorageKeys.has(k), `unexpected localStorage key: ${k}`);
+}
+"""
+    )
+
+
+async def test_ui_renders_real_backend_observatory_responses(tmp_path: Path) -> None:
+    """Verify call_log_ui.html directly against real B1-B4 HTTP responses."""
+    from agy_provider.call_log_store import CallLogStore, SessionEvent
+
+    store = CallLogStore(tmp_path / "real_observatory.db")
+    ref = "1" * 32
+    epoch = "e" * 32
+    gen_old = "a" * 32
+    gen_new = "b" * 32
+    call_1_id = "d" * 32
+    call_2_id = "c" * 32
+
+    store.append(
+        {
+            "id": call_1_id,
+            "created_at": 1767240000.0,
+            "created_at_iso": "2026-01-01T12:00:00Z",
+            "provider_id": "agy-chat",
+            "model": "gemini-4-hydrogen-low",
+            "session_id": "***123456",
+            "status": "success",
+            "warm_hit": True,
+            "diagnostics": {"standby": "warm"},
+        }
+    )
+    store.append(
+        {
+            "id": call_2_id,
+            "created_at": 1767254400.0,
+            "created_at_iso": "2026-01-01T16:00:00Z",
+            "provider_id": "agy-chat",
+            "model": "gemini-4-hydrogen-low",
+            "session_id": "***123456",
+            "status": "success",
+            "warm_hit": False,
+            "cold_reason": "prewarmed",
+            "diagnostics": {"warm_reason": "no_warm_session", "standby": "hit"},
+        }
+    )
+    ev1_seq = store.append_session_event(
+        SessionEvent(
+            created_at=1767240000.0,
+            provider_id="agy-chat",
+            session_ref=ref,
+            session_tail="***123456",
+            generation=gen_old,
+            pool_epoch_ref=epoch,
+            session_order=1,
+            kind="warm_hit",
+            pid=38124,
+            turns=7,
+            standby="warm",
+            call_id=call_1_id,
+        )
+    )
+    ev2_seq = store.append_session_event(
+        SessionEvent(
+            created_at=1767247200.0,
+            provider_id="agy-chat",
+            session_ref=ref,
+            session_tail="***123456",
+            generation=gen_old,
+            pool_epoch_ref=epoch,
+            session_order=2,
+            kind="retired",
+            pid=38124,
+            turns=8,
+            idle_seconds=7200.0,
+            reason="idle_timeout",
+        )
+    )
+    ev3_seq = store.append_session_event(
+        SessionEvent(
+            created_at=1767254400.0,
+            provider_id="agy-chat",
+            session_ref=ref,
+            session_tail="***123456",
+            generation=gen_new,
+            pool_epoch_ref=epoch,
+            session_order=3,
+            kind="prewarmed",
+            pid=40600,
+            turns=0,
+            warm_reason="no_warm_session",
+            standby="hit",
+            call_id=call_2_id,
+        )
+    )
+
+    def _providers_getter() -> list[dict[str, Any]]:
+        return [
+            {
+                "id": "agy-chat",
+                "model": "gemini-4-hydrogen-low",
+                "pool": {
+                    "warm_count": 1,
+                    "standby": {"ready": 2, "starting": 1},
+                    "warm_sessions": [
+                        {
+                            "provider_id": "agy-chat",
+                            "session_tail": "***123456",
+                            "pid": 40600,
+                            "agy_cid_prefix": "ab12cd34",
+                            "num_turns": 1,
+                            "idle_seconds": 16.2,
+                            "alive": True,
+                        }
+                    ],
+                    "circuit_breaker": {
+                        "open": False,
+                        "remaining_seconds": 0,
+                        "reason": "",
+                        "kind": None,
+                    },
+                },
+            }
+        ]
+
+    server = CallLogWebServer(
+        store=store,
+        port=0,
+        config_getter=lambda: {"call_log_enabled": True},
+        providers_getter=_providers_getter,
+    )
+    try:
+        assert await server.start()
+        base = server.url.rstrip("/")
+        async with aiohttp.ClientSession(base_url=base) as client:
+            status_payload = await (await client.get("/api/status?window=all")).json()
+            calls_payload = await (await client.get("/api/calls?limit=50&offset=0")).json()
+            call2_payload = await (await client.get(f"/api/calls/{call_2_id}")).json()
+            call1_payload = await (await client.get(f"/api/calls/{call_1_id}")).json()
+            sessions_payload = await (await client.get("/api/sessions?limit=50&offset=0")).json()
+            events_at_payload = await (
+                await client.get(f"/api/sessions/{ref}/events?limit=50&at_seq={ev3_seq}")
+            ).json()
+    finally:
+        await server.stop()
+        store.close()
+
+    assert call2_payload["item"]["session_trace"]["event_seq"] == ev3_seq
+    assert call2_payload["item"]["session_trace"]["previous_retirement"]["seq"] == ev2_seq
+    assert [e["seq"] for e in events_at_payload["items"]] == [ev3_seq, ev2_seq, ev1_seq]
+
+    real_payloads = json.dumps(
+        {
+            "status": status_payload,
+            "calls": calls_payload,
+            "call2": call2_payload,
+            "call1": call1_payload,
+            "sessions": sessions_payload,
+            "eventsAt": events_at_payload,
+            "call1Id": call_1_id,
+            "call2Id": call_2_id,
+            "ev3Seq": ev3_seq,
+            "ev2Seq": ev2_seq,
+        }
+    )
+    _run_observatory_ui_node_test(
+        f"const REAL = {real_payloads};\n"
+        + r"""
+const env = createEnv({ navigatorLanguage: "zh-CN" });
+
+// 1. Feed real /api/status + /api/calls responses on Calls tab
+env.fetchLog[0].resolveJson(REAL.status);
+env.fetchLog[1].resolveJson(REAL.calls);
+await flushMicrotasks();
+
+// Open Call #2 (first row, DESC by created_at) and feed real /api/calls/{id} with session_trace
+env.byId.get("calls-tbody").children[0].dispatch("click");
+assert.equal(env.fetchLog.at(-1).url, `/api/calls/${REAL.call2Id}`);
+env.fetchLog.at(-1).resolveJson(REAL.call2);
+await flushMicrotasks();
+
+const drawerText = collectAllText(env.byId.get("drawer-body"));
+assert.ok(drawerText.includes("上次暖会话回收"));
+assert.ok(drawerText.includes("空闲超时"));
+assert.ok(drawerText.includes(`#${REAL.ev2Seq}`));
+assert.ok(drawerText.includes("无可用暖会话"));
+assert.ok(drawerText.includes("已领取，立即安排补位"));
+
+// 2. Jump from real session_trace -> real /api/sessions/{ref}/events?at_seq=...
+findNodes(
+  env.byId.get("drawer-body"),
+  (n) => n.classList.contains("session-jump-btn")
+)[0].dispatch("click");
+const atReq = env.fetchLog.find((r) => r.url.includes(`at_seq=${REAL.ev3Seq}`));
+assert.ok(atReq);
+env.fetchLog.at(-1).resolveJson(REAL.sessions);
+atReq.resolveJson(REAL.eventsAt);
+await flushMicrotasks();
+
+const tlCards = findNodes(env.byId.get("timeline-body"), (n) => n.tagName === "ARTICLE");
+assert.equal(tlCards.length, 3);
+assert.equal(tlCards[0].classList.contains("is-highlighted"), true);
+assert.equal(
+  findNodes(tlCards[1], (n) => n.classList.contains("timeline-call-btn")).length,
+  0
+);
+assert.ok(collectAllText(tlCards[1]).includes("2小时 (7200s)"));
+
+// 3. Jump from event #1 -> real /api/calls/{call1Id}
+findNodes(tlCards[2], (n) => n.classList.contains("timeline-call-btn"))[0].dispatch("click");
+assert.equal(env.fetchLog.at(-1).url, `/api/calls/${REAL.call1Id}`);
+env.fetchLog.at(-1).resolveJson(REAL.call1);
+await flushMicrotasks();
+assert.equal(env.byId.get("drawer-prev").disabled, true);
+assert.equal(env.byId.get("drawer-next").disabled, true);
+assert.ok(!collectAllText(env.byId.get("drawer-body")).includes("无可核验的回收记录"));
+
+// 4. Switch to Processes and feed real /api/status response
+env.doc.dispatch("keydown", { key: "Escape" });
+env.byId.get("tab-processes").dispatch("click");
+env.fetchLog.at(-1).resolveJson(REAL.status);
+await flushMicrotasks();
+assert.equal(env.byId.get("proc-stat-standby").textContent, "2 / 1");
+assert.ok(collectAllText(env.byId.get("pool-grid")).includes("预备就绪 | 2"));
+assert.ok(collectAllText(env.byId.get("pool-grid")).includes("预备启动中 | 1"));
+"""
+    )

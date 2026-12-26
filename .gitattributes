@@ -1,4 +1,6 @@
 tests/ export-ignore
+tests/docker/*.sh text eol=lf
+.github/ export-ignore
 tasks/ export-ignore
 docs/intent/ export-ignore
 /SPEC-*.md export-ignore

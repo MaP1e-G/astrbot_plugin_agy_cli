@@ -25,7 +25,7 @@ The three built-in templates are independent starting points that you can freely
 > **Check search-restriction requirements before using Text chat or Image chat**
 >
 > Both templates disable native `agy` web search by default. For the search-denial guard to pass, your environment must meet all of these conditions:
-> - Windows `agy.exe` and an explicit model name;
+> - Windows `agy.exe` — or on Linux, a native ELF binary (or symlink to it, no shell wrappers) that the AstrBot account can read and execute — plus an explicit model name;
 > - Page access disabled, CLI sandbox off, and no custom `.agents/hooks.json` in the workspace.
 >
 > If any condition is not met, even plain text chats can be blocked. Keep every safeguard your deployment requires and check the [limitations](configuration.md#session-permissions) first. Remember that policies govern **this provider only** — review AstrBot fallback models, caption providers, and third-party tools separately.

@@ -16,7 +16,7 @@ from PIL import Image
 
 from agy_provider.config import AgyProviderError, PluginRuntimeConfig, RuntimeConfigStore
 from agy_provider.provider import AgyCliProvider
-from agy_provider.security import McpDiscoveryRoots, init_workspace
+from agy_provider.security import McpDiscoveryRoots, init_workspace, prune_bridge_workspaces
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LIVE_MODEL = "gemini-4-neon-low"
@@ -142,6 +142,8 @@ def _isolated_live_env() -> Iterator[LiveSecurityEnv]:
         )
     finally:
         temp_canary_file.unlink(missing_ok=True)
+        # Guard snapshots contain read-only files on Windows.
+        prune_bridge_workspaces(data_dir, (), min_age_seconds=0)
         shutil.rmtree(tmp_root, ignore_errors=True)
 
 

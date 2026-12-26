@@ -95,7 +95,7 @@ class PermissionAPI:
             "generation": state.generation,
             "templates": {k: template_rules(k) for k in ("blank", "text", "image", "web")},
             "search_support": {
-                "tested_version": search_guard.TESTED_VERSION,
+                "tested_version": search_guard.tested_version(),
                 "windows": search_guard.WINDOWS,
             },
         }

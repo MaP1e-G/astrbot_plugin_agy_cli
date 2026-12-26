@@ -10,6 +10,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ---
 
+## [1.5.0] - 2026-12-26
+
+### Added
+
+- **Native Linux runtime & Docker single-container deployment**: Added Linux `agy` discovery (`PATH` and `~/.local/bin/agy`), isolated process-group reclamation (`pidfd_open` with polling fallback so child trees never leak or signal the host group), and native ELF search-denial verification (tested reference `agy 1.6.4`). Verified official QQ Bot on Arch Linux x86_64 Desktop and automated single-container recreation checks (sign-in persistence, vision, warm sessions, policy changes, Bridge, and search restrictions) on `soulter/astrbot:v4.30.5`. See [Linux desktop setup](docs/en/getting-started.md#linux) and the [Docker example](docs/en/getting-started.md#docker).
+- **OneBot v11 support**: Declared support for the `aiocqhttp` adapter and added [OneBot v11 setup instructions](docs/en/getting-started.md#onebot11) plus [quoted image and voice troubleshooting](docs/en/faq.md#onebot-media) (verified with LLBot on Windows AstrBot Desktop 4.30.5 for group chats, quoted images, files, and voice messages).
+- **AGY Observatory session tracing**: Expanded the local viewer into a three-tab read-only Observatory (**Calls** / **Processes** / **Sessions**) backed by a warm-session lifecycle event table (tracking idle expiry, eviction, config changes, unexpected exits, and resets), with direct jumps from call details to the session timeline. Upgrades add the event table inside the existing `logs/call_logs.db` while staying readable if rolled back to `v1.4.1` / `v1.4.2`. See [Observatory FAQ](docs/en/faq.md#session-observatory).
+
+### Fixed
+
+- **Proactive OneBot quoted media & bounded remote downloads**: Proactive group replies now restore first-level quoted images prepared in AstrBot's temp directory under the current turn's image permissions, budget, and logs; fixed missing audio/video when only the URL field holds a download link and incorrect deduplication of same-type attachments; bounded direct downloads with redirect/non-public target checks and immediate temporary-file cleanup on completion or cancellation.
+- **Linux workspace snapshot cleanup**: Restricted read-only retry `chmod` handling during bridge-workspace pruning to Windows so POSIX directory permissions are never altered unexpectedly.
+- **Observatory auto-refresh** — Fixed a jump to the top of Calls and Processes during refresh. The page preserves scroll position and keyboard focus when the focused call row or warm session toggle remains on the page.
+
+### Documentation
+
+- Updated bilingual Quick Start, Configuration, Setup Examples, Architecture, and FAQ guides for Linux Desktop, single-container Docker deployment, OneBot v11, and AGY Observatory, with explicit verified vs. untested environment boundaries.
+
 ## [1.4.2] - 2026-12-24
 
 ### Fixed

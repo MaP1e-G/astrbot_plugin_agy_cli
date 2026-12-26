@@ -59,7 +59,17 @@ def group_event(sender, role):
 
 class TestGroupProvider(unittest.IsolatedAsyncioTestCase):
     async def test_group_members_share_pid_and_recheck_policy_on_every_call(self):
-        alice, bob = group_event("A", "member"), group_event("B", "admin")
+        await self._check_group_turns(group_event("A", "member"), group_event("B", "admin"))
+
+    async def test_onebot_group_members_recheck_policy_on_shared_pid(self):
+        from tests.test_host_compat_onebot import onebot_event
+
+        alice, bob = await onebot_event(101), await onebot_event(102)
+        alice.plugins_name = bob.plugins_name = []
+        bob.role = "admin"
+        await self._check_group_turns(alice, bob)
+
+    async def _check_group_turns(self, alice, bob):
         received = []
 
         async def read_group(event):
@@ -78,7 +88,12 @@ class TestGroupProvider(unittest.IsolatedAsyncioTestCase):
         )
         self.enterContext(
             patch.dict(
-                star_map, {lookup.handler_module_path: SimpleNamespace(plugin_id="group_reader")}
+                star_map,
+                {
+                    lookup.handler_module_path: SimpleNamespace(
+                        name="group_reader", plugin_id="group_reader"
+                    )
+                },
             )
         )
         admin = FunctionTool(
@@ -118,7 +133,7 @@ class TestGroupProvider(unittest.IsolatedAsyncioTestCase):
             return_value=[
                 SimpleNamespace(
                     id=1,
-                    sender_id="A",
+                    sender_id=alice.get_sender_id(),
                     sender_name="A",
                     created_at=datetime.now(UTC),
                     content={"message": [{"type": "plain", "text": "shared record"}]},

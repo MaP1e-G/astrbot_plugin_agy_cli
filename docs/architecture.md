@@ -52,7 +52,8 @@ flowchart LR
 | [`agy_provider/attachment_notices.py`](../agy_provider/attachment_notices.py) | 附件通知精确边界解析与有界内存脱敏索引（单池上限 256 条 / 262144 字符），在单次渲染内用字面量匹配器精确移除七类直发/引用通知并保留紧邻正文。 |
 | [`agy_provider/attachment_history.py`](../agy_provider/attachment_history.py) | 多模态历史消息观察边界恢复：同时记录渲染视图与持久化视图，支持结构化与折叠历史按唯一观察顺序恢复精确边界，不保存普通正文、不授予历史文件读取权限。 |
 | [`agy_provider/security.py`](../agy_provider/security.py) | 纵深安全边界：洁净工作区校验（仅允许 `.media_cache` / `.agents`，拦截软链/Junction）、三来源 MCP 发现、最小权限 `--settings` 原子写入与旧配置回收、每会话隔离目录分配。 |
-| [`agy_provider/cli_exec.py`](../agy_provider/cli_exec.py) | `agy` 可执行文件自动探测、命令行参数组装、代理环境变量构建、`CircuitBreaker` 熔断器、跨平台进程树强杀。 |
+| [`agy_provider/cli_exec.py`](../agy_provider/cli_exec.py) | `agy` 可执行文件自动探测（Windows / Linux）、命令行参数组装、代理环境变量构建、`CircuitBreaker` 熔断器、跨平台进程启动与进程树回收入口。 |
+| [`agy_provider/linux_process.py`](../agy_provider/linux_process.py) | Linux 独立进程组生命周期管理：通过 `start_new_session=True` 隔离进程组，`waitid(WNOWAIT)` 保留组长可等待状态直至整组 `SIGTERM → SIGKILL` 清理完毕再回收，支持 `pidfd_open` 与轮询双路径并防止误杀宿主进程组。 |
 | [`agy_provider/config.py`](../agy_provider/config.py) | 运行期配置模型与校验、`RuntimeConfigStore` 原子快照、`modalities` 裁剪、`--effort` 后缀解析与有效配置签名计算。 |
 | [`mcp_servers/`](../mcp_servers/README.md) | V1-B 本地 `stdio` MCP Server：`google_lens_server.py`（SerpAPI 识图，严格锁定会话媒体目录）与 `memewiki_server.py`（只读短连接 SQLite + 公开 API 降级）。 |
 
@@ -77,7 +78,7 @@ AstrBot 在每次对话时可能向 `contexts` 注入动态时间戳、LivingMem
 2. **每会话媒体隔离**：每个 `(session_id, conversation_id)` 分配独立的 `<plugin_data_dir>/media_sessions/s_<hash>/`（无状态请求为 `e_<token>/`），同时作为 `--add-dir` 与 `AGY_MEDIA_SESSION_DIR` 传入，不同群聊/私聊之间无法互相读取图片。
 3. **显式 `--settings` 权限红线**：默认 `deny` 所有 `command(*)`、`write_file(*)`、`execute_url(*)` 及未放行的 `read_file` / `read_url`；仅 `allow` 所属会话媒体目录读取，并在检测到全局 `settings.json` 存在宽泛放行规则时打印安全告警。
 4. **三来源 MCP 最小权限白名单**：自动扫描工作区 `.agents/mcp_config.json`、全局配置目录与内置插件目录发现全部 MCP Server ID；白名单留空时写入 `mcp(*)` 全拒，非空时仅放行白名单项并显式拒绝其余已发现服务器。
-5. **媒体下载地址检查**：拦截识别到的链路本地地址（含 `169.254.169.254`）和组播地址；为兼容本机 OneBot/NapCat 图片服务，仍允许访问环回和私网地址。配置了显式代理时，如果本地解析失败或返回未指定地址，可能会交由代理解析。
+5. **媒体下载地址检查**：插件校验请求与重定向目标，阻断识别到的链路本地及组播地址；为兼容本机 OneBot 服务，图片允许环回和私网地址，显式图片代理可能负责 DNS 解析。主动回复补取的远端音视频采用直连，仅允许适配器指定的本地端点，拒绝重定向至其他非公网地址或从 HTTPS 降级为 HTTP；下载按类型上限逐块计数，音频转换后再次校验大小，临时输入与转换产物在当次操作结束时立即清理（AstrBot 在插件运行前自行执行的预处理不受此下载限制）。
 6. **原图还原防伪造边界**：解析 AstrBot 4.30+ 的 `[Image N: original path ...]` 时，跳过用户正文 `parts[0]`，预拦截 Windows UNC / 设备命名空间路径（防 SMB/NTLM 探测），校验真实路径严格位于 `get_astrbot_temp_path()` 内且编号与剩余图片连续对应，最后剥离所有不可达宿主机路径提示。
 
 ### 3.3 工具前即时过渡句推送
@@ -91,7 +92,7 @@ AstrBot 在每次对话时可能向 `contexts` 注入动态时间戳、LivingMem
 ### 3.4 多模态附件生命周期、统一输出交付与分层脱敏
 
 - **可信来源绑定与精确边界恢复**：`attachment_sources.py` 在 `on_waiting_llm_request` 中观察真实消息与引用组件的宿主机落盘结果，并在 `on_llm_request` 中将来源与原始额外内容块序号绑定到原始宿主请求（兼容 AstrBot 4.24 省略 Provider 对话 ID、无正文附件首段、以及回退候选的模态转换）；辅助调用无法抢先消费，普通正文与 RAG 中的文本通知绝不授予文件读取权限。`attachment_notices.py` 与 `attachment_history.py` 按会话/对话维护纯内存、有界（最多 256 条通知 / 262144 字符 / 256 条消息观察）的脱敏索引，按渲染视图与持久化视图唯一顺序恢复结构化或折叠历史中的精确通知边界；索引不参与指纹、不保存额外正文，且在关联通知淘汰或 Provider 关闭时立即失效清理。
-- **群聊主动回复附件补全**：校验内置请求来源、原生轮次、发送人和会话后，仅在渲染原消息时补齐直发及直接引用的附件，补充信息不写入宿主历史或暖会话指纹。若真实音视频组件只提供了远程地址，插件会先检查读取权限，再调用 AstrBot 媒体解析器落盘，最后校验大小、格式和时长（注意：大小上限约束的是移交给 CLI 的本地文件，不限制宿主预先下载的体积）。
+- **群聊主动回复附件补全**：插件核对内置请求来源、原生轮次、发送人和会话，仅在渲染原消息时补齐直发与一级引用的附件；补充内容不写入宿主历史，也不计入暖会话指纹。引用图片须已由 AstrBot 预处理并保存在宿主临时目录内，与本轮其他图片共用读取权限与数量上限。若音视频组件仅有远程地址，插件先校验权限再按第 3.2 节规则直连下载（音频由 AstrBot 的 `ensure_wav` 转换），在给出读取提示前核验本地文件的大小、格式与适用时长上限。
 - **纵深校验、单轮副本与并发租约**：`attachments.py` 通过 `get_astrbot_temp_path()`（与 4.30 原图模块解耦，支持 `4.24–4.30+`）校验宿主 `temp` 根目录及逐级路径的软链/Junction 与 UNC 属性，在工作线程执行元数据、魔数/文本采样与独立于时长上限的 WAV 容器完整性校验（并在副本上复检），采用纯 Python 容器头优先 + 可选 `ffprobe`（5 秒超时、受单轮时间预算与 `max_attachments_per_turn` 探测次数上限约束）探测时长。合规附件由 `TurnAttachmentManager` 按 64 KiB 分块懒复制到 `media_sessions/<scope>/turn_<token>/att_<n>_<digest><ext>`，复用会话读权限；进程池持有线程安全的实时目录租约，`MediaCacheManager` 原子协同避让活跃轮次并回收超龄孤儿目录；`runner.py` 在成功、异常、重试、流式关闭与重复取消全路径中等待句柄和探测进程退出后再删除副本。
 - **媒体正文交付**：当本轮含附件、暖会话之前接触过媒体，或 Bridge 在中途返回图片时，插件会缓冲后续正文并整段脱敏；如果切换前已经流式发出部分文字，终态会先补发尚未交付的脱敏后缀（`is_chunk=True`），再提交完整答复（`is_chunk=False`）。非流式过渡句按上节规则检查，CLI 错误文案在交付前也会经过脱敏。
 - **结构化分层脱敏（`media_sanitizer.py`）**：按「① 合法 JSON 双引号字符串字面量（`json.loads` 解码 → 脱敏 → `json.dumps` 写回） → ② Markdown 链接边界（保护完整外链、剥离本地媒体链接） → ③ 已知 `media_sessions` 根目录精确匹配 → ④ 无引号自由文本兜底」四层正向处理，遵循**结构化语法优先保真、无引号裸文本隐私优先**的契约，统一覆盖图片与 `turn_*/att_*` 副本路径、相对路径及含特殊字符的本地目录。
