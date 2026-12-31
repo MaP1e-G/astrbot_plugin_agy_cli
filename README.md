@@ -31,10 +31,9 @@
 
 `astrbot_plugin_agy_cli` 将官方 Antigravity CLI（`agy`）的 headless `stream-json` 协议桥接为 AstrBot 原生 Chat Provider（`agy_cli_chat_completion`）。它复用本地已登录的 `agy` 身份与多模型能力，无需中转反代，零额外第三方运行时依赖，兼容 AstrBot `4.24.0` 至 `4.30+`（已在 AstrBot Desktop `4.30.3`、`4.30.5` 及 Docker 容器实测验证）。
 
-> **当前版本 v1.5.0**<br>
-> - **Linux 原生支持与 Docker 同容器部署**：现已支持 [Arch Linux 桌面版](docs/getting-started.md#linux)（QQ 官方机器人实测）与 [Docker 同容器部署](docs/getting-started.md#docker)（验证重建免登录、读图、暖会话、权限切换、Bridge 与禁搜），带来 Linux 独立进程组安全回收与原生 ELF 禁搜校验。<br>
-> - **OneBot v11 适配与主动回复媒体补全**：声明支持 `aiocqhttp`（已在 Windows 使用 LLBot 实测群聊、引用图片、文件与语音），补齐群聊主动回复的一级引用图片与远端音视频有界直连下载。<br>
-> - **AGY 观测台与长对话保护**　观测台分为调用日志、进程监控和会话追踪三个只读视图，可追溯暖会话回收时间与原因。调用日志和进程监控自动刷新时会保留滚动位置与焦点。延续 `v1.4.2` 的[冷重放自动精简](docs/usage.md#long-chat)，降低长对话在重启后反复触发单次输入超限的概率。<br>
+> **当前版本 v1.5.1**<br>
+> - **长对话摘要超限恢复**　AstrBot 自动压缩长对话时，如果待摘要的文字超过 agy 单次输入上限，插件会在核实来源和轮次边界后，使用同一摘要模型分一到两次处理。无需修改 AstrBot Core 或现有配置。详见[恢复条件与限制](docs/faq.md#summary-recovery)。<br>
+> - **AGY 观测台**　调用日志会区分「AstrBot 摘要」与「agy 压缩」。分段恢复时，可按摘要操作 ID 对照两次调用的耗时与 Token 用量。恢复记录不保存正文。<br>
 > **升级提醒**：进程预热、会话防抖与 AGY 观测台默认关闭；新装暖会话空闲超时默认为 2 小时（升级会保留你已保存的值）。插件默认禁用 `agy` CLI 后台自动更新，请记得定期在终端执行 `agy update`。<br>
 > [快速开始](docs/getting-started.md) · [更新记录](CHANGELOG.md) · [MCP 扩展指南](mcp_servers/README.md)
 

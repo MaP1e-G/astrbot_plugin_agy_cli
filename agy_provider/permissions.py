@@ -217,10 +217,15 @@ def resolve_permissions(
     *,
     config_id: str | None,
     is_group: bool | None,
+    summary_only: bool = False,
 ) -> PermissionDecision:
     """Apply at most one profile, retaining the order of the model's capabilities."""
     profile = policies.select(config_id)
     rules = dict(profile.rules) if profile else {}
+    if summary_only:
+        # A per-request ceiling. Never mutate the selected profile or the shared store.
+        rules.update(dict.fromkeys(_SWITCHES, False))
+        rules.update(mcp_servers=(), bridge_tools=())
     options = resolve_effective_provider_options(provider, runtime)
     media = runtime.attachment_config()
     restricted = []

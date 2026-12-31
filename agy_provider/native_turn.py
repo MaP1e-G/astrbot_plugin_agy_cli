@@ -14,6 +14,7 @@ from typing import Any
 
 from astrbot.api import logger
 
+from . import summary_source
 from .bridge_context import BridgeContext, event_identity
 from .context_sync import _is_checkpoint_message
 from .replay import ReplayRounds
@@ -148,6 +149,7 @@ class NativeTurn:
 
 def begin(event, run, bridge, managed):
     """Use only a live main turn. Older hosts retain the one-shot bindings."""
+    summary_source.begin(event, run)
     turn = getattr(getattr(run, "context", None), "_output_turn", None)
     session = getattr(turn, "session", None)
     runner = getattr(session, "_runner", None)
@@ -173,6 +175,7 @@ def begin(event, run, bridge, managed):
 
 
 def end(run):
+    summary_source.end(run)
     scope = _current.get()
     if scope is not None and scope.run is run:
         scope.close()

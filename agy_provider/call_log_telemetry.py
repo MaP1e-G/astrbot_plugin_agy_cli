@@ -659,6 +659,13 @@ class TurnTelemetryCollector:
             elif isinstance(exc, RequestAbortedError):
                 self.terminal_status = "aborted"
                 self.terminal_error_kind = "aborted"
+            elif "summary" in self.diagnostics and err_msg in (
+                "summary_permission_changed",
+                "summary_tool_activity",
+                "summary_effort_retry",
+            ):
+                self.terminal_status = "error"
+                self.terminal_error_kind = err_msg
             else:
                 self.terminal_status = "error"
                 self.terminal_error_kind = _classify_turn_error_kind(
@@ -697,6 +704,8 @@ class TurnTelemetryCollector:
             # Keep just the source label, without a link to other calls.
             if "caption_source" in self.diagnostics:
                 metadata["diagnostics"] = {"caption_source": self.diagnostics["caption_source"]}
+            elif "summary" in self.diagnostics:
+                metadata["diagnostics"] = {"summary": {"blocked": True}}
             return asdict(CallLogRecord(**metadata))
 
         self.snapshot_handle()

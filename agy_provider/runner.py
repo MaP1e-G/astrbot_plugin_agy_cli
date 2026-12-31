@@ -92,6 +92,7 @@ from .security import (
     validate_clean_workspace,
     write_settings_file,
 )
+from .summary import SummaryStep
 from .turn_stream import (
     EMPTY_REPLY_FOLLOWUP_PROMPT,
     PromptAttemptState,
@@ -1343,6 +1344,7 @@ class AgyProcessPool:
         effective_model: str,
         system_prompt: str | None,
         collector: TurnTelemetryCollector,
+        summary_only: bool = False,
     ) -> _TurnPermissions | None:
         """Capture once before any awaits. A blocked turn never reaches the process pool."""
         policy_runtime = self._config_store.permissions
@@ -1350,7 +1352,12 @@ class AgyProcessPool:
             policy_runtime.capture() if policy_runtime else (PermissionSet(), None, False)
         )
         decision = resolve_permissions(
-            provider_config, runtime_cfg, policies, config_id=config_id, is_group=None
+            provider_config,
+            runtime_cfg,
+            policies,
+            config_id=config_id,
+            is_group=None,
+            summary_only=summary_only,
         )
         guard = None
         verified = None
@@ -1467,6 +1474,26 @@ class AgyProcessPool:
             messages=tuple(replace(msg, attachment_notices=notices) for msg in payload.messages),
         )
 
+    def record_summary_stop(self, provider_config, model, info, reason):
+        logger.warning("[agy] AstrBot 摘要未发出，操作 %s，原因 %s。", info["id"], reason)
+        runtime = self._config_store.get()
+        if runtime.call_log_enabled:
+            collector = TurnTelemetryCollector(
+                runtime_cfg=runtime,
+                clock=self._clock,
+                provider_id=str(provider_config.get("id") or "agy_cli"),
+                effective_model=model,
+                session_id=None,
+                conversation_id=None,
+                is_stream=False,
+                is_stateless=True,
+                pool_recorder=self._call_log_recorder,
+            )
+            collector.diagnostics["summary"] = dict(info, reason=reason)
+            collector.mark_exception(AgyProviderError("summary_" + reason))
+            collector.terminal_error_kind = "summary_" + reason
+            collector.emit_once()
+
     def record_skipped_caption(
         self,
         provider_id: str,
@@ -1527,11 +1554,28 @@ class AgyProcessPool:
         bridge_context: BridgeContext | None = None,
         debounce_seconds: float = 0,
         caption_source: str | None = None,
+        summary: SummaryStep | None = None,
     ) -> AsyncGenerator[LLMResponse, None]:
         """Execute one chat turn, yielding streaming chunks and a unique terminal response."""
         # A reset while the executable version is being checked invalidates this turn.
         turn_epoch = self._pool_epoch
         runtime_cfg, generation = self._config_store.snapshot()
+        restricted = summary is not None and summary.restricted
+        if restricted:
+            if persist or session_id or not prompt or contexts or is_stream:
+                raise AgyProviderError("invalid_summary_request")
+            bridge_context = on_progress_text = None
+            runtime_cfg = replace(
+                runtime_cfg,
+                prewarm_enabled=False,
+                empty_reply_retry=False,
+                send_pre_tool_progress=False,
+                call_log_record_prompt=False,
+                call_log_record_raw_contexts=False,
+                call_log_record_response=False,
+                call_log_record_thinking=False,
+                call_log_record_tools=False,
+            )
         is_stateless = (not session_id) or (persist is False)
         effective_model = (model or "").strip() or str(provider_config.get("model") or "").strip()
         attempt_state = PromptAttemptState()
@@ -1550,6 +1594,8 @@ class AgyProcessPool:
         )
         active_handle: SessionHandle | None = None
         attachment_manager: TurnAttachmentManager | None = None
+        if summary is not None:
+            collector.diagnostics["summary"] = summary.info
 
         try:
             # Let the host restart on steering before acquiring a session, process or slot.
@@ -1581,8 +1627,10 @@ class AgyProcessPool:
                 and provider_id not in runtime_cfg.prewarm_excluded
                 and _connectivity.get() is not asyncio.current_task()
             )
+            if restricted:
+                summary.check(self._config_store)
             prepared = await self._prepare_permissions(
-                runtime_cfg, provider_config, effective_model, system_prompt, collector
+                runtime_cfg, provider_config, effective_model, system_prompt, collector, restricted
             )
             if prepared is None:
                 if _connectivity.get() is asyncio.current_task() or is_stateless:
@@ -1755,6 +1803,8 @@ class AgyProcessPool:
                         collector.begin_wait("queue_ms")
                         async with semaphore:
                             collector.end_wait()
+                            if restricted:
+                                summary.check(self._config_store)
                             if self._closing or turn_epoch != self._pool_epoch:
                                 raise AgyProviderError("agy 进程池正在关闭或已重置")
                             deadline = self._clock() + opts.timeout
@@ -2009,11 +2059,21 @@ class AgyProcessPool:
                                             capture_thinking=collector.capture_thinking,
                                             capture_tools=collector.capture_tools,
                                             on_prompt_written=collector.mark_prompt_written,
+                                            before_write=(lambda: summary.check(self._config_store))
+                                            if restricted
+                                            else None,
                                             on_checkpoint=collector.note_checkpoint,
                                             known_media_roots=(setup.media_sessions_root,),
                                         ):
                                             yield chunk
 
+                                        if restricted:
+                                            summary.check(self._config_store)
+                                            if (
+                                                attempt_state.tool_call_count
+                                                or attempt_state.tool_error_count
+                                            ):
+                                                raise AgyProviderError("summary_tool_activity")
                                         if media_cache.ingested_count > 0:
                                             active_handle.has_media_context = True
 
@@ -2094,6 +2154,8 @@ class AgyProcessPool:
                                         frame = PromptFrame(EMPTY_REPLY_FOLLOWUP_PROMPT)
 
                                     if attempt_state.retry_without_effort:
+                                        if restricted:
+                                            raise AgyProviderError("summary_effort_retry")
                                         if binding and binding.delivered:
                                             raise AgyProviderError(
                                                 "工具已直发，取消 CLI 思考强度重试"
@@ -2224,6 +2286,7 @@ class AgyProcessPool:
         bridge_context: BridgeContext | None = None,
         debounce_seconds: float = 0,
         caption_source: str | None = None,
+        summary: SummaryStep | None = None,
     ) -> LLMResponse:
         """Execute one non-streaming turn and return the final assistant LLMResponse."""
         final_resp: LLMResponse | None = None
@@ -2256,6 +2319,7 @@ class AgyProcessPool:
                 bridge_context=bridge_context,
                 debounce_seconds=debounce_seconds,
                 caption_source=caption_source,
+                summary=summary,
             )
         ) as stream:
             async for item in stream:

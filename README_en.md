@@ -31,10 +31,9 @@
 
 `astrbot_plugin_agy_cli` bridges the official Antigravity CLI (`agy`) headless `stream-json` protocol into a native AstrBot Chat Provider (`agy_cli_chat_completion`). It reuses your locally authenticated `agy` session directly with zero reverse proxies and zero extra third-party runtime dependencies, supporting AstrBot `4.24.0` through `4.30+` (verified on AstrBot Desktop `4.30.3`, `4.30.5`, and Docker).
 
-> **Current release v1.5.0**<br>
-> - **Native Linux & Docker single-container deployment**: Verified on [Arch Linux Desktop](docs/en/getting-started.md#linux) (official QQ Bot) and in [Docker](docs/en/getting-started.md#docker) (sign-in persistence across recreation, vision, warm sessions, policy changes, Bridge, and search restrictions), backed by isolated Linux process-group cleanup and native ELF search-denial checks.<br>
-> - **OneBot v11 & proactive quoted media**: Declares `aiocqhttp` support (group chats, quoted images, files, and voice verified with LLBot on Windows), restores first-level quoted images in proactive group replies, and bounds direct remote audio/video downloads.<br>
-> - **AGY Observatory & long-chat protection** — Trace warm session retirements in the read-only Observatory (**Calls** / **Processes** / **Sessions**). Calls and Processes preserve scroll position and focus on refresh. The [automatic cold-replay trimming](docs/en/usage.md#long-chat) introduced in `v1.4.2` reduces the risk of long conversations repeatedly exceeding the input limit after a restart.<br>
+> **Current release v1.5.1**<br>
+> - **Recovery for oversized summaries** — If the text AstrBot selects for compression exceeds agy’s input limit, the plugin verifies the request source and turn boundaries, then uses the same summary model for one or two calls. No AstrBot Core patch or configuration changes are required. See [recovery requirements and limits](docs/en/faq.md#summary-recovery).<br>
+> - **AGY Observatory** — Call logs distinguish AstrBot summaries from agy checkpoints. Match the summary operation ID to compare latency and token usage across both calls. Recovery logs omit prompts and responses.<br>
 > **Upgrade notes**: Standby prewarming, chat debounce, and AGY Observatory are off by default. New installs keep idle warm sessions for 2 hours (upgrades preserve your saved timeout). Background CLI auto-updates stay disabled by default — run `agy update` manually from time to time.<br>
 > [Quick Start](docs/en/getting-started.md) · [Changelog](CHANGELOG_en.md) · [MCP Servers Guide](mcp_servers/README.md)
 

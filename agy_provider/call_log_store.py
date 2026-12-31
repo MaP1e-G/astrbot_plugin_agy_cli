@@ -531,6 +531,14 @@ def _row_to_summary_dict(row: sqlite3.Row, *, detail: bool = False) -> dict[str,
         "recorded_flags": flags if isinstance(flags, dict) else {},
     }
     if isinstance(diagnostics, dict):
+        summary = diagnostics.get("summary")
+        if isinstance(summary, dict):
+            part, parts = summary.get("part"), summary.get("parts")
+            result["summary_step"] = (
+                f"{part}/{parts}"
+                if type(part) is int and type(parts) is int and 1 <= part <= parts <= 2
+                else ""
+            )
         if diagnostics.get("caption_source") in ("group", "request", "quote"):
             result["caption_source"] = diagnostics["caption_source"]
         checkpoints = diagnostics.get("checkpoints")

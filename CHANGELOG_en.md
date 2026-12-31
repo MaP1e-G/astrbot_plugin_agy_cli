@@ -10,6 +10,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ---
 
+## [1.5.1] - 2026-12-31
+
+### Fixed
+
+- **Oversized summary recovery in long chats**: Fixed `prompt_too_large` failures when AstrBot's built-in compressor tries to summarize a long conversation. Once the plugin verifies the request comes from AstrBot's built-in compressor for a native main chat and would exceed the hard write limit even without images, it automatically recovers using the same summary model — no new settings or AstrBot Core changes required. If the cleaned text and existing captions fit in one write, it finishes in a single call; otherwise, it splits at a complete turn boundary and runs two sequential calls (summarizing the first half, then combining that handover summary with the second half for the final result).
+- **Strict permissions and fail-closed history protection**: Recovery runs in an isolated stateless process (leaving the main warm session untouched), uses only existing text and captions without reopening historical images or attachments, and disables web search, URL reading, native MCP, and Bridge — **verified search denial is mandatory even when the chat normally allows search**. If search denial cannot be verified, permissions change mid-run, two parts cannot cover the input, the budget times out, or either step fails, the plugin stops cleanly without returning a partial summary and never alters AstrBot's stored history; AstrBot decides how to proceed.
+
+### Improved
+
+- **Distinguish AstrBot summaries from agy checkpoints in the Observatory**: Added an **AstrBot summary** badge in the call list (showing `1/1`, or `1/2` and `2/2` during recovery) to separate host summaries from **agy checkpoint** events, along with **Summary handling** and **Summary operation ID** fields in call details so you can compare latency and token usage across both steps. For privacy, recovery logs omit prompts, responses, reasoning, and raw context snapshots. See [summary recovery and troubleshooting](docs/en/faq.md#summary-recovery).
+- **Plugin icon**: Added the same cat icon used in the AstrBot plugin marketplace.
+
 ## [1.5.0] - 2026-12-26
 
 ### Added

@@ -139,6 +139,25 @@ def test_call_log_record_from_mapping_defaults_and_coercion() -> None:
     assert rec.recorded_flags == {"prompt": True, "raw_contexts": False}
 
 
+def test_summary_diagnostic_is_detail_only(tmp_path: Path) -> None:
+    store = CallLogStore(tmp_path / "calls.db")
+    try:
+        for key, data in (
+            ("step", {"id": "operation", "part": 1, "parts": 2}),
+            ("blocked", {"blocked": True}),
+            ("legacy", None),
+        ):
+            store.append({"id": key, "diagnostics": {"summary": data}})
+            assert store.get_call(key)["diagnostics"]["summary"] == data
+        items = {r["id"]: r for r in store.list_calls()["items"]}
+        assert items["step"]["summary_step"] == "1/2"
+        assert "operation" not in str(items["step"])
+        assert items["blocked"]["summary_step"] == ""
+        assert "summary_step" not in items["legacy"]
+    finally:
+        store.close()
+
+
 def test_caption_source_summary_keeps_event_data_in_detail(tmp_path: Path) -> None:
     store = CallLogStore(tmp_path / "calls.db")
     try:

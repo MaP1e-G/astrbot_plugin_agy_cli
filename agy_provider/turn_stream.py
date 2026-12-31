@@ -329,6 +329,7 @@ async def stream_single_prompt(
     capture_thinking: bool = False,
     capture_tools: bool = False,
     on_prompt_written: Callable[[PromptFrame], None] | None = None,
+    before_write: Callable[[], None] | None = None,
     on_checkpoint: Callable[[ParsedStreamEvent], None] | None = None,
     buffer_text: bool = False,
     should_buffer_text: Callable[[], bool] | None = None,
@@ -371,6 +372,8 @@ async def stream_single_prompt(
             shutdown_event=shutdown_event,
             abort_signal=abort_signal,
         )
+    if before_write is not None:
+        before_write()
     try:
         active_handle.proc.stdin.write(frame.wire)
         if on_prompt_written is not None:
