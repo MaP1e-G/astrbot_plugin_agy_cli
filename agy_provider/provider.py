@@ -16,7 +16,7 @@ from astrbot.api import logger
 from astrbot.api.provider import LLMResponse, Provider
 from astrbot.core.message.message_event_result import MessageChain
 
-from . import cli_exec, native_turn
+from . import cli_exec, native_turn, summary
 from .attachment_sources import acquire_attachment_sources, release_attachment_sources
 from .bridge_context import BridgeContext, consume_context
 from .cli_exec import (
@@ -417,6 +417,32 @@ class AgyCliProvider(Provider):
         **kwargs: Any,
     ) -> LLMResponse:
         """Execute a non-streaming turn via AgyProcessPool."""
+        summary_step = None
+        if (
+            contexts
+            and request_max_retries == 1
+            and not kwargs
+            and tool_choice == "auto"
+            and all(
+                x is None
+                for x in (
+                    prompt,
+                    session_id,
+                    image_urls,
+                    audio_urls,
+                    func_tool,
+                    system_prompt,
+                    tool_calls_result,
+                    model,
+                    extra_user_content_parts,
+                )
+            )
+        ):
+            result, summary_step = await summary.handle(
+                self, contexts, request_max_retries, self.get_model()
+            )
+            if result is not None:
+                return result
         del func_tool, tool_calls_result, tool_choice
         conversation_id, abort_signal, persist = self._extract_turn_kwargs(kwargs)
         provider_id = str(self.provider_config.get("id") or "agy_cli")
@@ -481,6 +507,7 @@ class AgyCliProvider(Provider):
                 session_id=effective_session_id,
                 conversation_id=conversation_id,
                 caption_source=caption_source,
+                summary=summary_step,
                 image_urls=image_urls,
                 audio_urls=audio_urls,
                 attachment_sources=source_binding.sources if source_binding else (),

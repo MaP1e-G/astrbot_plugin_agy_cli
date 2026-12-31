@@ -2114,6 +2114,14 @@
       diag_order: "从请求开始计时",
       diag_first: "首次工具事件",
       badge_checkpoint: "agy 压缩",
+      badge_summary: "AstrBot 摘要",
+      diag_summary_id: "摘要操作 ID",
+      diag_summary_range: "历史分组 / 最小正文 / 编码后",
+      diag_summary_mode: "摘要处理",
+      diag_summary_native: "常规摘要",
+      diag_summary_retry: "宿主纯文本重试",
+      diag_summary_recovery: "超限恢复 · 仅文字 · 禁用工具",
+      diag_summary_failed: "摘要恢复已停止",
       diag_checkpoint: "首次压缩结果",
       diag_checkpoint_step: "agy 压缩 #{n} · 状态 / 耗时",
       diag_checkpoint_note: "时间线显示首次收到 agy 压缩结果的时刻。耗时由 CLI 报告，已包含在请求中。AstrBot 摘要另行处理。",
@@ -2530,6 +2538,14 @@
       diag_order: "Elapsed since request start",
       diag_first: "First tool event",
       badge_checkpoint: "agy checkpoint",
+      badge_summary: "AstrBot summary",
+      diag_summary_id: "Summary operation ID",
+      diag_summary_range: "History groups / min. body / encoded",
+      diag_summary_mode: "Summary handling",
+      diag_summary_native: "Standard summary",
+      diag_summary_retry: "Host text-only retry",
+      diag_summary_recovery: "Overflow recovery · text only · tools disabled",
+      diag_summary_failed: "Summary recovery stopped",
       diag_checkpoint: "First checkpoint result",
       diag_checkpoint_step: "agy checkpoint #{n} · State / duration",
       diag_checkpoint_note: "The timeline marks arrival of the first agy checkpoint result. CLI-reported durations are part of this request. AstrBot summaries are separate.",
@@ -3933,6 +3949,10 @@
           text: item.is_stream ? t("badge_stream") : t("badge_sync"),
         });
         const modeExtras = [];
+        if (typeof item.summary_step === "string") {
+          modeExtras.push(h("span", {className: "badge badge-accent",
+            text: [t("badge_summary"), item.summary_step].filter(Boolean).join(" ")}));
+        }
         const captionKey = "diag_caption_" + item.caption_source;
         const hasCaption = Object.hasOwn(I18N.en, captionKey);
         if (hasCaption) {
@@ -4177,6 +4197,14 @@
     const grid = h("div", { className: "meta-grid" });
     const item = (key, text) => grid.appendChild(makeMetaItem(t("diag_" + key), text));
     if (d.caption_source) item("caption", label("caption", d.caption_source));
+    if (d.summary && typeof d.summary === "object") {
+      const s = d.summary;
+      const mode = s.blocked || (s.overflow && !s.part) ? "failed" :
+        s.part ? "recovery" : s.attempt ? "retry" : "native";
+      item("summary_mode", [t("diag_summary_" + mode), detail.summary_step, s.reason].filter(Boolean).join(" · "));
+      if (s.id) item("summary_id", s.id);
+      if (Number.isFinite(s.min_body)) item("summary_range", s.rounds + " / " + s.min_body + " B / " + s.min_wire + " B");
+    }
     if (typeof d.wake_detected === "boolean") item("wake", label("wake", d.wake_detected ? "yes" : "no"));
     if (d.event_ref) item("event_ref", d.event_ref);
     if (Number.isFinite(d.event_age_ms)) item("event_age", formatMs(d.event_age_ms));
